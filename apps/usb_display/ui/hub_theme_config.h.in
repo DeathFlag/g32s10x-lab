@@ -1,0 +1,7 @@
+#ifndef HUB_THEME_CONFIG_H
+#define HUB_THEME_CONFIG_H
+#include "ui/core/hub_version.h"
+#define HUB_THEME_ID "@HUB_THEME_ID@"
+#define HUB_THEME_VERSION "@HUB_THEME_VERSION@"
+#define HUB_THEME_API @HUB_THEME_API@
+#endif

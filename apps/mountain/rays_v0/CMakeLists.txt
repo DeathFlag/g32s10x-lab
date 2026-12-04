@@ -1,0 +1,7 @@
+if(NOT CONFIG_BUILD_CORE_V0 OR NOT CONFIG_G32S10_V0_RUN_IN_SRAM_ONLY OR NOT CONFIG_G32S10_V0_IPC)
+    message(FATAL_ERROR "Mountain ray worker needs V0 SRAM and IPC")
+endif()
+set(SDK_V0_APP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/worker.c")
+target_sources(${SDK_V0_IMAGE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../mountain_ray_kernel.c")
+target_include_directories(${SDK_V0_IMAGE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../mountain_ray_kernel.c" PROPERTIES COMPILE_OPTIONS "-O3")

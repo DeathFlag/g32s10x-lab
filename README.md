@@ -1,21 +1,30 @@
 # G32S10X Lab
 
-在 G32S10X 开发板上运行的图形、交互和嵌入式实验。
+G32S10X 开发板上的图形、交互和嵌入式项目。
 
-## 掌上光追 · 1.20.71
+## 应用
 
-掌上光追是 THE HUB 的触屏光追主题，支持拖动视角、调灯和最多八颗球的屏保。屏保中，球沿缓坡滚动，贴地碰撞后改变方向，在坡底错峰回送。移动光源带动球体明暗和地面软阴影变化。
+| 项目 | 内容 |
+| --- | --- |
+| [THE HUB](apps/usb_display/) | 公共显示、触摸与音频接口，以及掌上光追、主题模板和桌面主题。 |
+| [植物生命箱](apps/plant_life/) | 植物生长、水分、土壤、环境状态和触屏经营。 |
+| [山景](apps/mountain/) | 地形绘制、场景模拟、声音和 V0 射线任务。 |
+| [Rift Circuit](apps/graphics_lab/) | 实时三维触屏演示，使用 RGB565 表面、深度测试和显示交换链。 |
+| [图形演示集](apps/graphics_showcase/) | 二维绘制、三维场景、动态效果和图像加速。 |
+| [Graphics Squad](apps/graphics_squad/) | 三维场景、角色模型接口、粒子和 V0 工作任务。 |
+| [本地聊天](apps/llm_chat/) | 端侧模型加载、分词、存储、键盘和显示接口。 |
+| [图像推理](apps/anime_gen/) | 端侧模型加载、计算内核、输入、存储和显示适配。 |
+| [V0 图像加速固件](apps/image_accel_v0/) | V0 任务入口和处理器间通信。 |
 
-| 实板配置 | 送显帧率 |
-| --- | ---: |
-| APS256XXN，双球，160×284 源画面 | 36.57 FPS |
-| APS256XXN，八球，192×342 源画面 | 23.38 FPS |
+## 共用代码与实验
 
-八球数据为约 71 秒的完整绕场平均值。屏幕为 480×854。更多实测数据见[优化工作报告](docs/handheld-rt-optimization-2026-12-04.md)。
+- [二维图形](libs/graphics/) · [三维光栅化](libs/graphics3d/) · [图像加速](libs/image_accel/)
+- [大模型算子](benchmarks/llm_bench/) · [网络吞吐](benchmarks/net_bench/) · [存储吞吐](benchmarks/storage_bench/) · [MIPI DSI 时序](benchmarks/mipi_dsi_clock/)
+- [实验源码](experiments/) · [SDK 集成](sdk/README.md) · [掌上光追优化报告](docs/handheld-rt-optimization-2026-12-04.md)
 
 ## 在电脑上运行回归
 
-Linux 或 WSL 需要 CMake 和支持 C11 的 C 编译器。主机回归涵盖渲染、缩放、拖动、倒影、软阴影和滚动碰撞。
+Linux 或 WSL 需要 CMake 和支持 C11 的编译器。可运行 `sh tools/run-host-tests.sh`，或执行下列命令。
 
 ```sh
 cmake -S . -B build
@@ -23,6 +32,4 @@ cmake --build build
 cmake -E chdir build ctest --output-on-failure
 ```
 
-## 在 G32S107 上集成
-
-[主题目录](apps/usb_display/ui/themes/handheld_rt/)包含渲染、物理、主题入口和板端任务。板端构建依赖配套的官方 SDK、THE HUB 公共应用、板级配置和主题所需字模。官方 SDK 通过有授权的渠道取得。集成文件、验收基线和构建参数见[SDK 基线](sdk/versions/handheld-rt-1.20.71.md)。
+掌上光追 1.20.71 的 APS256XXN 实测平均帧率为 36.57 FPS（双球，160×284）和 23.38 FPS（八球，192×342）。物理屏幕为 480×854。

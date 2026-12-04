@@ -1,0 +1,172 @@
+#include "ui/hub_theme.h"
+#include <string.h>
+void hub_ui_copy_pixels(uint16_t *dst,const uint16_t *src,uint32_t pixels)
+{
+    if(dst==src||!pixels)return;
+    typedef uint32_t alias_word_t __attribute__((may_alias));
+    if((((uintptr_t)dst^(uintptr_t)src)&3U)==0){
+        if((uintptr_t)dst&3U){*dst++=*src++;pixels--;}
+        alias_word_t *d=(alias_word_t *)dst;
+        const alias_word_t *s=(const alias_word_t *)src;
+        while(pixels>=16){
+            d[0]=s[0];d[1]=s[1];d[2]=s[2];d[3]=s[3];
+            d[4]=s[4];d[5]=s[5];d[6]=s[6];d[7]=s[7];
+            d+=8;s+=8;pixels-=16;
+        }
+        while(pixels>=2){*d++=*s++;pixels-=2;}
+        dst=(uint16_t *)d;src=(const uint16_t *)s;
+    }
+    while(pixels>=4){dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];dst[3]=src[3];dst+=4;src+=4;pixels-=4;}
+    while(pixels--)*dst++=*src++;
+}
+
+void hub_ui_copy_brightness(uint16_t *dst,const uint16_t *src,uint32_t pixels,
+                            unsigned brightness,unsigned cached_brightness)
+{
+    if(brightness==cached_brightness||!cached_brightness){hub_ui_copy_pixels(dst,src,pixels);return;}
+    /* 256 bytes of tables on the renderer stack, not another image cache.
+     * No divides or multiplies in the full-frame hub_pixel loop. Always map from
+     * the untouched cache, so repeated slider motion cannot accumulate loss. */
+    uint16_t red[32],green[64],blue[32];
+    for(unsigned i=0;i<64;i++){
+        unsigned v=i*brightness/cached_brightness;
+        green[i]=(uint16_t)((v>63?63:v)<<5);
+        if(i<32){blue[i]=(uint16_t)(v>31?31:v);red[i]=(uint16_t)(blue[i]<<11);}
+    }
+#define MAP_PIXEL(v) (red[(v)>>11]|green[((v)>>5)&63]|blue[(v)&31])
+    while(pixels>=4){
+        uint16_t a=src[0],b=src[1],c=src[2],d=src[3];
+        dst[0]=MAP_PIXEL(a);dst[1]=MAP_PIXEL(b);dst[2]=MAP_PIXEL(c);dst[3]=MAP_PIXEL(d);
+        src+=4;dst+=4;pixels-=4;
+    }
+    while(pixels--){uint16_t v=*src++;*dst++=MAP_PIXEL(v);}
+#undef MAP_PIXEL
+}
+
+void hub_ui_init(hub_ui_t *s, uint16_t w, uint16_t h)
+{
+    memset(s, 0, sizeof(*s));
+    s->panel_w=w; s->panel_h=h; s->brightness=100; s->home=true;
+    s->ball_nx=65535; s->ball_ny=32768; s->transition_from=s->transition_to=256;
+}
+void hub_ui_size(const hub_ui_t *s, int *w, int *h)
+{
+    *w=(s->rotation&1)?s->panel_h:s->panel_w;
+    *h=(s->rotation&1)?s->panel_w:s->panel_h;
+}
+void hub_ui_to_panel(const hub_ui_t *s, int x, int y, int *px, int *py)
+{
+    switch (s->rotation&3) {
+    case 1: *px=s->panel_w-1-y; *py=x; break;
+    case 2: *px=s->panel_w-1-x; *py=s->panel_h-1-y; break;
+    case 3: *px=y; *py=s->panel_h-1-x; break;
+    default: *px=x; *py=y; break;
+    }
+}
+void hub_ui_from_panel(const hub_ui_t *s, int px, int py, int *x, int *y)
+{
+    switch (s->rotation&3) {
+    case 1: *x=py; *y=s->panel_w-1-px; break;
+    case 2: *x=s->panel_w-1-px; *y=s->panel_h-1-py; break;
+    case 3: *x=s->panel_h-1-py; *y=px; break;
+    default: *x=px; *y=py; break;
+    }
+}
+static unsigned tween(unsigned from,unsigned to,uint32_t start,uint32_t now)
+{
+    uint32_t elapsed=now-start;if(elapsed>=hub_theme.transition_ms)return to;
+    int u=(int)(elapsed*256/hub_theme.transition_ms),v=256-u,ease=256-v*v*v/65536;
+    return (unsigned)((int)from+((int)to-(int)from)*ease/256);
+}
+unsigned hub_ui_amount(const hub_ui_t *s,uint32_t now)
+{return tween(s->transition_from,s->transition_to,s->transition_ms,now);}
+unsigned hub_ui_settings_amount(const hub_ui_t *s,uint32_t now)
+{return tween(s->settings_from,s->settings_to,s->settings_ms,now);}
+void hub_ui_advance(hub_ui_t *s,uint32_t now)
+{
+    if((uint32_t)(now-s->transition_ms)>=hub_theme.transition_ms)s->transition_from=s->transition_to;
+    if((uint32_t)(now-s->settings_ms)>=hub_theme.transition_ms)s->settings_from=s->settings_to;
+}
+void hub_ui_set_home(hub_ui_t *s,bool home,uint32_t now,bool animate)
+{
+    s->transition_from=animate?(uint16_t)hub_ui_amount(s,now):(home?256:0);
+    s->transition_to=home?256:0;s->transition_ms=now;s->home=home;
+    if(!home){s->music=false;s->settings=false;s->settings_from=s->settings_to=0;}
+}
+void hub_ui_ball(const hub_ui_t *s,int *x,int *y,int *r)
+{
+    int w,h;hub_ui_size(s,&w,&h);*r=25;
+    *x=29+(int)((uint32_t)s->ball_nx*(w-58)/65535);
+    *y=29+(int)((uint32_t)s->ball_ny*(h-58)/65535);
+}
+static bool inside(hub_rect_t r,int x,int y)
+{return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
+uint8_t hub_ui_hit(const hub_ui_t *s,int x,int y)
+{
+    if(!s->home){
+        int cx,cy,r;hub_ui_ball(s,&cx,&cy,&r);
+        return (x-cx)*(x-cx)+(y-cy)*(y-cy)<=(r+7)*(r+7)?HUB_OPEN:HUB_NONE;
+    }
+    if(s->settings){
+        hub_rect_t p,v,d;hub_ui_settings_rect(s,&p);hub_ui_slider_rect(s,true,&v);hub_ui_slider_rect(s,false,&d);
+        if(!inside(p,x,y))return HUB_SETTINGS_CLOSE;
+        if(inside(v,x,y))return s->volume_valid?HUB_SLIDER_VOLUME:HUB_NONE;
+        if(inside(d,x,y))return HUB_SLIDER_DIM;
+    }
+    hub_button_t b[16];int n=hub_ui_buttons(s,b);
+    for(int i=0;i<n;i++)if(inside((hub_rect_t){b[i].x,b[i].y,b[i].w,b[i].h},x,y))return b[i].action;
+    return HUB_NONE;
+}
+bool hub_ui_touch(hub_ui_t *s,bool down,int px,int py,uint8_t *action)
+{
+    int x,y;hub_ui_from_panel(s,px,py,&x,&y);*action=HUB_NONE;
+    uint8_t hit=hub_ui_hit(s,x,y);
+    if(down&&!s->touching){
+        s->touching=true;s->pressed=hit;s->consumed=s->home||hit==HUB_OPEN||s->transition_from!=s->transition_to;
+        if(s->transition_from!=s->transition_to||s->settings_from!=s->settings_to)s->pressed=HUB_NONE;
+        s->down_x=x;s->down_y=y;s->dragging=false;
+        int r;hub_ui_ball(s,&s->ball_down_x,&s->ball_down_y,&r);
+    }
+    bool consumed=s->consumed;
+    if(s->touching&&s->pressed==HUB_OPEN){
+        int dx=x-s->down_x,dy=y-s->down_y;
+        if(dx*dx+dy*dy>64)s->dragging=true;
+        if(s->dragging){
+            int w,h;hub_ui_size(s,&w,&h);
+            int bx=hub_clampi(s->ball_down_x+dx,29,w-29),by=hub_clampi(s->ball_down_y+dy,29,h-29);
+            uint16_t nx=(uint16_t)((uint32_t)(bx-29)*65535/(w-58)),ny=(uint16_t)((uint32_t)(by-29)*65535/(h-58));
+            if(nx!=s->ball_nx||ny!=s->ball_ny){s->ball_nx=nx;s->ball_ny=ny;s->ball_revision++;}
+        }
+    }
+    if(s->touching&&(s->pressed==HUB_SLIDER_DIM||s->pressed==HUB_SLIDER_VOLUME)){
+        bool volume=s->pressed==HUB_SLIDER_VOLUME;hub_rect_t r;hub_ui_slider_rect(s,volume,&r);
+        int min=volume?0:20,level=min+(hub_clampi(r.y+r.h-1-y,0,r.h-1)*(100-min)+(r.h-1)/2)/(r.h-1);
+        if(volume){if(s->volume!=level){s->volume=(uint8_t)level;s->volume_revision++;}}
+        else s->brightness=(uint8_t)level;
+    }
+    if(!down&&s->touching){
+        if(consumed&&!s->dragging&&hit==s->pressed&&hit!=HUB_SLIDER_DIM&&hit!=HUB_SLIDER_VOLUME)*action=hit;
+        s->touching=false;s->pressed=HUB_NONE;s->consumed=false;s->dragging=false;
+    }
+    return consumed;
+}
+void hub_ui_action(hub_ui_t *s,uint8_t action,uint32_t now)
+{
+    s->flash=action;s->flash_ms=now;
+    if(action==HUB_MUSIC){
+        s->music=true;s->settings=false;s->settings_from=s->settings_to=0;s->user_home=true;
+        hub_ui_set_home(s,true,now,false);
+    }
+    else if(action==HUB_MUSIC_HOME){s->music=false;s->user_home=true;hub_ui_set_home(s,true,now,false);}
+    else if(action==HUB_MUSIC_RETURN){
+        s->music=false;s->user_home=!s->video_valid;hub_ui_set_home(s,!s->video_valid,now,false);
+    }
+    else if(action==HUB_OPEN){s->user_home=true;hub_ui_set_home(s,true,now,true);}
+    else if(action==HUB_RETURN&&s->video_valid){s->user_home=false;hub_ui_set_home(s,false,now,true);}
+    else if(action==HUB_SETTINGS||action==HUB_SETTINGS_CLOSE){
+        s->settings_from=(uint16_t)hub_ui_settings_amount(s,now);s->settings=action==HUB_SETTINGS;
+        s->settings_to=s->settings?256:0;s->settings_ms=now;
+    }
+    else if(action==HUB_DIM_DOWN)s->brightness=(uint8_t)hub_clampi(s->brightness-10,20,100);
+    else if(action==HUB_DIM_UP)s->brightness=(uint8_t)hub_clampi(s->brightness+10,20,100);
+}

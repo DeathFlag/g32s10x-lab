@@ -1,0 +1,116 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "usb_display_perf.h"
+#include "usb_display_osd.h"
+
+#define CONFIG_MIDDLEWARE_JPEGD 1
+#define USB_DISPLAY_JPEG_MAX_BYTES 512U
+#define USB_DISPLAY_BUF_COUNT 3U
+#define IM_OK 0
+#define IM_ERR_INVALID_PARAM -1
+#define HAL_JPEGD_PIX_FMT_NV12 1
+#define FB_LAYER_SOURCE_MEMORY 1
+#define IM_LOGW(...) ((void)0)
+typedef int error_code_t;
+typedef struct {void *addr; uint32_t stride_bytes;} plane_t;
+typedef struct {
+    int source, format; uint16_t width,height; unsigned xpos,ypos;
+    plane_t y,uv,rgb;
+} fb_layer_config_t;
+typedef struct {unsigned out_format;} im_jpegd_job_t;
+typedef struct {void *jpeg_addr,*dst_y_addr,*dst_uv_addr; unsigned jpeg_size,dst_buf_size;} im_jpegd_frame_t;
+static struct {
+    bool cfg_ready,frame_has_data,backlight_on;
+    unsigned format,req_w,req_h,write_idx,jpeg_used,nv12_stride,nv12_uv_offset,nv12_total;
+    unsigned stride,fb_buf_used,osd_mode;
+    int8_t video_scan_idx;
+    uint64_t frame_first_us;
+    uint8_t *fb_buf[3],*jpeg_buf;
+    void *fb;
+} s_ud;
+static uint64_t now=100;
+static unsigned decode_calls,pan_calls;
+static int decode_result,submit_result;
+static uint64_t sys_time_get_us(void) {return ++now;}
+static bool usb_display_is_mjpeg(void) {return s_ud.format==3;}
+static int usb_display_fb_format(unsigned f) {return (int)f;}
+static void im_jpegd_job_struct_init(im_jpegd_job_t *j) {memset(j,0,sizeof(*j));}
+static error_code_t im_jpegd_decode(im_jpegd_job_t *j,im_jpegd_frame_t *f) {
+    (void)j;(void)f; ++decode_calls; now+=100; return decode_result;
+}
+static void usb_display_backlight(bool on) {s_ud.backlight_on=on;}
+void usb_display_osd_draw(uint8_t *y,uint32_t s,uint32_t w,uint32_t h,const usb_display_osd_info_t *i) {
+    (void)y;(void)s;(void)w;(void)h;(void)i; now+=10;
+}
+static int fb_set_config(void *f,fb_layer_config_t *c) {(void)f;(void)c;return 0;}
+static int fb_enable_config(void *f) {(void)f;return 0;}
+static int fb_pan_display(void *f,unsigned i) {(void)f;(void)i;++pan_calls;now+=200;return submit_result;}
+static bool hub_hidden;
+static bool usb_hub_video(fb_layer_config_t *c) {(void)c;return hub_hidden;}
+static void usb_hub_accept_video(const fb_layer_config_t *c,bool hidden) {(void)c;(void)hidden;}
+static void usb_hub_note_video(void) {}
+
+/* PRODUCTION_FUNCTIONS */
+
+int main(void) {
+    uint8_t frame[3][512]={{0}},jpeg[512]={0};
+    uint8_t packet[]={0xaf,0x67,0,0,0,0,0,4,0xff,0xd8,0xff,0xd9};
+    usb_perf_snapshot_t p;
+    usb_perf_heap_t heap={0};
+    usb_perf_init(0,0);
+    for(unsigned i=0;i<3;++i)s_ud.fb_buf[i]=frame[i];
+    s_ud.jpeg_buf=jpeg; s_ud.fb_buf_used=512; s_ud.nv12_total=512;
+    s_ud.video_scan_idx=-1;
+    s_ud.nv12_uv_offset=128;s_ud.req_w=16;s_ud.req_h=16;s_ud.osd_mode=1;
+    usb_display_handle_raw(packet,sizeof(packet)); /* Unconfigured: no write. */
+    assert(!s_ud.frame_has_data && jpeg[0]==0);
+    s_ud.cfg_ready=true;s_ud.format=3;
+    usb_display_present(); /* Repeat must never become submitted FPS. */
+    assert(pan_calls==0 && decode_calls==0);
+    usb_display_handle_raw(packet,sizeof(packet));
+    assert(s_ud.frame_has_data && s_ud.jpeg_used==4);
+    usb_display_present();
+    assert(pan_calls==1 && decode_calls==1 && s_ud.write_idx==1 && !s_ud.frame_has_data);
+    usb_display_present();
+    assert(pan_calls==1);
+    decode_result=-1;
+    usb_display_handle_raw(packet,sizeof(packet));usb_display_present();
+    assert(pan_calls==1 && !s_ud.frame_has_data);
+    decode_result=0;submit_result=-1;
+    usb_display_handle_raw(packet,sizeof(packet));usb_display_present();
+    assert(pan_calls==2 && s_ud.write_idx==1 && !s_ud.frame_has_data);
+    submit_result=0;
+    packet[7]=0;
+    usb_display_handle_raw(packet,sizeof(packet));usb_display_present();
+    assert(pan_calls==2); /* Zero payload is a repeat, not fresh data. */
+    packet[7]=4;packet[4]=255;packet[3]=1;
+    usb_display_handle_raw(packet,sizeof(packet)); /* Beyond capacity. */
+    packet[4]=0;packet[3]=0;
+    usb_display_handle_raw(packet,9); /* Truncated payload. */
+    s_ud.format=1;
+    usb_display_handle_raw(packet,sizeof(packet));usb_display_present();
+    assert(pan_calls==3 && decode_calls==3 && s_ud.write_idx==2);
+    usb_perf_sample(1000000U,0,&heap);usb_perf_snapshot(&p);
+    assert(p.counters[UP_SUBMITTED]==2 && p.osd.submit_fps_x10==20);
+    assert(p.counters[UP_REPEATS]==3 && p.counters[UP_PRESENT_REQUESTS]==7);
+    assert(p.counters[UP_DECODE_ERROR]==1 && p.counters[UP_SUBMIT_ERROR]==1);
+    assert(p.counters[UP_REJECT]==1 && p.counters[UP_BAD_PACKET]==2);
+    assert(p.counters[UP_PAYLOAD_BYTES]==16 && p.counters[UP_RAW_PACKETS]==4);
+    assert(p.timing[UP_DECODE].count==3 && p.timing[UP_SUBMIT].count==3);
+    assert(p.timing[UP_OSD].count==2 && p.timing[UP_COPY].count==4);
+    hub_hidden=true;s_ud.format=3;
+    unsigned before_pan=pan_calls,before_decode=decode_calls;
+    for(unsigned i=0;i<3;i++){
+        usb_display_handle_raw(packet,sizeof(packet));usb_display_present();
+        assert((int8_t)s_ud.write_idx!=s_ud.video_scan_idx);
+    }
+    usb_perf_sample(2000000U,0,&heap);usb_perf_snapshot(&p);
+    assert(pan_calls==before_pan && decode_calls==before_decode+3);
+    assert(p.counters[UP_SUBMITTED]==2 && p.osd.submit_fps_x10==0);
+    assert((int8_t)s_ud.write_idx!=s_ud.video_scan_idx && !s_ud.frame_has_data);
+    puts("PASS production pipeline: repeats, JPEG/RGB, zero payload, malformed data, decode/submit errors, hidden video excluded from submissions");
+}

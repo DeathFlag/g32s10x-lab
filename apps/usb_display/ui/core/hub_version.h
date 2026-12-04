@@ -1,0 +1,4 @@
+#ifndef HUB_CORE_VERSION_H
+#define HUB_CORE_VERSION_H
+#define HUB_CORE_VERSION "2.16.1"
+#endif

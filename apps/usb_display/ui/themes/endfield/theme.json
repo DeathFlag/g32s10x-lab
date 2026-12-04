@@ -1,0 +1,14 @@
+{
+  "id": "endfield",
+  "name": "ENDFIELD / THE HUB",
+  "version": "1.0.0",
+  "api": 1,
+  "sources": [
+    "theme.c",
+    "layout.c"
+  ],
+  "widgets": [
+    "glass",
+    "nixie"
+  ]
+}

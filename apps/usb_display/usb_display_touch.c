@@ -1,0 +1,235 @@
+/**
+ * @file usb_display_touch.c
+ * @brief GT9xx 触摸 -> USB HID vendor 报表上报。
+ *
+ * 报文格式（6 字节，与 PC 端 usb_display_host.py 对应）：
+ *   [0] flags    bit0=按下
+ *   [1] mode     0=指针模式，1=滚轮模式
+ *   [2] wheel    有符号步进（mode=1 时有效）
+ *   [3..4] x     小端，0..32767，按面板宽度归一化
+ *   [5..6] y     小端，0..32767，按面板高度归一化
+ *
+ * 注意：上面标注的下标是「剥离 report ID 之后」的布局，实际 6 字节是
+ *   [flags][mode][x_lo][x_hi][y_lo][y_hi]，滚轮模式下 [2] 被解释为步进。
+ *
+ * 旋转由 PC 端负责反算（--rotate），这里只上报面板原始坐标的归一化值，
+ * 同时把主机下发的旋转角记在核心状态里便于排查。
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "im_config.h"
+#include "im_error.h"
+#include "im_log.h"
+#include "im_time.h"
+#include "os/os.h"
+
+#include "usb_display.h"
+#include "usb_display_hub.h"
+#include "usb/gadget_display_uac1_hid.h"
+
+#if defined(CONFIG_DEVICE_TOUCH_GT9XX)
+
+#include "board_touch.h"
+#include "im_input.h"
+
+#define USB_DISPLAY_TOUCH_STACK_BYTES   6144U
+#define USB_DISPLAY_TOUCH_POLL_MS       50U
+#define USB_DISPLAY_TOUCH_REPORT_TIMEOUT_MS 20U
+
+static thread_ptr_t s_touch_thread;
+static volatile bool s_touch_stop;
+static volatile bool s_touch_running;
+static uint16_t s_panel_w = 1U;
+static uint16_t s_panel_h = 1U;
+
+static uint16_t usb_display_norm(int32_t value, uint16_t extent)
+{
+    int32_t clamped;
+    uint32_t span;
+
+    if (extent <= 1U) {
+        return 0U;
+    }
+    span = (uint32_t)(extent - 1U);
+    clamped = (value < 0) ? 0 : value;
+    if ((uint32_t)clamped > span) {
+        clamped = (int32_t)span;
+    }
+    return (uint16_t)(((uint32_t)clamped * USB_DISPLAY_HID_LOGICAL_MAX) / span);
+}
+
+static int usb_display_touch_send(const uint8_t *report)
+{
+    return gadget_hid_write(report, USB_DISPLAY_HID_REPORT_LEN, 1U,
+                            USB_DISPLAY_TOUCH_REPORT_TIMEOUT_MS);
+}
+
+static void usb_display_touch_report(bool pressed, int32_t x, int32_t y)
+{
+    uint8_t report[USB_DISPLAY_HID_REPORT_LEN];
+    uint16_t nx = usb_display_norm(x, s_panel_w);
+    uint16_t ny = usb_display_norm(y, s_panel_h);
+
+    report[0] = pressed ? 0x01U : 0x00U;
+    report[1] = 0x00U;                       /* 指针模式 */
+    report[2] = (uint8_t)(nx & 0xFFU);
+    report[3] = (uint8_t)((nx >> 8) & 0xFFU);
+    report[4] = (uint8_t)(ny & 0xFFU);
+    report[5] = (uint8_t)((ny >> 8) & 0xFFU);
+
+    (void)usb_display_touch_send(report);
+}
+
+static void usb_display_touch_thread(void *data)
+{
+    im_input_handle_t *handle;
+    im_input_event_t ev;
+    bool last_pressed = false;
+    int32_t last_x = 0;
+    int32_t last_y = 0;
+    uint32_t last_sent_ms = 0U;
+
+    (void)data;
+
+    handle = im_input_open(BOARD_TOUCH_INPUT_NAME);
+    if (handle == NULL) {
+        IM_LOGE("usb_display: cannot open touch device %s", BOARD_TOUCH_INPUT_NAME);
+        s_touch_running = false;
+        return;
+    }
+    IM_LOGI("usb_display: touch ready");
+
+    while (!s_touch_stop) {
+        error_code_t ret = im_input_read(handle, &ev, USB_DISPLAY_TOUCH_POLL_MS);
+
+        if (ret != IM_OK) {
+            continue;
+        }
+
+        if (ev.id != 0U) {
+            continue;                        /* 只跟随第一根手指 */
+        }
+
+        if (ev.pos.x < 0 || ev.pos.y < 0) {
+            (void)usb_hub_touch(false, last_x, last_y);
+            if (last_pressed) {
+                usb_display_touch_report(false, last_x, last_y);
+                last_pressed = false;
+            }
+            continue;
+        }
+
+        last_x = ev.pos.x;
+        last_y = ev.pos.y;
+
+        /* Local UI runs without a PC HID reader; consume the full gesture
+         * before checking USB connectivity, including the release above. */
+        if (usb_hub_touch(true, last_x, last_y)) {
+            if (last_pressed) {
+                usb_display_touch_report(false, last_x, last_y);
+                last_pressed = false;
+            }
+            continue;
+        }
+
+        if (gadget_hid_get_connect_status() <= 0) {
+            continue;                        /* 主机没在听，别往端点里塞 */
+        }
+
+        /*
+         * 按下/抬起立即上报；移动按 8 ms 节流，避免把 HID 端点灌满
+         * （每个报表 6 字节，USB 每帧最多一个中断传输）。
+         */
+        if (!last_pressed) {
+            usb_display_touch_report(true, last_x, last_y);
+            last_pressed = true;
+            last_sent_ms = sys_time_get_ms();
+        } else {
+            uint32_t now = sys_time_get_ms();
+            if ((now - last_sent_ms) >= 8U) {
+                usb_display_touch_report(true, last_x, last_y);
+                last_sent_ms = now;
+            }
+        }
+    }
+
+    if (last_pressed) {
+        usb_display_touch_report(false, last_x, last_y);
+    }
+    (void)im_input_close(handle);
+    s_touch_running = false;
+    IM_LOGI("usb_display: touch thread exit");
+}
+
+error_code_t usb_display_touch_start(void)
+{
+    error_code_t ret;
+
+    if (s_touch_running) {
+        return IM_OK;
+    }
+
+    ret = board_touch_init();
+    if (ret != IM_OK) {
+        IM_LOGW("usb_display: board_touch_init failed ret=%d (no touch)", (int)ret);
+        return ret;
+    }
+
+    s_touch_stop = false;
+    s_touch_running = true;
+    s_touch_thread = os_thread_create("usb_disp_tp",
+                                      USB_DISPLAY_TOUCH_STACK_BYTES,
+                                      usb_display_touch_thread,
+                                      NULL);
+    if (s_touch_thread == NULL) {
+        IM_LOGE("usb_display: touch thread create failed");
+        s_touch_running = false;
+        board_touch_deinit();
+        return IM_ERR_NO_MEMORY;
+    }
+
+    return IM_OK;
+}
+
+void usb_display_touch_stop(void)
+{
+    if (!s_touch_running) {
+        return;
+    }
+
+    s_touch_stop = true;
+    if (s_touch_thread != NULL) {
+        (void)os_thread_join(s_touch_thread, NULL);
+        s_touch_thread = NULL;
+    }
+    board_touch_deinit();
+}
+
+void usb_display_touch_set_panel(uint16_t w, uint16_t h)
+{
+    if ((w != 0U) && (h != 0U)) {
+        s_panel_w = w;
+        s_panel_h = h;
+    }
+}
+
+#else  /* !CONFIG_DEVICE_TOUCH_GT9XX */
+
+error_code_t usb_display_touch_start(void)
+{
+    return IM_OK;
+}
+
+void usb_display_touch_stop(void)
+{
+}
+
+void usb_display_touch_set_panel(uint16_t w, uint16_t h)
+{
+    (void)w;
+    (void)h;
+}
+
+#endif

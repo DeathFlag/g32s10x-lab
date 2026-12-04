@@ -1,0 +1,627 @@
+CONFIG_BSP_BOARD=y
+CONFIG_BSP_PINMUX=y
+# CONFIG_BOARD_G32S103_SK_SLT is not set
+# CONFIG_BOARD_G32S107_SK_FULL_8910 is not set
+# CONFIG_BOARD_G32S107_SK_FULL_1 is not set
+CONFIG_BOARD_G32S107_EVB=y
+# CONFIG_BOARD_FPGA_IMAGE1 is not set
+# CONFIG_BOARD_FPGA_IMAGE2 is not set
+# CONFIG_BOARD_FPGA_IMAGE3 is not set
+# CONFIG_BOARD_FPGA_IMAGE4 is not set
+# CONFIG_BOARD_FPGA_IMAGE5 is not set
+# CONFIG_BOARD_FPGA_IMAGE6 is not set
+# CONFIG_BOARD_FPGA_IMAGE7 is not set
+# CONFIG_BOARD_FPGA_IMAGE8 is not set
+# CONFIG_BOARD_FPGA_IMAGE9 is not set
+# CONFIG_BOARD_FPGA_IMAGE10 is not set
+# CONFIG_BOARD_FPGA_IMAGE11 is not set
+# CONFIG_BOARD_FPGA_IMAGE12 is not set
+# CONFIG_BOARD_FPGA_IMAGE13 is not set
+# CONFIG_BOARD_FPGA_IMAGE14 is not set
+# CONFIG_BOARD_FPGA_IMAGE15 is not set
+# CONFIG_BOARD_G32S107_SK_SLT is not set
+
+#
+# Common
+#
+
+#
+# Build Options
+#
+# CONFIG_SDK_OPTIMIZATION_NONE is not set
+# CONFIG_SDK_OPTIMIZATION_O1 is not set
+CONFIG_SDK_OPTIMIZATION_O2=y
+# CONFIG_SDK_OPTIMIZATION_O3 is not set
+# CONFIG_SDK_OPTIMIZATION_SIZE is not set
+# CONFIG_SDK_OPTIMIZATION_FAST is not set
+CONFIG_SDK_OPTIMIZATION_FLAG="-O2"
+# end of Build Options
+
+#
+# Runtime Checks
+#
+CONFIG_SDK_PARAM_CHECK=y
+CONFIG_SDK_HAL_PARAM_CHECK=y
+# CONFIG_SDK_LL_PARAM_CHECK is not set
+CONFIG_SDK_STATE_CHECK=y
+CONFIG_SDK_INTERNAL_CHECK=y
+CONFIG_SDK_PARAM_CHECK_RECORD=y
+# CONFIG_SDK_PARAM_CHECK_DEBUG_BREAK is not set
+CONFIG_SDK_ASSERT_ENABLE=y
+CONFIG_SDK_ASSERT_HALT=y
+# end of Runtime Checks
+
+#
+# Logging
+#
+CONFIG_SDK_LOG_COMPILETIME_LEVEL=3
+CONFIG_SDK_LOG_LINE_BUFFER_SIZE=512
+CONFIG_SDK_LOG_QUEUE_DEPTH=8
+CONFIG_SDK_LOG_TIMESTAMP_SEC_US=y
+# CONFIG_SDK_LOG_TIMESTAMP_HHMMSS_US is not set
+# CONFIG_SDK_LOG_INCLUDE_FUNCTION is not set
+CONFIG_SDK_LOG_OUTPUT_SERIAL=y
+# CONFIG_SDK_LOG_OUTPUT_STORAGE is not set
+# end of Logging
+
+#
+# Debug Options
+#
+# CONFIG_SDK_ENABLE_DEBUG_HELPERS is not set
+# end of Debug Options
+# end of Common
+
+#
+# Libraries
+#
+# CONFIG_LIB_FILLCPY is not set
+# CONFIG_LIB_RING_MEM is not set
+# CONFIG_LIB_RING_BUFFER is not set
+# end of Libraries
+
+#
+# SoC
+#
+CONFIG_SOC_SERIES_G32S10=y
+# CONFIG_SOC_SERIES_G32S11 is not set
+
+#
+# Core Images
+#
+# CONFIG_BUILD_CORE_V0 is not set
+CONFIG_BUILD_CORE_V1=y
+CONFIG_SDK_TARGET_CMAKE_FILE="cmake/targets/g32s10/core_v1.cmake"
+CONFIG_SDK_CMAKE_TOOLCHAIN_FILE="cmake/toolchains/riscv32-unknown-elf.cmake"
+# CONFIG_G32S10_V1_BOOT_V0 is not set
+# end of Core Images
+
+#
+# Diagnostics
+#
+CONFIG_STACKTRACE_SYMBOLS=y
+# end of Diagnostics
+
+#
+# V1 Run Memory
+#
+CONFIG_G32S10_V1_MEM_START=0x80000000
+CONFIG_G32S10_V1_MEM_SIZE=0x2000000
+# end of V1 Run Memory
+
+#
+# G32S10 V1 Options
+#
+CONFIG_ENABLE_FPU=y
+CONFIG_SAVE_FPU_CONTEXT=y
+CONFIG_ENABLE_AIE=y
+CONFIG_SAVE_AIE_CONTEXT=y
+CONFIG_AIE_VECTOR_BITS=128
+# end of G32S10 V1 Options
+
+#
+# Firmware Packaging
+#
+CONFIG_FIRMWARE_PREPEND_SPL=y
+CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training_no_hs-pad.bin"
+# end of Firmware Packaging
+# end of SoC
+
+#
+# OS
+#
+CONFIG_OS_API=y
+CONFIG_OS=y
+CONFIG_OS_BACKEND_FREERTOS=y
+# CONFIG_OS_FREERTOS_USE_HEAP4 is not set
+CONFIG_OS_FREERTOS_TICK_HZ=1000
+CONFIG_OS_FREERTOS_MAX_PRIORITIES=8
+CONFIG_OS_FREERTOS_MINIMAL_STACK_WORDS=256
+CONFIG_OS_FREERTOS_TOTAL_HEAP_SIZE=262144
+CONFIG_OS_FREERTOS_MAX_TASK_NAME_LEN=32
+# CONFIG_OS_FREERTOS_USE_EVENT_GROUPS is not set
+# CONFIG_OS_FREERTOS_USE_TIMERS is not set
+# CONFIG_OS_POSIX is not set
+# end of OS
+
+#
+# Drivers
+#
+
+#
+# G32S10 Drivers
+#
+CONFIG_DRIVER_TNPU=y
+CONFIG_DRIVER_CPM=y
+# CONFIG_CPM_ENABLE_STUB is not set
+CONFIG_CPM_PSRAM_HREADY_WAIT=y
+# CONFIG_DRIVER_AON is not set
+# CONFIG_DRIVER_PM is not set
+# CONFIG_DRIVER_USB_PHY is not set
+CONFIG_DRIVER_GPIO=y
+
+#
+# PLIC Driver
+#
+CONFIG_DRIVER_PLIC=y
+# CONFIG_PLIC_ENABLE_DEBUG_HELPERS is not set
+CONFIG_DRIVER_PLIC_V1=y
+# end of PLIC Driver
+
+# CONFIG_DRIVER_PWM is not set
+CONFIG_DRIVER_UART=y
+# CONFIG_UART_ENABLE_DEBUG_HELPERS is not set
+# CONFIG_DRIVER_ADC is not set
+CONFIG_DRIVER_SFC=y
+# CONFIG_DRIVER_AIC is not set
+# CONFIG_DRIVER_BUS_MONITOR is not set
+# CONFIG_DRIVER_CAN is not set
+# CONFIG_DRIVER_MSCALER is not set
+
+#
+# JPEG Drivers
+#
+
+#
+# JPEGE
+#
+# CONFIG_DRIVER_JPEGE is not set
+# end of JPEGE
+
+#
+# JPEGD
+#
+# CONFIG_DRIVER_JPEGD is not set
+# end of JPEGD
+# end of JPEG Drivers
+
+# CONFIG_DRIVER_EFUSE is not set
+# CONFIG_DRIVER_TCU is not set
+# CONFIG_DRIVER_OST is not set
+# CONFIG_DRIVER_NEMC is not set
+# CONFIG_DRIVER_TPC is not set
+# CONFIG_DRIVER_WDT is not set
+# CONFIG_DRIVER_VIC is not set
+CONFIG_DRIVER_I2C=y
+# CONFIG_I2C_ENABLE_DEBUG_HELPERS is not set
+CONFIG_DRIVER_DMA=y
+# CONFIG_DMA_ENABLE_DEBUG_HELPERS is not set
+# CONFIG_DRIVER_SPI is not set
+CONFIG_DRIVER_DPU=y
+CONFIG_DRIVER_DSI=y
+# CONFIG_DSI_ENABLE_DEBUG_HELPERS is not set
+# CONFIG_DRIVER_I2D is not set
+# CONFIG_DRIVER_DTRNG is not set
+# CONFIG_DRIVER_HASH is not set
+# CONFIG_DRIVER_PWMA is not set
+CONFIG_DRIVER_MSC=y
+# CONFIG_DRIVER_MAC is not set
+# CONFIG_DRIVER_RSA is not set
+# CONFIG_DRIVER_AES is not set
+# CONFIG_DRIVER_SPI_SLV is not set
+# CONFIG_DRIVER_IPU is not set
+# end of G32S10 Drivers
+
+#
+# IMSIS Drivers
+#
+CONFIG_DRIVER_IRQ=y
+# CONFIG_IRQ_SIMPLE_DISPATCH is not set
+# CONFIG_IRQ_ENABLE_DEBUG_HELPERS is not set
+CONFIG_DRIVER_CONSOLE=y
+# CONFIG_DRIVER_CONSOLE_UART_PREINITIALIZED is not set
+CONFIG_DRIVER_CONSOLE_UART0=y
+# CONFIG_DRIVER_CONSOLE_UART1 is not set
+CONFIG_DRIVER_CONSOLE_UART_BAUD_RATE_BPS=115200
+CONFIG_DRIVER_HRTIMER=y
+# CONFIG_DRIVER_GPIO_I2C is not set
+# CONFIG_DRIVER_GPIO_SPI is not set
+# end of IMSIS Drivers
+# end of Drivers
+
+#
+# Third Party
+#
+CONFIG_THIRD_PARTY_FATFS=y
+# CONFIG_THIRD_PARTY_JPEG_TURBO is not set
+# CONFIG_THIRD_PARTY_LIBMAD is not set
+# CONFIG_THIRD_PARTY_LIBSAMPLERATE is not set
+# CONFIG_THIRD_PARTY_AF_RESAMPLE is not set
+# CONFIG_THIRD_PARTY_NOTCH_FILTER is not set
+# CONFIG_THIRD_PARTY_OPUS is not set
+# CONFIG_THIRD_PARTY_TINYH264 is not set
+# end of Third Party
+
+#
+# Devices
+#
+
+#
+# Audio codec devices
+#
+# CONFIG_DEVICE_AUDIO_CODEC_ICODEC is not set
+# CONFIG_DEVICE_AUDIO_CODEC_ES8311 is not set
+# CONFIG_DEVICE_AUDIO_CODEC_FPGA_INNER is not set
+# end of Audio codec devices
+
+#
+# LCD panels
+#
+# CONFIG_DEVICE_LCD_KWH035 is not set
+# CONFIG_DEVICE_LCD_FW050 is not set
+CONFIG_DEVICE_LCD_TFT050_V30A05T=y
+# end of LCD panels
+
+#
+# Touch panels
+#
+# CONFIG_DEVICE_TOUCH_FT6236 is not set
+CONFIG_DEVICE_TOUCH_GT9XX=y
+# end of Touch panels
+
+#
+# MAC PHY Devices
+#
+# CONFIG_DEVICE_MAC_PHY_LAN8720A is not set
+# CONFIG_DEVICE_MAC_PHY_SZ18201 is not set
+# end of MAC PHY Devices
+
+#
+# Wireless Devices
+#
+# CONFIG_DEVICE_WIRELESS is not set
+# end of Wireless Devices
+
+#
+# Camera sensors
+#
+# end of Camera sensors
+# end of Devices
+
+#
+# Middleware
+#
+# CONFIG_MIDDLEWARE_PM is not set
+CONFIG_MIDDLEWARE_CLK=y
+
+#
+# Shell Middleware
+#
+# CONFIG_MIDDLEWARE_SHELL is not set
+# end of Shell Middleware
+
+#
+# Filesystem
+#
+CONFIG_DFS=y
+CONFIG_DFS_FILESYSTEMS_MAX=10
+CONFIG_DFS_FD_MAX=16
+CONFIG_DFS_FILESYSTEM_TYPES_MAX=3
+CONFIG_DFS_USING_WORKDIR=y
+# CONFIG_DFS_DUMP is not set
+# CONFIG_DFS_MOUNT_AUTO_FORMAT is not set
+
+#
+# Filesystem Types
+#
+CONFIG_DFS_ELMFAT=y
+CONFIG_DFS_ROOT_DEVICE_RAMDISK=y
+CONFIG_DFS_ELM_MAX_SECTOR_SIZE=4096
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION0 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION1 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION2 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION3 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION4 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION5 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION6 is not set
+# CONFIG_DFS_ELMFAT_MOUNT_PARTITION7 is not set
+# CONFIG_DFS_YAFFS is not set
+# end of Filesystem Types
+
+#
+# Filesystem Devices
+#
+CONFIG_DFS_MSC_ADAPTER=y
+CONFIG_RAMDISK=y
+CONFIG_RAMDISK_DEVICE_ALLOC=y
+# CONFIG_RAMDISK_DEVICE_MAPPED_PRE_LOAD is not set
+CONFIG_RAMDISK_DEVICE_SIZE=589824
+# end of Filesystem Devices
+# end of Filesystem
+
+CONFIG_STORAGE_PARTITION=y
+CONFIG_MIDDLEWARE_MSC=y
+
+#
+# Framebuffer Middleware
+#
+CONFIG_MIDDLEWARE_FB=y
+CONFIG_MIDDLEWARE_FB_DPU_NAME="fb0"
+CONFIG_MIDDLEWARE_FB_DPU_NONBLOCK=y
+# end of Framebuffer Middleware
+
+#
+# Network Middleware
+#
+
+#
+# lwIP Middleware
+#
+# CONFIG_MIDDLEWARE_NET_LWIP is not set
+# end of lwIP Middleware
+
+#
+# Network Adapter Middleware
+#
+# CONFIG_MIDDLEWARE_NET_ADAPTER_BLE is not set
+# end of Network Adapter Middleware
+# end of Network Middleware
+
+#
+# PWM Middleware
+#
+# end of PWM Middleware
+
+#
+# JPEG Middleware
+#
+
+#
+# JPEGE
+#
+# end of JPEGE
+
+#
+# JPEGD
+#
+# end of JPEGD
+# end of JPEG Middleware
+
+#
+# MSCALER Middleware
+#
+# end of MSCALER Middleware
+
+#
+# Step Motor Middleware
+#
+# end of Step Motor Middleware
+
+#
+# MSCALER to JPEGE Middleware
+#
+# end of MSCALER to JPEGE Middleware
+
+#
+# SPI Middleware
+#
+# end of SPI Middleware
+
+#
+# TNPU Middleware
+#
+CONFIG_MIDDLEWARE_TNPU=y
+# end of TNPU Middleware
+
+#
+# WDT Control Middleware
+#
+# CONFIG_MIDDLEWARE_WDT is not set
+# end of WDT Control Middleware
+
+#
+# RSA Middleware
+#
+# end of RSA Middleware
+
+#
+# HASH Middleware
+#
+# end of HASH Middleware
+
+#
+# TPC Middleware
+#
+# end of TPC Middleware
+
+#
+# AES Middleware
+#
+# end of AES Middleware
+
+#
+# I2D Middleware
+#
+# end of I2D Middleware
+
+#
+# SFC Middleware
+#
+CONFIG_MIDDLEWARE_SFC=y
+# CONFIG_MIDDLEWARE_SFC_NOR is not set
+CONFIG_MIDDLEWARE_SFC_NAND=y
+CONFIG_MIDDLEWARE_SFC_NAND_PARAM_OFFSET=0x6800
+# CONFIG_MIDDLEWARE_SFC_NAND_SKIP_BADBLOCK is not set
+# end of SFC Middleware
+
+#
+# Camera middleware
+#
+# end of Camera middleware
+
+#
+# UART Middleware
+#
+CONFIG_MIDDLEWARE_UART=y
+# end of UART Middleware
+
+#
+# I2C Middleware
+#
+CONFIG_MIDDLEWARE_I2C=y
+# end of I2C Middleware
+
+#
+# Audio Middleware
+#
+# CONFIG_MIDDLEWARE_AUDIO_ADAPTER is not set
+# CONFIG_MIDDLEWARE_AUDIO_STREAM is not set
+# CONFIG_MIDDLEWARE_AUDIO_CORE is not set
+# end of Audio Middleware
+
+#
+# DMA Middleware
+#
+# CONFIG_MIDDLEWARE_DMA is not set
+# end of DMA Middleware
+
+#
+# ADC Middleware
+#
+# end of ADC Middleware
+
+#
+# IPU Middleware
+#
+# end of IPU Middleware
+
+#
+# CAN Middleware
+#
+# end of CAN Middleware
+
+#
+# Input Middleware
+#
+CONFIG_MIDDLEWARE_INPUT=y
+# end of Input Middleware
+
+#
+# LVGL Middleware
+#
+CONFIG_MIDDLEWARE_LVGL=y
+# CONFIG_MIDDLEWARE_LVGL_V8 is not set
+CONFIG_MIDDLEWARE_LVGL_V9=y
+# end of LVGL Middleware
+
+#
+# EFUSE Middleware
+#
+# end of EFUSE Middleware
+# end of Middleware
+
+#
+# Test
+#
+
+#
+# Test Components
+#
+# CONFIG_TEST_MEMTESTER is not set
+# CONFIG_TEST_COREMARK is not set
+# CONFIG_TEST_DHRYSTONE is not set
+# end of Test Components
+
+#
+# G32S10 Tests
+#
+
+#
+# Integration Tests
+#
+
+#
+# multi-core address scan
+#
+CONFIG_TEST_ADDR_SCAN_STEP=0x1000
+CONFIG_TEST_ADDR_SCAN_SUMMARY_INTERVAL_PASSES=100
+# CONFIG_TEST_ADDR_SCAN_LOG_DETAIL is not set
+CONFIG_TEST_ADDR_SCAN_V0_PROGRESS_INTERVAL_BYTES=0x04000000
+CONFIG_TEST_ADDR_SCAN_V1_PROGRESS_INTERVAL_BYTES=0x04000000
+CONFIG_TEST_ADDR_SCAN_TNPU_PROGRESS_INTERVAL_BYTES=0x10000000
+CONFIG_TEST_ADDR_SCAN_V1_ENABLE=y
+CONFIG_TEST_ADDR_SCAN_TNPU_ENABLE=y
+CONFIG_TEST_ADDR_SCAN_TNPU_CHUNK_WORDS=256
+CONFIG_TEST_ADDR_SCAN_TNPU_TIMEOUT_MS=2000
+# end of multi-core address scan
+# end of Integration Tests
+
+#
+# Module Tests
+#
+
+#
+# sfc GPIO reuse (w_gpio_reuse) test
+#
+# CONFIG_TEST_SFC_GPIO_REUSE_PORT_PE is not set
+CONFIG_TEST_SFC_GPIO_REUSE_PORT_PB=y
+# end of sfc GPIO reuse (w_gpio_reuse) test
+
+#
+# L2 cache stress
+#
+CONFIG_TEST_L2CACHE_STRESS_BUF_BYTES=131072
+CONFIG_TEST_L2CACHE_STRESS_LOOPS=128
+CONFIG_TEST_L2CACHE_STRESS_INTERVAL_MS=1
+CONFIG_TEST_L2CACHE_STRESS_ERROR_LIMIT=3
+CONFIG_TEST_L2CACHE_STRESS_SUMMARY_INTERVAL_PASSES=10
+# CONFIG_TEST_L2CACHE_STRESS_LOG_DETAIL is not set
+# CONFIG_TEST_L2CACHE_STRESS_FLUSH_WHOLE_CACHE is not set
+CONFIG_TEST_L2CACHE_STRESS_HRTIMER_ENABLE=y
+CONFIG_TEST_L2CACHE_STRESS_HRTIMER_INTERVAL_MS=1
+CONFIG_TEST_L2CACHE_STRESS_DMA_THREADS=4
+CONFIG_TEST_L2CACHE_STRESS_TNPU_ENABLE=y
+CONFIG_TEST_L2CACHE_STRESS_FLOAT_ENABLE=y
+CONFIG_TEST_L2CACHE_STRESS_SFC_ENABLE=y
+# end of L2 cache stress
+
+#
+# SFC high/low temperature stability test
+#
+CONFIG_TEST_STABILITY_LOOP_COUNT=0
+CONFIG_TEST_STABILITY_IPC_ROUNDS=32
+CONFIG_TEST_STABILITY_IPC_PAYLOAD_BYTES=128
+CONFIG_TEST_STABILITY_TNPU_ITERATIONS=100
+CONFIG_TEST_STABILITY_TNPU_WORDS=256
+CONFIG_TEST_STABILITY_PSRAM_MEMTEST_SIZE="4M"
+CONFIG_TEST_STABILITY_PSRAM_MEMTEST_LOOPS=1
+CONFIG_TEST_STABILITY_SFC_ROUNDS=3
+CONFIG_TEST_STABILITY_SFC_TEST_OFFSET=0x0
+CONFIG_TEST_STABILITY_SFC_NOR_BLOCKS=1
+CONFIG_TEST_STABILITY_SFC_PARAM_AUTO_FIX=y
+CONFIG_TEST_STABILITY_SFC_NAND_PAGES=1
+# end of SFC high/low temperature stability test
+
+#
+# SFC stress test
+#
+# CONFIG_TEST_SFC_STRESS_BURNER_TOOL is not set
+# end of SFC stress test
+# end of Module Tests
+# end of G32S10 Tests
+# end of Test
+
+#
+# Secure Image Packaging
+#
+# CONFIG_SECURE_IMAGE is not set
+# end of Secure Image Packaging
