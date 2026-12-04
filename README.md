@@ -249,7 +249,3 @@ bash app/graphics_lab/tools/build.sh
 内部渲染分辨率决定每帧求交和着色规模，面板分辨率决定最终送显的像素大小。比较帧率时，应同时记录球数、源分辨率、面板输出、板型和观测时长。
 
 </details>
-
-## 反馈问题
-
-可以在 [Issues](https://github.com/DeathFlag/g32s10x-lab/issues) 附上项目目录、板型、屏幕与 PSRAM 配置、构建入口、复现步骤和预期行为。有性能数据时，同时注明测量场景、时间窗口和实际提交帧数。
