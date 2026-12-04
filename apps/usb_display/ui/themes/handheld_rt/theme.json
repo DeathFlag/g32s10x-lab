@@ -1,0 +1,14 @@
+{
+  "id": "handheld_rt",
+  "name": "G32S107 Handheld Ray Tracing Studio",
+  "version": "1.20.71",
+  "api": 1,
+  "sources": [
+    "theme.c",
+    "layout.c",
+    "rt_scene.c",
+    "rt_core.c",
+    "rt_worker.c"
+  ],
+  "widgets": []
+}

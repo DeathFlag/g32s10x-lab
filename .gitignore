@@ -1,0 +1,5 @@
+/build/
+/artifacts/
+/local-sdk/
+__pycache__/
+*.log
