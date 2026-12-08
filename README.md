@@ -5,6 +5,7 @@
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#项目导航">项目导航</a> ·
+  <a href="#space-sandbox">Space Sandbox</a> ·
   <a href="#代码架构">代码架构</a> ·
   <a href="#板端构建">板端构建</a> ·
   <a href="#实板数据">实板数据</a> ·
@@ -53,11 +54,14 @@ cmake -E chdir build ctest --output-on-failure
 | `graphics3d_indexed` | 索引网格及绘制结果 | [索引用例](libs/graphics3d/tests/indexed.c) |
 | `mountain_rays` | 山景的射线计算与数据接口 | [射线内核用例](apps/mountain/tests/ray_kernel_test.c) |
 
-植物生命箱另有一套独立的主机回归。安装 GNU Make 后，在仓库根目录运行以下命令。它会验证生长、经营循环、世界存档、输入回放和场景切换。
+植物生命箱和 Space Sandbox 各有独立的 GNU Make 主机回归。从仓库根目录运行对应命令。
 
 ```sh
 make -C apps/plant_life/host
+make -C apps/space_sandbox/host CC=cc LIBS=-lm
 ```
+
+植物生命箱覆盖生长、经营、存档和输入回放。[Space Sandbox 的 21 项主机测试](apps/space_sandbox/host/)覆盖轨道积分、质量和动量守恒、撞击与潮汐剥离、渲染、触控及屏保切换。
 
 ## 项目导航
 
@@ -74,6 +78,21 @@ make -C apps/plant_life/host
 **掌上光追**可以转动视角、移动光源、拖动球体。静止后默认细化到 16 采样，屏保通过缓坡滚动、贴地碰撞和错峰回送保持场景运动。要理解实现，可以从 [场景及物理](apps/usb_display/ui/themes/handheld_rt/rt_scene.c)、[渲染核心](apps/usb_display/ui/themes/handheld_rt/rt_core.c) 和 [板端任务](apps/usb_display/ui/themes/handheld_rt/rt_worker.c) 依次读起。
 
 **植物生命箱**把植物生长和经营状态分开。种植逻辑在 [plant_sim.c](apps/plant_life/plant_sim.c)，土壤空间状态在 [soil_field.c](apps/plant_life/soil_field.c)，世界和经营状态在 [world.c](apps/plant_life/world.c)。场景还包含 Gray–Scott 与 Lenia 连续模拟，以及可重复的[主机回放](apps/plant_life/host/test_replay.c)。
+
+### Space Sandbox
+
+在 480×854 竖屏上转动视角、跟随天体、发射小行星或调整天体的质量和速度。六个预设包括太阳系、行星撞击、土星、黑洞、双星和空白星空。发射前可以查看预测轨迹，撞击后可以继续观察喷流、熔融地表和冷却留下的焦痕。
+
+<p align="center">
+  <img src="docs/media/space-sandbox-tidal-stripping.png" width="224" alt="靠近恒星的木星被拉长，逸出的气流沿轨道弯曲">
+  <img src="docs/media/space-sandbox-impact-scar.png" width="224" alt="地球海盆冷却后留下暗红色撞击焦疤">
+</p>
+
+<p align="center"><sub>Space Sandbox 0.7.1 实机画面 · 左为木星潮汐剥离，右为冷却后的海盆撞击痕迹</sub></p>
+
+屏保提供 **CHAOS** 和 **3BODY** 两种模式。CHAOS 会轮换天体系统并补投天体。3BODY 会演化到恒星合并、恒星逃逸或行星丢失，画面淡回星空后重开。
+
+实现从[天体模拟](apps/space_sandbox/sandbox_sim.c)和[地表网格](apps/space_sandbox/sandbox_surface.c)入手。渲染按天体屏幕覆盖范围切换[远景球面绘制](apps/space_sandbox/sandbox_render.c)与[近景解析求交](apps/space_sandbox/sandbox_ray.c)。[项目文档](apps/space_sandbox/README.md)包含完整操控表、屏保规则和分场景性能数据。
 
 ### 实时图形
 
@@ -101,7 +120,7 @@ make -C apps/plant_life/host
 flowchart LR
     APP["应用与主题"] --> CORE["便携 C 核心"]
     APP --> BOARD["SDK 板端接口"]
-    TEST["CMake 主机回归"] --> CORE
+    TEST["主机回归（CMake 或 Make）"] --> CORE
     CORE --> RGB["RGB565 画面或运算结果"]
     RGB --> BOARD
     BOARD --> PANEL["G32S107 面板与触摸"]
@@ -164,6 +183,11 @@ g32s10x-lab/
 tools/imde/bin/imde -D SDK_APP_DIR=app/usb_display -D HUB_THEME=handheld_rt configure
 cmake --build build
 
+# Space Sandbox
+tools/imde/bin/imde -D SDK_APP_DIR=app/space_sandbox use-defconfig \
+    app/space_sandbox/g32s107_evb_space_sandbox_defconfig --reconfigure
+tools/imde/bin/imde build
+
 # Rift Circuit，使用此项目的构建脚本
 bash app/graphics_lab/tools/build.sh
 ```
@@ -174,6 +198,7 @@ bash app/graphics_lab/tools/build.sh
 | --- | --- |
 | THE HUB | [板级配置](apps/usb_display/g32s107_evb_usb_display_defconfig) · [掌上光追主题配置](apps/usb_display/ui/themes/handheld_rt/theme.json) |
 | 植物生命箱 | [板级配置](apps/plant_life/g32s107_evb_plant_life_defconfig) · [构建脚本](apps/plant_life/tools/build.sh) |
+| Space Sandbox | [板级配置](apps/space_sandbox/g32s107_evb_space_sandbox_defconfig) · [构建说明](apps/space_sandbox/README.md#板端构建) |
 | 山景 | [应用构建](apps/mountain/tools/build.sh) · [V0 射线任务](apps/mountain/rays_v0/build.sh) |
 | Rift Circuit | [板级配置](apps/graphics_lab/g32s107_evb_graphics_lab_defconfig) · [构建脚本](apps/graphics_lab/tools/build.sh) |
 | 图形演示集 | [板级配置](apps/graphics_showcase/g32s107_evb_graphics_showcase_defconfig) · [构建脚本](apps/graphics_showcase/tools/build.sh) |
@@ -188,6 +213,7 @@ bash app/graphics_lab/tools/build.sh
 | --- | --- |
 | THE HUB / 掌上光追 | 匹配的 SDK 显示和 USB 适配、启动文件及各主题要求的字模。掌上光追的中文界面使用 `rt_font_cn.h`。 |
 | 植物生命箱 | 匹配的 LVGL、板级文件系统和中文字库。启用额外加速时还需要对应的公共组件。 |
+| Space Sandbox | TFT050 面板、帧缓冲及 DPU/DSI 驱动。将 [graphics](libs/graphics/) 放到 SDK 的 `code/middleware/graphics/`。行星贴图随仓库提供。 |
 | 图形演示集 | `orbit-matte.rgb565` 场景底图。 |
 | Graphics Squad | 与 `assets/` 接口匹配的角色、场景和字标资源，以及所选工作核配置。 |
 | 本地聊天 | 模型、分词数据和字体，按所选后端配齐参考数据与存储布局。 |
@@ -208,6 +234,16 @@ bash app/graphics_lab/tools/build.sh
 
 全屏还有 120×214 档可选。拖动视角时沿用所选源分辨率。八球长测记录了 253 次碰撞，其中 135 次为贴地碰撞。测量口径和各阶段的变化见[优化工作报告](docs/handheld-rt-optimization-2026-12-04.md)。主机图像用于展示渲染内容，性能数据来自物理板卡。
 
+### Space Sandbox 0.7.1
+
+G32S107 EVB 使用 50 Hz TFT050 面板，启用 FPU 和 AIE。默认启动的 SOLAR 场景采用 480×854 全分辨率。
+
+| 场景 | 内部渲染及面板输出 | 采样窗口 | FPS 中位数（范围） | 光栅化耗时中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| SOLAR | 480×854 | 11 | **47（47–48）** | **11.797 ms** |
+
+撞击、近景与两种屏保的分场景数据见 [Space Sandbox 板端性能](apps/space_sandbox/README.md#板端性能)。
+
 ## 测量与实验
 
 | 入口 | 内容 |
@@ -226,7 +262,7 @@ bash app/graphics_lab/tools/build.sh
 <details>
 <summary>我手边没有开发板，可以先体验什么？</summary>
 
-运行[主机回归](#快速开始)，可以查看光追、二维与三维绘制、山景射线和植物生命箱的模拟结果。掌上光追的主机代码使用可移植 C 参考路径，适合查看场景和数学算法。
+运行[主机回归](#快速开始)，可以查看光追、二维与三维绘制、山景射线、植物生命箱和 Space Sandbox 的模拟结果。掌上光追的主机代码使用可移植 C 参考路径，适合查看场景和数学算法。
 
 </details>
 
@@ -247,6 +283,6 @@ bash app/graphics_lab/tools/build.sh
 <details>
 <summary>怎样看懂帧率和分辨率？</summary>
 
-内部渲染分辨率决定每帧求交和着色规模，面板分辨率决定最终送显的像素大小。比较帧率时，应同时记录球数、源分辨率、面板输出、板型和观测时长。
+内部渲染分辨率决定每帧求交和着色规模，面板分辨率决定最终送显的像素大小。比较帧率时，应同时记录场景内容、内部渲染分辨率、面板输出、板型和观测时长。
 
 </details>
