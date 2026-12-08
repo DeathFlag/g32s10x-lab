@@ -19,7 +19,7 @@
 
 ---
 
-这里收录了同一块开发板上的 **9 个应用与固件入口、3 个共用组件、4 组专项测量**，以及图像计算、启动和缓存实验。可以从独立主机测试入手，也可以选一个板端项目，沿着应用、图形库和 SDK 接口读完整的实现。
+这里收录了同一块开发板上的 **10 个应用与固件入口、3 个共用组件、4 组专项测量**，以及图像计算、启动和缓存实验。可以从独立主机测试入手，也可以选一个板端项目，沿着应用、图形库和 SDK 接口读完整的实现。
 
 > [!IMPORTANT]
 > 主机回归只需要常规 C 工具链。板端构建需要配套的 G32S107 SDK、目标板配置和该应用所需的资源，具体见[板端构建](#板端构建)。
@@ -69,6 +69,7 @@ make -C apps/plant_life/host
 | [掌上光追](apps/usb_display/ui/themes/handheld_rt/) | 镜面、软阴影、交互视角与双球到八球的屏保，作为 THE HUB 的主题构建。 |
 | [植物生命箱](apps/plant_life/) | 触屏种植与经营，包含植物生命周期、土壤、水分、环境模拟和存档。 |
 | [山景](apps/mountain/) | 地形渲染、场景模拟与音频，V0 射线任务放在同项目的 [rays_v0](apps/mountain/rays_v0/)。 |
+| [Space Sandbox](apps/space_sandbox/README.md) | 实时天体模拟、巨行星潮汐剥离、地表撞击与岩石裂解，可持续演化的三体屏保。 |
 
 **掌上光追**可以转动视角、移动光源、拖动球体。静止后默认细化到 16 采样，屏保通过缓坡滚动、贴地碰撞和错峰回送保持场景运动。要理解实现，可以从 [场景及物理](apps/usb_display/ui/themes/handheld_rt/rt_scene.c)、[渲染核心](apps/usb_display/ui/themes/handheld_rt/rt_core.c) 和 [板端任务](apps/usb_display/ui/themes/handheld_rt/rt_worker.c) 依次读起。
 
