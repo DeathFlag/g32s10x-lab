@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { SIZE = 160 };
 static const uint16_t sky = 0x0842u;
@@ -83,6 +84,32 @@ static void test_effects(void)
     puts("PASS emitting star, ring depth and shadow, black horizon and lens light");
 }
 
+static void test_scaled_corona(void)
+{
+    sb_world_t w;
+    sb_world_clear(&w);
+    const int i = body(&w, SB_TYPE_STAR, (sb_vec3_t){0}, 22.0f, .50f);
+    sb_body_t *star = &w.bodies[i];
+    star->spectrum = SB_SPECTRUM_GOLD;
+    star->display_radius_pct = 220u;
+
+    const sb_camera_t cam = sb_camera_orbit((sb_vec3_t){0}, 0, 0, 6.6f, &vp);
+    sb_view_t view;
+    sb_view_build(&cam, &view);
+    sb_clear_view(frame, SIZE, &vp, sky);
+    sb_render_effects(&w, &view, frame, SIZE, &vp, 1);
+
+    /* A star with the same visible radius should produce the same halo. */
+    star->radius = sb_body_render_radius(star);
+    star->display_radius_pct = 0u;
+    sb_clear_view(other, SIZE, &vp, sky);
+    sb_render_effects(&w, &view, other, SIZE, &vp, 1);
+    const unsigned halo_pixel = SIZE * (SIZE / 2) + SIZE / 2 + 42u;
+    assert(other[halo_pixel] != sky);
+    assert(memcmp(frame, other, sizeof(frame)) == 0);
+    puts("PASS reduced collision radius leaves the full stellar corona visible");
+}
+
 static void test_tidal_shape(void)
 {
     sb_world_t w;
@@ -147,6 +174,7 @@ int main(void)
 {
     test_star_direction();
     test_effects();
+    test_scaled_corona();
     test_tidal_shape();
     test_presets_and_heat();
 

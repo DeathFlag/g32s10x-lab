@@ -55,7 +55,7 @@
 #include "assets/planet_rock_512x256.h"
 
 #ifndef SPACE_SANDBOX_VERSION
-#define SPACE_SANDBOX_VERSION "0.7.1"
+#define SPACE_SANDBOX_VERSION "0.7.2"
 #endif
 #ifndef SPACE_SANDBOX_HASH
 #define SPACE_SANDBOX_HASH "unknown"
@@ -1203,8 +1203,10 @@ static void sandbox_main(void *arg)
         }
 
         const uint32_t step_t0 = sandbox_board_us();
+        /* Preserve the inverse-square force of the classical 3BODY states. */
+        const float softening = saving && s_saver.mode == SB_SAVER_3BODY ? 0.0f : 1e-2f;
         for (unsigned i = 0; i < steps; ++i) {
-            sb_step(world, SANDBOX_DT, 1e-2f);
+            sb_step(world, SANDBOX_DT, softening);
             for (unsigned j = 0; j < world->shatter_count; ++j) {
                 const sb_impact_event_t *burst = &world->shatter_bursts[j];
                 sb_sparks_shatter(sparks, rng, burst);

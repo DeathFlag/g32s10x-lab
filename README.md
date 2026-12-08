@@ -86,11 +86,12 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 <p align="center">
   <img src="docs/media/space-sandbox-tidal-stripping.png" width="224" alt="靠近恒星的木星被拉长，逸出的气流沿轨道弯曲">
   <img src="docs/media/space-sandbox-impact-scar.png" width="224" alt="地球海盆冷却后留下暗红色撞击焦疤">
+  <img src="docs/media/space-sandbox-three-body.png" width="224" alt="蓝白、金黄和橙红恒星沿各自轨道运行，恒星周围有渐隐日冕">
 </p>
 
-<p align="center"><sub>Space Sandbox 0.7.1 实机画面 · 左为木星潮汐剥离，右为冷却后的海盆撞击痕迹</sub></p>
+<p align="center"><sub>Space Sandbox 实机画面 · 左起为木星潮汐剥离（0.7.1）、冷却后的海盆撞击痕迹（0.7.1）、分层三体屏保（0.7.2）</sub></p>
 
-屏保提供 **CHAOS** 和 **3BODY** 两种模式。CHAOS 会轮换天体系统并补投天体。3BODY 会演化到恒星合并、恒星逃逸或行星丢失，画面淡回星空后重开。
+屏保提供 **CHAOS** 和 **3BODY** 两种模式。CHAOS 会轮换天体系统并补投天体。3BODY 包含可长期运行的八字形和分层轨道，以及会随近掠产生合并或逃逸的构型。发生终止事件后，画面淡回星空并重开。
 
 实现从[天体模拟](apps/space_sandbox/sandbox_sim.c)和[地表网格](apps/space_sandbox/sandbox_surface.c)入手。渲染按天体屏幕覆盖范围切换[远景球面绘制](apps/space_sandbox/sandbox_render.c)与[近景解析求交](apps/space_sandbox/sandbox_ray.c)。[项目文档](apps/space_sandbox/README.md)包含完整操控表、屏保规则和分场景性能数据。
 
@@ -234,13 +235,14 @@ bash app/graphics_lab/tools/build.sh
 
 全屏还有 120×214 档可选。拖动视角时沿用所选源分辨率。八球长测记录了 253 次碰撞，其中 135 次为贴地碰撞。测量口径和各阶段的变化见[优化工作报告](docs/handheld-rt-optimization-2026-12-04.md)。主机图像用于展示渲染内容，性能数据来自物理板卡。
 
-### Space Sandbox 0.7.1
+### Space Sandbox 0.7.2
 
 G32S107 EVB 使用 50 Hz TFT050 面板，启用 FPU 和 AIE。默认启动的 SOLAR 场景采用 480×854 全分辨率。
 
 | 场景 | 内部渲染及面板输出 | 采样窗口 | FPS 中位数（范围） | 光栅化耗时中位数 |
 | --- | ---: | ---: | ---: | ---: |
-| SOLAR | 480×854 | 11 | **47（47–48）** | **11.797 ms** |
+| SOLAR | 480×854 | 11 | **47（47–48）** | **11.830 ms** |
+| 分层三体屏保 | 240×427 → 480×854 | 12 | **48（48–49）** | **3.900 ms** |
 
 撞击、近景与两种屏保的分场景数据见 [Space Sandbox 板端性能](apps/space_sandbox/README.md#板端性能)。
 

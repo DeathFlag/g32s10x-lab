@@ -43,7 +43,7 @@ foreach(_sandbox_file IN LISTS _sandbox_sources)
 endforeach()
 string(SHA256 _sandbox_digest "${_sandbox_hasher}")
 string(SUBSTRING "${_sandbox_digest}" 0 12 _sandbox_short)
-set(SPACE_SANDBOX_VERSION "0.7.1")
+set(SPACE_SANDBOX_VERSION "0.7.2")
 set(SPACE_SANDBOX_HASH "${_sandbox_short}")
 message(STATUS "space_sandbox identity: ${SPACE_SANDBOX_VERSION} hash=${SPACE_SANDBOX_HASH}")
 

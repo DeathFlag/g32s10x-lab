@@ -484,7 +484,7 @@ void sb_render_effects(const sb_world_t *world, const sb_view_t *v, uint16_t *pi
         }
         const float extent = hot ? 3.45f : (body->type == SB_TYPE_STAR ? 2.48f : 2.47f);
         effect_sphere_t s = {.body = i};
-        if (!project_sphere(&canvas, body, extent * body->radius, &s))
+        if (!project_sphere(&canvas, body, extent * sb_body_render_radius(body), &s))
             continue;
         if (body->type == SB_TYPE_STAR) {
             corona(&canvas, world, &s);
