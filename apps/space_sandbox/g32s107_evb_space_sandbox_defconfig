@@ -1,0 +1,42 @@
+# G32S107 太空沙盒 defconfig
+#
+# 基线取 plant_life 已验证的 APS256XXN 800MHz NAND SPL 与显示配置，
+# 去掉 SD 存档、TNPU、USB 等本期不需要的部分。
+CONFIG_BOARD_G32S107_EVB=y
+CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training-pad.bin"
+CONFIG_SDK_OPTIMIZATION_O2=y
+CONFIG_SDK_LOG_QUEUE_DEPTH=8
+CONFIG_SDK_LOG_COMPILETIME_LEVEL=3
+CONFIG_G32S10_V1_MEM_SIZE=0x2000000
+CONFIG_ENABLE_FPU=y
+CONFIG_ENABLE_AIE=y
+CONFIG_OS_FREERTOS_TOTAL_HEAP_SIZE=524288
+CONFIG_DRIVER_SFC=y
+CONFIG_DRIVER_I2C=y
+CONFIG_DRIVER_DPU=y
+CONFIG_DRIVER_DSI=y
+CONFIG_DRIVER_CONSOLE=y
+CONFIG_DRIVER_IRQ=y
+CONFIG_DEVICE_LCD_TFT050_V30A05T=y
+# Left at the SDK's 50 Hz. Raising it to 60 was tried and did not take: the build
+# gets its .config from use-defconfig, which regenerates from the SDK's Kconfig
+# tree, and that value wins over this line. Editing .config directly instead
+# breaks the generated board header layout -- the audio middleware then stops
+# finding board_audio.h. See the README for what the 50 Hz cap costs.
+CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ=50
+CONFIG_MIDDLEWARE_FB_DPU_TFT_IRQ_WAIT=y
+CONFIG_MIDDLEWARE_SHELL=y
+CONFIG_MIDDLEWARE_SHELL_LINE_SIZE=512
+CONFIG_MIDDLEWARE_SHELL_OUTPUT_BUFFER_SIZE=1024
+CONFIG_MIDDLEWARE_SHELL_TASK_STACK_SIZE=32768
+CONFIG_MIDDLEWARE_SHELL_ARG_MAX=32
+CONFIG_MIDDLEWARE_SFC=y
+CONFIG_MIDDLEWARE_SFC_NAND=y
+CONFIG_MIDDLEWARE_UART=y
+CONFIG_MIDDLEWARE_I2C=y
+CONFIG_MIDDLEWARE_INPUT=y
+CONFIG_MIDDLEWARE_FB=y
+# No LVGL. The drawer is drawn by sandbox_draw.c straight into the
+# libs/graphics swapchain buffer, which is the faster path on this board and
+# keeps the firmware from growing a GUI framework it does not need.
+CONFIG_DEVICE_TOUCH_GT9XX=y
