@@ -1,210 +1,371 @@
-/* AETHER: baked instrument artwork, real telemetry, small mechanical motion.
- * No runtime blur, floating point, allocation, or updates on the video page.
- * A single full-size cache is reused across orientation changes. */
+/* AETHER instrument panel. The RX display owner reuses a single RGB565
+ * backing store for the dial plate and the settled regulator page. */
 #include "ui/hub_theme.h"
+#include "ui/core/hub_simd.h"
+#include "ui/core/hub_render.h"
 #include "chronometer.h"
 #include "mechanisms.h"
-#include "assets/steam_art.h"
+#include "layout.h"
 #include <stdio.h>
-#include <string.h>
-#define GOLD 0xe0be7d
-#define AMBER 0xffa44c
-#define GREEN 0x8bb59d
-const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,0x1c1b18,360,false,false};
-static uint16_t background[480*854];
+#ifdef __riscv
+#include "im_shell.h"
+#endif
+
+enum { GOLD=0xe6c690, AMBER=0xf6ac66, MUTED=0xad9c82, GREEN=0x9ebc9b };
+const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,0x171817,360,false,false};
+static _Alignas(16) uint16_t background[HUB_SETTINGS_PIXELS];
 static int cached_rotation=-1;
 static bool cached_modal;
 static uint32_t cached_settings_ms;
+static steam_motion_t motion;
+static bool live_motion;
+static unsigned retained_frames;
+
 bool hub_theme_prepare_glass(const hub_ui_t *s,const uint16_t *small,uint16_t *out)
 {(void)s;(void)small;(void)out;return false;}
+
+void hub_theme_start(void)
+{
+    motion=(steam_motion_t){0};
+    cached_rotation=-1;
+    cached_modal=live_motion=false;
+    retained_frames=0;
+}
+
+unsigned hub_theme_frame_period(const hub_ui_t *s,uint32_t now)
+{
+    live_motion=s->home&&!s->music&&hub_ui_settings_amount(s,now)<256;
+    return live_motion?18U:0;
+}
+bool hub_theme_has_live_motion(void){return live_motion;}
+bool hub_theme_can_skip_idle(void){return !live_motion;}
+bool hub_theme_is_opaque(void){return true;}
+
+void hub_theme_print_status(void)
+{
+#ifdef __riscv
+    im_shell_printf("AETHER incremental=%u motion=%u\r\n",retained_frames,live_motion);
+#endif
+}
+
+static void plate(hub_canvas_t *c,hub_button_t b)
+{
+    hub_rect_t r={b.x,b.y,b.w,b.h};
+    bool primary=b.action==HUB_SETTINGS||b.action==HUB_PLAY;
+    hub_round_rect(c,r,8,primary?0x422d22:0x25231f,primary?0xc39665:0x775d42,1);
+    hub_line(c,b.x+9,b.y+3,b.x+b.w-10,b.y+3,primary?0xa47c56:0x594a3a);
+    hub_line(c,b.x+7,b.y+b.h-4,b.x+b.w-8,b.y+b.h-4,0x100e0c);
+    steam_label(c,b.x+b.w/2,b.y+b.h/2,b.label,1,primary?0xf4d3a1:0xd6c1a2);
+}
+
+typedef struct { unsigned r,g,b; } steel_rgb_q8_t;
+
+static steel_rgb_q8_t steel_rgb(uint32_t rgb)
+{
+    return (steel_rgb_q8_t){((rgb>>16)&255U)*256U,((rgb>>8)&255U)*256U,(rgb&255U)*256U};
+}
+
+static steel_rgb_q8_t steel_mix(steel_rgb_q8_t a,steel_rgb_q8_t b,unsigned t)
+{
+    unsigned inverse=256U-t;
+    return (steel_rgb_q8_t){(a.r*inverse+b.r*t)>>8,(a.g*inverse+b.g*t)>>8,(a.b*inverse+b.b*t)>>8};
+}
+
+static void steel_span(uint16_t *row,int step,int y,int left,int right,steel_rgb_q8_t tone)
+{
+    uint16_t pattern[4];
+    for(int x=0;x<4;x++){
+        unsigned d=hub_bayer4(x,y);
+        /* Keep fractional RGB888 until quantization. The steel palette is
+         * dark enough that even the largest Bayer offset cannot saturate. */
+        unsigned r=(tone.r+d*128U)>>11;
+        unsigned g=(tone.g+d*64U)>>10;
+        unsigned b=(tone.b+d*128U)>>11;
+        pattern[x]=(uint16_t)((r<<11)|(g<<5)|b);
+    }
+    for(int x=left;x<right;x++)row[(x-left)*step]=pattern[x&3];
+}
+
+static void brushed_steel(hub_canvas_t *c)
+{
+    const int left=22,top=23,right=c->w-22,bottom=c->h-23;
+    int x0,y0,x1,y1;
+    hub_ui_to_panel(c->s,left,top,&x0,&y0);
+    hub_ui_to_panel(c->s,left+1,top,&x1,&y1);
+    int stride=c->s->panel_w,step=(y1-y0)*stride+x1-x0;
+    const steel_rgb_q8_t light=steel_rgb(0x2d302a),dark=steel_rgb(0x1f201c);
+    for(int y=top;y<bottom;y++){
+        int px,py;
+        hub_ui_to_panel(c->s,left,y,&px,&py);
+        uint16_t *row=c->p+py*stride+px;
+        steel_rgb_q8_t tone=steel_mix(light,dark,(unsigned)((y-top)*256/(bottom-top-1)));
+        if(y>=25&&y<bottom-1&&(y-25)%3==0){
+            unsigned n=((unsigned)y*2654435761U)>>29;
+            int start=left+(int)n,end=right-8;
+            steel_rgb_q8_t brush=steel_rgb(n&1U?0x9c8e78:0x0e1517);
+            steel_span(row,step,y,left,start,tone);
+            steel_span(row+(start-left)*step,step,y,start,end,steel_mix(tone,brush,6U+n*2U));
+            steel_span(row+(end-left)*step,step,y,end,right,tone);
+        }else{
+            steel_span(row,step,y,left,right,tone);
+        }
+    }
+}
+
+static void frame(hub_canvas_t *c)
+{
+    hub_linear_gradient(c,(hub_rect_t){0,0,c->w,c->h},0x141713,0x23201a,false);
+    hub_round_rect(c,(hub_rect_t){10,10,c->w-20,c->h-20},14,0x403125,0xbb8959,2);
+    hub_round_rect(c,(hub_rect_t){15,15,c->w-30,c->h-30},10,0x252520,0x7c5c41,1);
+    brushed_steel(c);
+    steam_screw(c,17,17);steam_screw(c,c->w-18,17);
+    steam_screw(c,17,c->h-18);steam_screw(c,c->w-18,c->h-18);
+}
+
 static void prepare_background(const hub_ui_t *s)
 {
     if(cached_rotation==s->rotation&&!cached_modal)return;
+    hub_ui_t full=*s;full.brightness=100;
     int w,h;hub_ui_size(s,&w,&h);
-    const uint16_t *src=s->rotation&1?steam_image_1:steam_image_0;
-    for(int y=0;y<h;y++){
-        int px,py;hub_ui_to_panel(s,0,y,&px,&py);
-        int dest=py*s->panel_w+px,step=s->rotation&1?s->panel_w:1;if(s->rotation&2)step=-step;
-        for(int x=0;x<w;x++,dest+=step)background[dest]=*src++;
-    }
-    hub_canvas_t clock={.s=s,.p=background,.w=w,.h=h,.x0=0,.y0=0,.x1=w,.y1=h,.opacity=256};
-    steam_clock_face(&clock);
-    if(s->rotation&1)for(int y=0;y<48;y++)for(int x=0;x<320;x++){
-        unsigned a=steam_title[y*320+x];if(!a)continue;
-        int px,py;hub_ui_to_panel(s,453+x,45+y,&px,&py);uint16_t *p=background+py*s->panel_w+px;
-        *p=hub_blend(*p,0xc591,a+1); /* Undimmed brass, cache is always 100%. */
-    }
-    cached_rotation=s->rotation;cached_modal=false;
+    hub_canvas_t c={&full,background,w,h,0,0,w,h,256};
+    const steam_layout_t *l=steam_layout(s);
+    frame(&c);
+    steam_title(&c,l->title_x+1,l->title_y+9,false);
+    hub_text(&c,l->title_x,l->title_y+44,"PRECISION INSTRUMENTS",1,MUTED);
+    hub_line(&c,l->title_x,l->title_y+62,w-35,l->title_y+62,0x725c42);
+    steam_clock_face(&c);
+    steam_mechanisms_face(&c);
+    steam_gauges_face(&c);
+    const hub_button_t *buttons=steam_home_buttons(s);
+    for(unsigned i=0;i<STEAM_BUTTONS;i++)plate(&c,buttons[i]);
+    cached_rotation=s->rotation;
+    cached_modal=false;
 }
-static void backdrop(hub_canvas_t *c)
+
+static void copy_background(hub_canvas_t *c)
 {
-    prepare_background(c->s);
-    if(c->opacity==256){hub_ui_copy_brightness(c->p,background,480U*854U,c->s->brightness,100);return;}
-    uint16_t red[32],green[64],blue[32];
-    for(unsigned i=0;i<64;i++){
-        green[i]=(uint16_t)((i*c->s->brightness/100)<<5);
-        if(i<32){blue[i]=(uint16_t)(i*c->s->brightness/100);red[i]=(uint16_t)(blue[i]<<11);}
+    if(c->opacity==256&&c->x0==0&&c->x1==c->w&&c->y0==0&&c->y1==c->h){
+        hub_ui_copy_brightness(c->p,background,HUB_SETTINGS_PIXELS,c->s->brightness,100);
+        return;
+    }
+    if(c->s->brightness==100){
+        hub_cached_background(c,background,hub_theme.background,256);
+        return;
     }
     if(c->x0>=c->x1||c->y0>=c->y1)return;
-    int ax,ay,bx,by;hub_ui_to_panel(c->s,c->x0,c->y0,&ax,&ay);hub_ui_to_panel(c->s,c->x1-1,c->y1-1,&bx,&by);
-    int x0=ax<bx?ax:bx,x1=ax>bx?ax:bx,y0=ay<by?ay:by,y1=ay>by?ay:by;
-    for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
-        int at=y*c->s->panel_w+x;uint16_t v=background[at];
-        v=red[v>>11]|green[(v>>5)&63]|blue[v&31];c->p[at]=hub_blend(c->p[at],v,c->opacity);
-    }
-}
-static void number(hub_canvas_t *c,int cx,int cy,const char *str,uint32_t color)
-{
-    int x=cx-(int)strlen(str)*STEAM_FONT_W/2;const char *chars=STEAM_FONT_CHARS;
-    uint16_t ink=hub_color(c->s,color);
-    for(;*str;str++,x+=STEAM_FONT_W){
-        const char *found=strchr(chars,*str);if(!found)continue;
-        const uint8_t *glyph=steam_font+(found-chars)*STEAM_FONT_W*STEAM_FONT_H;
-        for(int y=0;y<STEAM_FONT_H;y++)for(int xx=0;xx<STEAM_FONT_W;xx++){
-            int dx=x+xx,dy=cy-STEAM_FONT_H/2+y;if(dx<c->x0||dx>=c->x1||dy<c->y0||dy>=c->y1)continue;
-            unsigned alpha=glyph[y*STEAM_FONT_W+xx];if(!alpha)continue;
-            int px,py;hub_ui_to_panel(c->s,dx,dy,&px,&py);uint16_t *p=c->p+py*c->s->panel_w+px;
-            *p=hub_blend(*p,ink,(alpha+1)*c->opacity/256);
+    int ax,ay,bx,by;
+    hub_ui_to_panel(c->s,c->x0,c->y0,&ax,&ay);
+    hub_ui_to_panel(c->s,c->x1-1,c->y1-1,&bx,&by);
+    int left=ax<bx?ax:bx,right=ax>bx?ax:bx,top=ay<by?ay:by,bottom=ay>by?ay:by;
+    unsigned width=(unsigned)(right-left+1);
+    for(int y=top;y<=bottom;y++){
+        unsigned start=(unsigned)(y*c->s->panel_w+left);
+        uint16_t *dst=c->p+start;
+        if(c->opacity==256)hub_ui_copy_brightness(dst,background+start,width,c->s->brightness,100);
+        else{
+            _Alignas(16) uint16_t row[480+8];
+            uint16_t *span=row+(left&7);
+            hub_ui_copy_brightness(span,background+start,width,c->s->brightness,100);
+            hub_blend_span(dst,span,0,width,c->opacity);
         }
     }
 }
-static void lamp(hub_canvas_t *c,int x,int y,bool on,uint32_t col)
+
+static void lamp(hub_canvas_t *c,int x,int y,bool on,uint32_t color)
 {
-    hub_circle(c,x,y,5,0x856d42);hub_circle(c,x,y,4,on?col:0x2c3d33);
-    hub_circle(c,x,y,3,on?col:0x27332b);hub_circle(c,x,y,2,on?col:0x27332b);
-    if(on)hub_pixel(c,x-1,y-2,0xffedc7);
+    hub_disk_aa(c,x,y,5*256,0x846240);
+    hub_disk_aa(c,x,y,3*256,on?color:0x3a4237);
+    if(on)hub_pixel(c,x-1,y-1,0xf9dfae);
 }
-static void button_feedback(hub_canvas_t *c,uint32_t now)
+
+static uint16_t button_feedback(const hub_ui_t *s,uint32_t now)
 {
-    const hub_button_t *b=steam_buttons[c->s->rotation&1];
-    for(int i=0;i<9;i++){
-        bool down=c->s->pressed==b[i].action;
-        bool flash=c->s->flash==b[i].action&&(uint32_t)(now-c->s->flash_ms)<220;
-        if(down||flash){
-            hub_rect_alpha(c,b[i].x+6,b[i].y+6,b[i].w-12,b[i].h-12,AMBER,down?64:32);
-            hub_line(c,b[i].x+12,b[i].y+b[i].h-5,b[i].x+b[i].w-12,b[i].y+b[i].h-5,AMBER);
+    const hub_button_t *buttons=steam_home_buttons(s);
+    uint16_t selected=0;
+    uint8_t pressed=s->pressed==HUB_MUSIC?HUB_CUSTOM:s->pressed;
+    for(unsigned i=0;i<STEAM_BUTTONS;i++){
+        uint8_t action=buttons[i].action;
+        if(pressed==action||(s->flash==action&&(uint32_t)(now-s->flash_ms)<200U))
+            selected|=(uint16_t)(1U<<i);
+    }
+    return selected;
+}
+
+static void buttons_feedback(hub_canvas_t *c,uint16_t selected)
+{
+    const hub_button_t *buttons=steam_home_buttons(c->s);
+    for(unsigned i=0;i<STEAM_BUTTONS;i++)if(selected&(1U<<i)){
+        hub_button_t b=buttons[i];
+        hub_rect_alpha(c,b.x+4,b.y+4,b.w-8,b.h-8,AMBER,48);
+    }
+}
+
+static void status_rail(hub_canvas_t *c,uint32_t now)
+{
+    const hub_ui_t *s=c->s;
+    const steam_layout_t *l=steam_layout(s);
+    int x=c->w-120,y=l->footer_y;
+    lamp(c,34,y+3,s->host_alive,GREEN);
+    hub_text(c,46,y-5,s->host_alive?"PC LINK":"LOCAL",1,MUTED);
+    lamp(c,x-10,y+3,s->video_valid,GREEN);
+    hub_text(c,x,y-5,s->stream_alive?"USB LIVE":"STANDBY",1,MUTED);
+    if(s->flash>=HUB_VOL_DOWN&&s->flash<=HUB_CUSTOM&&(uint32_t)(now-s->flash_ms)<1000U)
+        steam_label(c,c->w/2,y+3,s->host_result==1?"REQUEST SENT":"USB UNAVAILABLE",1,AMBER);
+}
+
+static void home_details(hub_canvas_t *c,uint32_t now)
+{
+    steam_clock_hands(c,now);
+    steam_mechanisms_draw(c,&motion);
+    steam_gauges_draw(c,&motion);
+    buttons_feedback(c,button_feedback(c->s,now));
+    status_rail(c,now);
+}
+
+static void restore(hub_canvas_t c,hub_rect_t rect)
+{
+    if(steam_clip(&c,rect))copy_background(&c);
+}
+
+static hub_rect_t bounds_union(hub_rect_t a,hub_rect_t b)
+{
+    int left=a.x<b.x?a.x:b.x,top=a.y<b.y?a.y:b.y;
+    int right=a.x+a.w>b.x+b.w?a.x+a.w:b.x+b.w;
+    int bottom=a.y+a.h>b.y+b.h?a.y+a.h:b.y+b.h;
+    return (hub_rect_t){left,top,right-left,bottom-top};
+}
+
+bool hub_theme_render_retained(const hub_ui_t *s,uint16_t *pixels,uint32_t now,hub_retained_frame_t *frame)
+{
+    if(s->music||!s->home||hub_ui_amount(s,now)!=256||hub_ui_settings_amount(s,now)||
+       s->panel_w!=480||s->panel_h!=854)return false;
+    prepare_background(s);
+    int w,h;hub_ui_size(s,&w,&h);
+    hub_canvas_t c={s,pixels,w,h,0,0,w,h,256};
+    const steam_layout_t *l=steam_layout(s);
+    hub_rect_t dial=steam_clock_bounds(s,now);
+    uint16_t feedback=button_feedback(s,now);
+    if(frame->valid&&frame->rotation==s->rotation&&frame->brightness==s->brightness){
+        hub_rect_t changed=bounds_union(frame->motion_bounds,dial);
+        restore(c,changed);
+        restore(c,(hub_rect_t){l->mechanism.x,l->gear_y-32,l->mechanism.w,65});
+        for(unsigned i=0;i<STEAM_GAUGES;i++)
+            restore(c,(hub_rect_t){l->gauge_x[i]-34,l->gauge_y-32,68,64});
+        restore(c,(hub_rect_t){24,l->footer_y-5,w-48,17});
+        const hub_button_t *buttons=steam_home_buttons(s);
+        for(unsigned i=0;i<STEAM_BUTTONS;i++)if(frame->button_feedback&(1U<<i)){
+            hub_button_t b=buttons[i];
+            restore(c,(hub_rect_t){b.x+4,b.y+4,b.w-8,b.h-8});
+        }
+        retained_frames++;
+    }else copy_background(&c);
+    steam_motion_update(&motion,s,now);
+    home_details(&c,now);
+    *frame=(hub_retained_frame_t){true,s->rotation,s->brightness,feedback,dial};
+    return true;
+}
+
+static void modal_face(hub_canvas_t *c,hub_rect_t p)
+{
+    hub_round_rect(c,p,14,0x3b2b20,0xd1a16e,2);
+    hub_round_rect(c,(hub_rect_t){p.x+6,p.y+6,p.w-12,p.h-12},10,0x242723,0x715d47,1);
+    steam_title(c,p.x+25,p.y+27,true);
+    hub_text(c,p.x+25,p.y+58,"DISPLAY / AUDIO",1,MUTED);
+    hub_line(c,p.x+24,p.y+80,p.x+p.w-25,p.y+80,0x776044);
+    plate(c,(hub_button_t){p.x+p.w-65,p.y+12,48,48,HUB_SETTINGS_CLOSE,"X"});
+    for(unsigned i=0;i<2;i++){
+        hub_rect_t r;hub_theme_slider_rect(c->s,i==0,&r);
+        hub_round_rect(c,r,10,0x131915,0x846347,2);
+        hub_round_rect(c,(hub_rect_t){r.x+7,r.y+6,r.w-14,r.h-12},6,0x1e2520,0x414233,1);
+        steam_label(c,r.x+r.w/2,r.y+r.h+16,i==0?"VOLUME":"BRIGHTNESS",1,GOLD);
+        for(int j=0;j<11;j++){
+            int y=r.y+8+j*(r.h-16)/10;
+            hub_line(c,r.x-13,y,r.x-(j%5==0?4:8),y,0x9b7c53);
+            hub_line(c,r.x+r.w+3,y,r.x+r.w+(j%5==0?12:8),y,0x9b7c53);
         }
     }
-    lamp(c,b[8].x+b[8].w-11,b[8].y+12,c->s->video_valid,GREEN);
+    hub_rect_t m=steam_mute_rect(c->s);
+    hub_round_rect(c,m,9,0x30271e,0x8b6846,1);
+    hub_text(c,m.x+17,m.y+(m.h-16)/2,"MUTE",1,GOLD);
 }
-static void modal_art(hub_canvas_t *c,hub_rect_t p)
-{
-    int land=c->s->rotation&1;const uint16_t *src=land?steam_image_3:steam_image_2;
-    uint16_t red[32],green[64],blue[32];unsigned brightness=c->s->brightness;
-    for(unsigned i=0;i<64;i++){
-        green[i]=(uint16_t)((i*brightness/100)<<5);
-        if(i<32){blue[i]=(uint16_t)(i*brightness/100);red[i]=(uint16_t)(blue[i]<<11);}
-    }
-    int step=land?c->s->panel_w:1;if(c->s->rotation&2)step=-step;
-    int x0=p.x>c->x0?p.x:c->x0,x1=p.x+p.w<c->x1?p.x+p.w:c->x1;
-    int y0=p.y>c->y0?p.y:c->y0,y1=p.y+p.h<c->y1?p.y+p.h:c->y1;
-    for(int y=y0;y<y1;y++){
-        int px,py;hub_ui_to_panel(c->s,x0,y,&px,&py);int at=py*c->s->panel_w+px,off=(y-p.y)*p.w+x0-p.x;
-        for(int x=x0;x<x1;x++,at+=step,off++){
-            uint16_t value=src[off];if(brightness!=100)value=red[value>>11]|green[(value>>5)&63]|blue[value&31];
-            c->p[at]=c->opacity==256?value:hub_blend(c->p[at],value,c->opacity);
-        }
-    }
-}
+
 static void slider(hub_canvas_t *c,bool volume)
 {
     hub_rect_t r;hub_theme_slider_rect(c->s,volume,&r);
-    int level=volume?c->s->volume:c->s->brightness;bool valid=!volume||c->s->volume_valid;
-    int fill=valid?(level-(volume?0:20))*(r.h-12)/(volume?100:80):0;
-    /* Continuous liquid column and travelling brass indicator; no blur. */
-    int top=r.y+r.h-6-fill;
+    bool valid=!volume||c->s->volume_valid;
+    int level=volume?c->s->volume:c->s->brightness,min=volume?0:20;
+    int fill=valid?hub_clampi(level-min,0,100-min)*(r.h-16)/(100-min):0;
+    int y=r.y+r.h-8-fill;
     if(fill>0){
-        /* Curved liquid/glass shading across the channel, computed once per
-         * column. No repetitive horizontal stripes or flat coloured slab. */
-        for(int x=5;x<r.w-5;x++){
-            int t=(x-5)*256/(r.w-10),edge=256-(t-128)*(t-128)/64;
-            unsigned red=(unsigned)((volume?23:60)+edge*(volume?48:126)/256);
-            unsigned green=(unsigned)((volume?40:26)+edge*(volume?65:66)/256);
-            unsigned blue=(unsigned)((volume?36:8)+edge*(volume?50:19)/256);
-            hub_rect(c,r.x+x,top,1,fill,(red<<16)|(green<<8)|blue);
-        }
-        hub_line(c,r.x+6,top,r.x+r.w-7,top,volume?0x95b9a2:0xe8b363);
+        uint32_t border=volume?0x325545:0x7a4924,center=volume?0x7fa784:0xd9a060;
+        hub_linear_gradient(c,(hub_rect_t){r.x+9,y,(r.w-18)/2,fill},border,center,true);
+        hub_linear_gradient(c,(hub_rect_t){r.x+r.w/2,y,(r.w-18)/2,fill},center,border,true);
+        hub_line(c,r.x+10,y,r.x+r.w-11,y,volume?0xb7d0aa:0xf4c788);
     }
-    hub_rect_alpha(c,r.x+12,r.y+9,2,r.h-18,0xf1e3b3,48);
-    hub_rect_alpha(c,r.x+r.w-10,r.y+9,1,r.h-18,0xc6cbbb,24);
     if(valid){
-        int yy=hub_clampi(top,r.y+9,r.y+r.h-10);
-        hub_rect(c,r.x+3,yy-3,r.w-6,6,0x403120);hub_rect(c,r.x+5,yy-2,r.w-10,4,0x8e7045);
-        hub_line(c,r.x+6,yy-2,r.x+r.w-7,yy-2,0xc5a776);hub_line(c,r.x+r.w/2-8,yy,r.x+r.w/2+8,yy,0x332d20);
+        int pos=hub_clampi(y,r.y+9,r.y+r.h-10);
+        hub_round_rect(c,(hub_rect_t){r.x+3,pos-3,r.w-6,7},3,0xa47b54,0xe6c397,1);
     }
-    char value[12];if(valid)snprintf(value,sizeof(value),"%d%%",level);else strcpy(value,"--");
-    hub_rect_alpha(c,r.x+6,r.y+r.h/2-13,r.w-12,26,0x0b100d,208);
-    number(c,r.x+r.w/2,r.y+r.h/2,value,0xf4d9a4);
+    hub_round_rect(c,(hub_rect_t){r.x+13,r.y+r.h/2-12,r.w-26,24},4,0x1a211b,0x7e745a,1);
+    char value[8];
+    if(valid){snprintf(value,sizeof(value),"%d%%",level);steam_label(c,r.x+r.w/2,r.y+r.h/2,value,1,GOLD);}
+    else steam_label(c,r.x+r.w/2,r.y+r.h/2,"--",1,MUTED);
 }
-static void settings_controls(hub_canvas_t *c,hub_rect_t p)
+
+static void modal_controls(hub_canvas_t *c)
 {
-    (void)p;hub_rect_t m=steam_mutes[c->s->rotation&1];
     slider(c,true);slider(c,false);
-    lamp(c,m.x+m.w-85,m.y+m.h/2,c->s->muted,AMBER);
-    hub_text(c,m.x+m.w-68,m.y+m.h/2-8,c->s->muted?"ON":"OFF",1,GOLD);
-    if(c->s->pressed==HUB_MUTE)hub_rect_alpha(c,m.x+4,m.y+4,m.w-8,m.h-8,AMBER,40);
+    hub_rect_t m=steam_mute_rect(c->s),p;hub_theme_settings_rect(c->s,&p);
+    int y=m.y+m.h/2;
+    lamp(c,m.x+m.w-77,y,c->s->muted,AMBER);
+    hub_text(c,m.x+m.w-63,y-8,c->s->muted?"ON":"OFF",1,GOLD);
+    if(c->s->pressed==HUB_MUTE)
+        hub_rect_alpha(c,m.x+4,m.y+4,m.w-8,m.h-8,AMBER,48);
+    if(c->s->pressed==HUB_SETTINGS_CLOSE)
+        hub_rect_alpha(c,p.x+p.w-61,p.y+16,40,40,AMBER,48);
 }
-static void settings(hub_canvas_t *c,uint32_t now)
-{
-    unsigned amount=hub_ui_settings_amount(c->s,now);if(!amount)return;
-    hub_rect_alpha(c,0,0,c->w,c->h,0x030908,amount*160/256);
-    hub_rect_t p;hub_theme_settings_rect(c->s,&p);
-    hub_canvas_t modal=*c;modal.opacity=c->opacity*amount/256;
-    int inset=(int)((256-amount)*p.w/512),vertical=(int)((256-amount)*p.h/512);
-    if(modal.x0<p.x+inset)modal.x0=p.x+inset;
-    if(modal.x1>p.x+p.w-inset)modal.x1=p.x+p.w-inset;
-    if(modal.y0<p.y+vertical)modal.y0=p.y+vertical;
-    if(modal.y1>p.y+p.h-vertical)modal.y1=p.y+p.h-vertical;
-    if(modal.x0>=modal.x1||modal.y0>=modal.y1)return;
-    modal_art(&modal,p);settings_controls(&modal,p);
-}
-static void home_details(hub_canvas_t *canvas,uint32_t now)
-{
-    hub_canvas_t c=*canvas;const hub_ui_t *s=c.s;int land=s->rotation&1;
-    steam_mechanisms_draw(&c,now);
-    steam_clock_hands(&c,now);
-    char value[32];int y=land?157:469;
-    if(land){
-        hub_text(&c,453,104,"PRECISION CHRONOMETER",1,0x9d927c);
-        hub_line(&c,453,128,799,128,0x5a503c);
-    }
-    hub_text(&c,land?454:91,y-7,"V1",1,0x9d927c);
-    if(s->cpu_valid)snprintf(value,sizeof(value),"%lu.%lu%%",(unsigned long)(s->cpu_x10/10),(unsigned long)(s->cpu_x10%10));else strcpy(value,"--");
-    number(&c,land?538:176,y,value,0xc7b99c);
-    hub_text(&c,land?649:270,y-7,"USB MB/S",1,0x9d927c);
-    if(s->rates_valid)snprintf(value,sizeof(value),"%lu.%lu",(unsigned long)(s->payload_bytes_s/1000000U),(unsigned long)(s->payload_bytes_s/100000U%10U));else strcpy(value,"--");
-    number(&c,land?752:365,y,value,0xc7b99c);
-    if(land)hub_text(&c,453,194,s->clock_valid?"HOST TIME / SYNCHRONIZED":"WAITING FOR HOST TIME",1,0x8d8879);
-    button_feedback(&c,now);int fy=steam_footers[land];
-    lamp(&c,43,fy,s->host_alive,GREEN);hub_text(&c,55,fy-8,s->host_alive?"PC LINK":"OFFLINE",1,s->host_alive?GREEN:0x9d956f);
-    hub_text(&c,land?190:150,fy-8,s->stream_alive?"STREAM LIVE":"STANDBY",1,GOLD);
-    if(s->heap_valid)snprintf(value,sizeof(value),"RAM %luM",(unsigned long)(s->heap_free/1048576U));else strcpy(value,"RAM --");
-    hub_text(&c,land?430:286,fy-8,value,1,0xa79e7b);
-    if(land)hub_text(&c,647,fy-8,s->clock_valid?"CLOCK SYNC":"SYNC WAIT",1,0x9b936f);
-    if(s->flash>=HUB_VOL_DOWN&&s->flash<=HUB_CUSTOM&&(uint32_t)(now-s->flash_ms)<1300)
-        hub_text(&c,land?450:119,land?390:740,s->host_result==1?"REQUEST SENT":"USB UNAVAILABLE",1,AMBER);
-}
+
 void hub_theme_render(const hub_ui_t *s,uint16_t *pixels,uint32_t now,const uint16_t *material,hub_settings_cache_t *cache)
 {
-    (void)material;(void)cache;unsigned amount=hub_ui_amount(s,now);if(!amount)return;
-    if(s->panel_w!=480||s->panel_h!=854)return;
-    hub_canvas_t c={.s=s,.p=pixels,.opacity=amount};hub_ui_size(s,&c.w,&c.h);
+    (void)material;(void)cache;
+    unsigned amount=hub_ui_amount(s,now);
+    if(!amount||s->panel_w!=480||s->panel_h!=854)return;
+    hub_canvas_t c={.s=s,.p=pixels,.opacity=amount};
+    hub_ui_size(s,&c.w,&c.h);
     int bx,by,br;hub_ui_ball(s,&bx,&by,&br);
-    c.x0=hub_clampi((bx-br)*(int)(256-amount)/256,0,c.w);c.y0=hub_clampi((by-br)*(int)(256-amount)/256,0,c.h);
-    c.x1=hub_clampi(bx+br+(c.w-bx-br)*(int)amount/256,0,c.w);c.y1=hub_clampi(by+br+(c.h-by-br)*(int)amount/256,0,c.h);
-    if(amount==256&&hub_ui_settings_amount(s,now)==256){
-        hub_rect_t p;hub_theme_settings_rect(s,&p);
+    c.x0=hub_clampi((bx-br)*(int)(256-amount)/256,0,c.w);
+    c.y0=hub_clampi((by-br)*(int)(256-amount)/256,0,c.h);
+    c.x1=hub_clampi(bx+br+(c.w-bx-br)*(int)amount/256,0,c.w);
+    c.y1=hub_clampi(by+br+(c.h-by-br)*(int)amount/256,0,c.h);
+
+    unsigned modal=hub_ui_settings_amount(s,now);
+    hub_rect_t p;hub_theme_settings_rect(s,&p);
+    if(amount==256&&modal==256){
         if(!cached_modal||cached_rotation!=s->rotation||cached_settings_ms!=s->settings_ms){
-            /* Reuse the SAME cache for the complete static regulator backing.
-             * Freeze the obscured home, always cache at 100% brightness, and
-             * keep live slider controls out. Dragging only copies + draws them. */
-            hub_ui_t full=*s;full.brightness=100;prepare_background(&full);
-            hub_canvas_t baked=c;baked.s=&full;baked.p=background;
-            home_details(&baked,now);hub_rect_alpha(&baked,0,0,c.w,c.h,0x030908,160);
-            modal_art(&baked,p);cached_modal=true;cached_settings_ms=s->settings_ms;
+            prepare_background(s);
+            steam_motion_update(&motion,s,now);
+            hub_ui_t full=*s;full.brightness=100;
+            hub_canvas_t backing=c;backing.s=&full;backing.p=background;
+            home_details(&backing,now);
+            hub_rect_alpha(&backing,0,0,c.w,c.h,0x080d0c,168);
+            modal_face(&backing,p);
+            cached_modal=true;cached_settings_ms=s->settings_ms;
         }
-        hub_ui_copy_brightness(pixels,background,480U*854U,s->brightness,100);
-        settings_controls(&c,p);return;
+        copy_background(&c);
+        modal_controls(&c);
+        return;
     }
-    backdrop(&c);home_details(&c,now);settings(&c,now);
+    prepare_background(s);
+    copy_background(&c);
+    steam_motion_update(&motion,s,now);
+    home_details(&c,now);
+    if(modal){
+        hub_rect_alpha(&c,0,0,c.w,c.h,0x080d0c,modal*168/256);
+        c.opacity=amount*modal/256;
+        int dx=(int)((256-modal)*(unsigned)p.w/512),dy=(int)((256-modal)*(unsigned)p.h/512);
+        if(steam_clip(&c,(hub_rect_t){p.x+dx,p.y+dy,p.w-2*dx,p.h-2*dy})){
+            modal_face(&c,p);
+            modal_controls(&c);
+        }
+    }
 }

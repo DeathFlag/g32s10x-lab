@@ -5,13 +5,19 @@ import hashlib,re,subprocess,tempfile
 def run(src,sdk):
     src=Path(src);sdk=Path(sdk)
     backend=sdk/'code/middleware/audio/audio_stream/transport/im_g32s10_pdma_backend.c'
+    prefix='im_g32s10_pdma'
+    limit='IM_G32S10_PDMA_DTC_MAX'
+    if not backend.is_file():
+        backend=backend.with_name('im_audio_pdma_backend.c')
+        prefix='im_audio_pdma'
+        limit='IM_AUDIO_PDMA_DTC_MAX'
     code=backend.read_text()
     def function(name):
         return re.search(r'^static (?:bool|error_code_t) '+name+r'\([^;]*?\)\n\{.*?^\}',code,re.M|re.S).group()
     def macro(path,name):return re.search(r'^#define '+name+r'\s+[^\n]+',path.read_text(),re.M).group()+'\n'
     defines=macro(sdk/'code/include/common/im_cache.h','IM_CACHE_MAX_LINE_SIZE_BYTES')
     defines+=macro(sdk/'code/middleware/dma/include/im_dma.h','IM_DMA_MAX_SEGMENT_COUNT')
-    defines+=macro(backend,'IM_G32S10_PDMA_DTC_MAX')
+    defines+=macro(backend,limit)
     adapter=sdk/'code/middleware/audio/audio_adapter/im_pwma_adapter.c'
     for name in ('IM_PWMA_DMA_BUS_WIDTH_BYTES','IM_PWMA_DMA_REQUEST_UNIT_BYTES'):defines+=macro(adapter,name)
     mocks=r'''
@@ -62,10 +68,10 @@ int main(void){
     puts("Audio SDK PDMA PASS: old 480 B rejected with error=1; new 512 B accepted; every period aligned; misaligned buffer rejected before DMA allocation");
 }
 '''
-    functions='\n'.join(function(n) for n in ('im_g32s10_pdma_request_unit_is_valid','im_g32s10_pdma_bus_width_convert','im_g32s10_pdma_request_matches_direction','im_g32s10_pdma_prepare'))
+    functions='\n'.join(function(prefix+'_'+name) for name in ('request_unit_is_valid','bus_width_convert','request_matches_direction','prepare'))
     with tempfile.TemporaryDirectory(prefix='g32_audio_pdma_') as td:
         p=Path(td);(p/'sdk_error.h').write_text((sdk/'code/include/common/im_error.h').read_text());c=p/'test.c';exe=p/'test'
-        c.write_text(defines+mocks+functions+main)
+        c.write_text(defines+mocks.replace('im_g32s10_pdma',prefix)+functions+main.replace('im_g32s10_pdma',prefix))
         subprocess.run(['gcc','-std=c11','-O1','-g','-no-pie','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(src),str(c),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True,timeout=10)
     print('PDMA validator source SHA256:',hashlib.sha256(backend.read_bytes()).hexdigest())

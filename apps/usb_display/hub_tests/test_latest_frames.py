@@ -37,6 +37,7 @@ static bool usb_display_is_mjpeg(void){return s_ud.format==3;}
 static void usb_hub_note_video(void){}
 static void usb_hub_music_packet(const uint8_t *p,uint32_t n){(void)p;(void)n;events[nevents++]=999;}
 static void usb_hub_tick(void){ticks++;}
+extern bool hub_theme_has_live_motion(void) __attribute__((weak));
 static const void *usb_hub_take_restored_video(void){return NULL;}
 static void os_msleep(unsigned ms){(void)ms;}
 static void usb_display_present(void){

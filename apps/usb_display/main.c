@@ -24,6 +24,9 @@
 #include "usb_display.h"
 #include "usb_display_hub.h"
 #include "ui/hub_theme.h"
+#ifdef HUB_BENCH
+#include "usb_display_bench.h"
+#endif
 
 #define USB_DISPLAY_AUTOSTART_DELAY_MS  800U
 
@@ -68,6 +71,10 @@ static int usb_display_cmd(int argc, char *argv[], void *user_ctx)
         usb_display_print_perf();
     } else if (strcmp(sub, "rt") == 0) {
         return hub_theme_shell_cmd(argc - 2, argv + 2);
+#ifdef HUB_BENCH
+    } else if (strcmp(sub, "bench") == 0) {
+        return usb_display_bench_command(argc - 2, argv + 2);
+#endif
     } else if (strcmp(sub, "status") == 0) {
         usb_display_print_status();
         usb_hub_print_status();

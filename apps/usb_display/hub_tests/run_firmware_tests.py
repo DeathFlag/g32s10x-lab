@@ -18,7 +18,7 @@ sys.path.insert(0,str(src/"ui"))
 from theme_manifest import load_theme,sources as theme_sources,write_config
 # Previews are opt-in; normal regression runs leave no generated image folders.
 parser=argparse.ArgumentParser();parser.add_argument('--theme');parser.add_argument('--ui-only',action='store_true');parser.add_argument('--previews',action='store_true');args=parser.parse_args()
-if args.previews and args.theme not in (None,'endfield'):parser.error('Built-in golden previews are for endfield')
+if args.previews and args.theme not in (None,'endfield','steampunk'):parser.error('Previews are available for endfield and steampunk')
 out=base/'previews' if args.previews else None
 if out is not None:out.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
@@ -45,13 +45,17 @@ with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
         cases=[('ui','test_hub_ui.c'),('nixie','test_nixie.c'),('material','test_material.c'),('hardware','test_hardware.c')] if theme_id=='endfield' else [('contract','test_theme_contract.c')]+([('template_hardware','test_hardware.c')] if theme_id=='template' else [])
         if theme_id=='steampunk':cases += [('steampunk','test_steampunk.c'),('steampunk_hardware','test_hardware.c')]
         cases += [('music','test_music.c')]
+        cases += [('draw','test_draw.c'),('draw_vector','test_draw.c')]
+        if theme_id=='endfield':cases += [('material_vector','test_material.c')]
         for name,test_file in cases:
             exe=tmp/name
             production=theme_sources(src,theme)
             if name=='nixie':production=[p for p in production if p.name!='hub_nixie.c']
             extra=['-DHUB_TEST_TEMPLATE=1'] if name in ('template_hardware','steampunk_hardware') else []
+            if name=='steampunk_hardware':extra+=['-DHUB_TEST_STEAMPUNK=1']
+            if name.endswith('_vector'):extra+=['-DHUB_DRAW_VECTOR_TEST=1']
             subprocess.run(flags+extra+[str(base/test_file)]+[str(p) for p in production]+['-lm','-o',str(exe)],check=True)
-            subprocess.run([str(exe)]+([str(out)] if name=='ui' and out is not None else []),check=True,timeout=40)
+            subprocess.run([str(exe)]+([str(out)] if name in ('ui','steampunk') and out is not None else []),check=True,timeout=40)
 
 if args.ui_only:raise SystemExit(0)
 

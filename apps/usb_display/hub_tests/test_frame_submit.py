@@ -7,6 +7,10 @@ import tempfile
 def run(sdk):
     source=(sdk/'code/middleware/fb/src/fb_dpu_g32s10.c').read_text()
     function=re.search(r'^static error_code_t fb_dpu_pan_display\([^;]*?\)\n\{.*?^\}',source,re.M|re.S).group()
+    if 'eod_generation' in function:
+        from test_frame_submit_generation import run as test_generation
+        test_generation(function)
+        return
     mocks=r'''
 #include <assert.h>
 #include <stdbool.h>

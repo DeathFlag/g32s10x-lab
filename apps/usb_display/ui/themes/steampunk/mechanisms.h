@@ -1,5 +1,17 @@
 #ifndef STEAM_MECHANISMS_H
 #define STEAM_MECHANISMS_H
-#include "ui/core/hub_draw.h"
-void steam_mechanisms_draw(hub_canvas_t*,uint32_t now);
+#include "layout.h"
+
+typedef struct {
+    uint32_t last_ms,phase_ms;
+    int position[STEAM_GAUGES],velocity[STEAM_GAUGES];
+    unsigned gauge_remainder_ms;
+    bool initialized;
+} steam_motion_t;
+void steam_motion_update(steam_motion_t *,const hub_ui_t *,uint32_t);
+unsigned steam_gear_phase(uint32_t,unsigned,bool);
+void steam_mechanisms_face(hub_canvas_t *);
+void steam_mechanisms_draw(hub_canvas_t *,const steam_motion_t *);
+void steam_gauges_face(hub_canvas_t *);
+void steam_gauges_draw(hub_canvas_t *,const steam_motion_t *);
 #endif

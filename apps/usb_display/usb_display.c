@@ -7,8 +7,8 @@
  *                                                    --> fb_pan_display() --> DPU --> DSI --> 屏
  *   GT9xx --> input 事件 --> HID vendor report --bulk IN--> PC
  *
- * 帧缓冲用 fb_set_config() 注册为外部图层，因此可以选择 RGB565（每帧 800 KB），
- * 而不是面板默认的 ARGB8888 内部帧（每帧 1.6 MB）。
+ * 帧缓冲由 fb_set_config() 注册为外部图层。
+ * 480×854 的 RGB565 帧占 819840 字节，ARGB8888 帧占 1639680 字节。
  */
 #include <stdbool.h>
 #include <stddef.h>

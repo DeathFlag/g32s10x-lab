@@ -24,6 +24,7 @@ void hub_theme_stop(void);
 bool hub_theme_touch(const hub_ui_t*,bool down,int x,int y,uint32_t now);
 bool hub_theme_needs_redraw(void);
 bool hub_theme_touch_redraw(void);
+/* A fully opened opaque page replaces every pixel without video material. */
 bool hub_theme_is_opaque(void);
 bool hub_theme_can_skip_idle(void);
 void hub_theme_on_present(uint32_t submit_us);

@@ -1,8 +1,19 @@
 #include "ui/hub_theme.h"
+#include "hub_simd.h"
 #include <string.h>
 void hub_ui_copy_pixels(uint16_t *dst,const uint16_t *src,uint32_t pixels)
 {
     if(dst==src||!pixels)return;
+#ifdef HUB_DRAW_VECTOR
+    if((((uintptr_t)dst^(uintptr_t)src)&15U)==0){
+        while(pixels&&((uintptr_t)dst&15U)){*dst++=*src++;pixels--;}
+        while(pixels>=8){
+            *(hub_vec16_t*)dst=*(const hub_vec16_t*)src;
+            dst+=8;src+=8;pixels-=8;
+        }
+        if(!pixels)return;
+    }
+#endif
     typedef uint32_t alias_word_t __attribute__((may_alias));
     if((((uintptr_t)dst^(uintptr_t)src)&3U)==0){
         if((uintptr_t)dst&3U){*dst++=*src++;pixels--;}
@@ -24,6 +35,31 @@ void hub_ui_copy_brightness(uint16_t *dst,const uint16_t *src,uint32_t pixels,
                             unsigned brightness,unsigned cached_brightness)
 {
     if(brightness==cached_brightness||!cached_brightness){hub_ui_copy_pixels(dst,src,pixels);return;}
+#ifdef HUB_DRAW_VECTOR
+    if(brightness<=cached_brightness&&cached_brightness<=100&&
+       (((uintptr_t)dst^(uintptr_t)src)&15U)==0){
+        /* ceil(2^24/d) gives exact floor(channel*b/d) over every supported
+         * channel and brightness. The largest product fits uint32_t. */
+        unsigned factor=brightness*((0x1000000U+cached_brightness-1)/cached_brightness);
+        while(pixels&&((uintptr_t)dst&15U)){
+            unsigned v=*src++;
+            *dst++=(uint16_t)(((v>>11)*brightness/cached_brightness<<11)|
+                ((((v>>5)&63)*brightness/cached_brightness)<<5)|((v&31)*brightness/cached_brightness));
+            pixels--;
+        }
+        hub_vec32_t scale={factor,factor,factor,factor};
+        while(pixels>=8){
+            hub_vec32_t v=*(const hub_vec32_t*)src;
+            hub_vec32_t low=((((v>>11)&31)*scale)>>24)<<11;
+            low|=(((((v>>5)&63)*scale)>>24)<<5)|(((v&31)*scale)>>24);
+            hub_vec32_t high=((((v>>27)&31)*scale)>>24)<<11;
+            high|=(((((v>>21)&63)*scale)>>24)<<5)|((((v>>16)&31)*scale)>>24);
+            *(hub_vec32_t*)dst=low|(high<<16);
+            dst+=8;src+=8;pixels-=8;
+        }
+        if(!pixels)return;
+    }
+#endif
     /* 256 bytes of tables on the renderer stack, not another image cache.
      * No divides or multiplies in the full-frame hub_pixel loop. Always map from
      * the untouched cache, so repeated slider motion cannot accumulate loss. */

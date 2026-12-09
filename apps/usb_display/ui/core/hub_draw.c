@@ -1,4 +1,5 @@
 #include "hub_draw.h"
+#include "hub_simd.h"
 #include "usb_display_font.h"
 #include "fonts/hub_font_cn.h"
 #include <stdlib.h>
@@ -19,7 +20,7 @@ void hub_rect_alpha(hub_canvas_t *c,int x,int y,int w,int h,uint32_t col,unsigne
     int left=ax<bx?ax:bx,right=ax>bx?ax:bx,top=ay<by?ay:by,bottom=ay>by?ay:by;
     for(int yy=top;yy<=bottom;yy++){
         uint16_t *row=c->p+yy*c->s->panel_w;
-        for(int xx=left;xx<=right;xx++)row[xx]=opacity>=256?value:hub_blend(row[xx],value,opacity);
+        hub_blend_span(row+left,NULL,value,(unsigned)(right-left+1),opacity);
     }
 }
 void hub_rect(hub_canvas_t *c,int x,int y,int w,int h,uint32_t col)
@@ -63,12 +64,209 @@ void hub_chinese(hub_canvas_t *c,int x,int y,const char *str,uint32_t col)
 void hub_cached_background(hub_canvas_t *c,const uint16_t *material,uint32_t bg,unsigned alpha)
 {
     if(!material){hub_rect_alpha(c,0,0,c->w,c->h,bg,alpha);return;}
-    if(c->opacity==256){hub_ui_copy_pixels(c->p,material,(uint32_t)c->s->panel_w*c->s->panel_h);return;}
     if(c->x0>=c->x1||c->y0>=c->y1)return;
+    if(c->opacity==256&&c->x0==0&&c->y0==0&&c->x1==c->w&&c->y1==c->h){
+        hub_ui_copy_pixels(c->p,material,(uint32_t)c->s->panel_w*c->s->panel_h);
+        return;
+    }
     int ax,ay,bx,by;hub_ui_to_panel(c->s,c->x0,c->y0,&ax,&ay);hub_ui_to_panel(c->s,c->x1-1,c->y1-1,&bx,&by);
     int left=ax<bx?ax:bx,right=ax>bx?ax:bx,top=ay<by?ay:by,bottom=ay>by?ay:by;
     for(int y=top;y<=bottom;y++){
         int start=y*c->s->panel_w;
-        for(int x=left;x<=right;x++)c->p[start+x]=hub_blend(c->p[start+x],material[start+x],c->opacity);
+        if(c->opacity==256)hub_ui_copy_pixels(c->p+start+left,material+start+left,(uint32_t)(right-left+1));
+        else hub_blend_span(c->p+start+left,material+start+left,0,(unsigned)(right-left+1),c->opacity);
+    }
+}
+
+uint32_t hub_isqrt(uint32_t value)
+{
+    uint32_t result=0,bit=1U<<30;
+    while(bit>value)bit>>=2;
+    while(bit){
+        if(value>=result+bit){value-=result+bit;result=(result>>1)+bit;}
+        else result>>=1;
+        bit>>=2;
+    }
+    return result;
+}
+
+int hub_sin_q15(uint32_t turn)
+{
+    /* Quarter-wave table, interpolated at 16-bit turn precision. Maximum
+     * interpolation error is 3/32768. The table occupies 130 bytes. */
+    static const int16_t quarter[65]={
+        0,804,1608,2411,3212,4011,4808,5602,6393,7180,7962,8740,9512,10278,11039,11793,
+        12540,13279,14010,14733,15447,16151,16846,17531,18205,18868,19520,20160,20788,21403,22006,22595,
+        23170,23732,24279,24812,25330,25833,26320,26791,27246,27684,28106,28511,28898,29269,29622,29957,
+        30274,30572,30853,31114,31357,31581,31786,31972,32138,32286,32413,32522,32610,32679,32728,32757,32767};
+    unsigned phase=turn&65535U,half=phase&32767U;
+    unsigned x=half>16384U?32768U-half:half;
+    unsigned index=x>>8,fraction=x&255U;
+    int value=quarter[index];
+    if(index<64)value+=(quarter[index+1]-value)*(int)fraction/256;
+    return phase&32768U?-value:value;
+}
+
+static void coverage_pixel(hub_canvas_t *c,int x,int y,uint16_t color,unsigned coverage)
+{
+    if(x<c->x0||x>=c->x1||y<c->y0||y>=c->y1||!coverage)return;
+    int px,py;hub_ui_to_panel(c->s,x,y,&px,&py);
+    uint16_t *dst=c->p+py*c->s->panel_w+px;
+    *dst=hub_blend(*dst,color,coverage*c->opacity/256);
+}
+
+static void coverage_span(hub_canvas_t *c,int y,int left_q8,int right_q8,uint32_t color)
+{
+    if(y<c->y0||y>=c->y1||left_q8>=right_q8)return;
+    int left=left_q8/256,right=right_q8/256;
+    if(left_q8<0&&left_q8%256)left--;
+    if(right_q8<0&&right_q8%256)right--;
+    uint16_t ink=hub_color(c->s,color);
+    if(left==right){coverage_pixel(c,left,y,ink,(unsigned)(right_q8-left_q8));return;}
+    coverage_pixel(c,left,y,ink,(unsigned)((left+1)*256-left_q8));
+    hub_rect(c,left+1,y,right-left-1,1,color);
+    coverage_pixel(c,right,y,ink,(unsigned)(right_q8-right*256));
+}
+
+void hub_disk_aa(hub_canvas_t *c,int cx,int cy,unsigned radius_q8,uint32_t color)
+{
+    if(!radius_q8||radius_q8>65535U)return;
+    int radius=(int)((radius_q8+255)/256);
+    int y0=hub_clampi(cy-radius,c->y0,c->y1),y1=hub_clampi(cy+radius+1,c->y0,c->y1);
+    for(int y=y0;y<y1;y++){
+        int dy=(y-cy)*256;
+        uint32_t square=radius_q8*radius_q8;
+        uint32_t distance=(uint32_t)abs(dy);
+        if(distance>=radius_q8)continue;
+        int extent=(int)hub_isqrt(square-distance*distance);
+        coverage_span(c,y,cx*256-extent,cx*256+extent,color);
+    }
+}
+
+void hub_ring_aa(hub_canvas_t *c,int cx,int cy,unsigned radius_q8,unsigned width_q8,uint32_t color)
+{
+    if(!width_q8||!radius_q8||radius_q8>65535U)return;
+    unsigned inner=radius_q8>width_q8?radius_q8-width_q8:0;
+    int radius=(int)((radius_q8+255)/256);
+    int y0=hub_clampi(cy-radius,c->y0,c->y1),y1=hub_clampi(cy+radius+1,c->y0,c->y1);
+    for(int y=y0;y<y1;y++){
+        unsigned dy=(unsigned)abs((y-cy)*256);
+        if(dy>=radius_q8)continue;
+        uint32_t square=dy*dy;
+        int outer=(int)hub_isqrt(radius_q8*radius_q8-square);
+        int cut=square<inner*inner?(int)hub_isqrt(inner*inner-square):0;
+        if(!cut)coverage_span(c,y,cx*256-outer,cx*256+outer,color);
+        else{
+            coverage_span(c,y,cx*256-outer,cx*256-cut,color);
+            coverage_span(c,y,cx*256+cut,cx*256+outer,color);
+        }
+    }
+}
+
+void hub_line_aa(hub_canvas_t *c,int x0,int y0,int x1,int y1,unsigned width_q8,uint32_t color)
+{
+    if(!width_q8)return;
+    int dx=x1-x0,dy=y1-y0;
+    if(!dx&&!dy){hub_disk_aa(c,x0,y0,width_q8/2,color);return;}
+    bool steep=abs(dy)>abs(dx);
+    if(steep){int swap=x0;x0=y0;y0=swap;swap=x1;x1=y1;y1=swap;}
+    if(x0>x1){int swap=x0;x0=x1;x1=swap;swap=y0;y0=y1;y1=swap;}
+    dx=x1-x0;dy=y1-y0;
+    unsigned length=hub_isqrt((uint32_t)(dx*dx+dy*dy));
+    int half=(int)(width_q8*length/(unsigned)dx/2),slope=dy*65536/dx;
+    int start=hub_clampi(x0,steep?c->y0:c->x0,steep?c->y1:c->x1);
+    int end=hub_clampi(x1+1,steep?c->y0:c->x0,steep?c->y1:c->x1);
+    uint16_t ink=hub_color(c->s,color);
+    for(int x=start;x<end;x++){
+        int center=y0*256+(int)((int64_t)(x-x0)*slope/256);
+        int low=(center-half)/256-1,high=(center+half)/256+1;
+        low=hub_clampi(low,steep?c->x0:c->y0,steep?c->x1:c->y1);
+        high=hub_clampi(high,steep?c->x0:c->y0,steep?c->x1:c->y1);
+        for(int y=low;y<high;y++){
+            int coverage=hub_clampi(half+128-abs(y*256-center),0,256);
+            coverage_pixel(c,steep?y:x,steep?x:y,ink,(unsigned)coverage);
+        }
+    }
+}
+
+/* Convex polygons up to eight vertices. Interpolate each non-horizontal edge
+ * once per scanline and write the covered interior as a native memory span. */
+void hub_polygon_aa(hub_canvas_t *c,const hub_point_q8_t *points,unsigned count,uint32_t color)
+{
+    if(count<3||count>8)return;
+    struct edge {int y0,y1,x,slope;} edges[8];
+    unsigned used=0;
+    int top=c->y1,bottom=c->y0;
+    for(unsigned i=0;i<count;i++){
+        hub_point_q8_t a=points[i],b=points[(i+1)%count];
+        if(a.y>b.y){hub_point_q8_t tmp=a;a=b;b=tmp;}
+        if(a.y==b.y)continue;
+        int y0=(a.y+255)>>8,y1=(b.y+255)>>8;
+        top=y0<top?y0:top;bottom=y1>bottom?y1:bottom;
+        int slope=(int)((int64_t)(b.x-a.x)*65536/(b.y-a.y));
+        int start=a.x+(int)((int64_t)(y0*256-a.y)*slope/65536);
+        edges[used++]=(struct edge){y0,y1,start,slope/256};
+    }
+    top=hub_clampi(top,c->y0,c->y1);bottom=hub_clampi(bottom,c->y0,c->y1);
+    for(int y=top;y<bottom;y++){
+        int left=c->x1*256,right=c->x0*256;
+        for(unsigned i=0;i<used;i++){
+            struct edge e=edges[i];
+            if(y<e.y0||y>=e.y1)continue;
+            int x=e.x+(y-e.y0)*e.slope;
+            if(x<left)left=x;
+            if(x>right)right=x;
+        }
+        coverage_span(c,y,left,right,color);
+    }
+}
+
+static uint32_t gradient_color(uint32_t a,uint32_t b,unsigned t)
+{
+    unsigned inverse=256U-t;
+    unsigned rb=(((a&0xff00ff)*inverse+(b&0xff00ff)*t)>>8)&0xff00ff;
+    unsigned green=(((a&0xff00)*inverse+(b&0xff00)*t)>>8)&0xff00;
+    return rb|green;
+}
+
+void hub_linear_gradient(hub_canvas_t *c,hub_rect_t r,uint32_t a,uint32_t b,bool horizontal)
+{
+    int count=horizontal?r.w:r.h;
+    if(count<=0)return;
+    for(int i=0;i<count;i++){
+        uint32_t color=gradient_color(a,b,(unsigned)(count==1?0:i*256/(count-1)));
+        if(horizontal)hub_rect(c,r.x+i,r.y,1,r.h,color);
+        else hub_rect(c,r.x,r.y+i,r.w,1,color);
+    }
+}
+
+void hub_radial_gradient(hub_canvas_t *c,int cx,int cy,int radius,uint32_t a,uint32_t b)
+{
+    if(radius<=0||radius>255)return;
+    unsigned square=(unsigned)(radius*radius);
+    for(int y=hub_clampi(cy-radius,c->y0,c->y1);y<hub_clampi(cy+radius+1,c->y0,c->y1);y++){
+        int dy=y-cy,extent=(int)hub_isqrt(square-(unsigned)(dy*dy));
+        for(int x=hub_clampi(cx-extent,c->x0,c->x1);x<hub_clampi(cx+extent+1,c->x0,c->x1);x++){
+            int dx=x-cx;unsigned t=(unsigned)(dx*dx+dy*dy)*256/square;
+            hub_pixel(c,x,y,gradient_color(a,b,t>256?256:t));
+        }
+    }
+}
+
+void hub_round_rect(hub_canvas_t *c,hub_rect_t r,int radius,uint32_t fill,uint32_t stroke,int border)
+{
+    radius=hub_clampi(radius,0,(r.w<r.h?r.w:r.h)/2);
+    if(r.w<=0||r.h<=0)return;
+    for(int y=0;y<r.h;y++){
+        int dy=y<radius?radius-y:y>=r.h-radius?y-(r.h-radius-1):0;
+        int inset=dy?radius*256-(int)hub_isqrt((unsigned)(radius*radius-dy*dy)*65536U):0;
+        coverage_span(c,r.y+y,r.x*256+inset,(r.x+r.w)*256-inset,stroke);
+        if(y>=border&&y<r.h-border){
+            int inner_radius=radius>border?radius-border:0;
+            int inner_dy=y<radius?radius-y:y>=r.h-radius?y-(r.h-radius-1):0;
+            int inner_inset=inner_dy&&inner_dy<=inner_radius?radius*256-(int)hub_isqrt((unsigned)(inner_radius*inner_radius-inner_dy*inner_dy)*65536U):border*256;
+            if(inner_dy>inner_radius&&inner_dy)continue;
+            coverage_span(c,r.y+y,r.x*256+inner_inset,(r.x+r.w)*256-inner_inset,fill);
+        }
     }
 }

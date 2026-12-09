@@ -1,16 +1,13 @@
 {
   "id": "steampunk",
   "name": "AETHER / 黄铜计时仪",
-  "version": "2.1.0",
+  "version": "3.0.1",
   "api": 1,
   "sources": [
     "theme.c",
     "layout.c",
     "chronometer.c",
-    "assets/steam_art.c",
-    "assets/chrono_art.c",
-    "mechanisms.c",
-    "assets/mechanism_art.c"
+    "mechanisms.c"
   ],
   "widgets": []
 }

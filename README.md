@@ -69,7 +69,7 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 
 | 项目 | 从哪里读起 |
 | --- | --- |
-| [THE HUB](apps/usb_display/) | 公共显示、触摸、音频和主题选择。主题入口位于 [ui/themes](apps/usb_display/ui/themes/)。 |
+| [THE HUB](apps/usb_display/) | 公共显示、触摸、音频和主题选择。[AETHER 3.0.1](apps/usb_display/README.md#aether-301) 提供程序绘制的钢色计时仪和局部刷新。 |
 | [掌上光追](apps/usb_display/ui/themes/handheld_rt/) | 镜面、软阴影、交互视角与双球到八球的屏保，作为 THE HUB 的主题构建。 |
 | [植物生命箱](apps/plant_life/) | 触屏种植与经营，包含植物生命周期、土壤、水分、环境模拟和存档。 |
 | [山景](apps/mountain/) | 地形渲染、场景模拟与音频，V0 射线任务放在同项目的 [rays_v0](apps/mountain/rays_v0/)。 |

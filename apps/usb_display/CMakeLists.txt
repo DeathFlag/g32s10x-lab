@@ -47,3 +47,9 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
 
 # Link exactly one theme and only its declared optional widgets.
 include("${CMAKE_CURRENT_LIST_DIR}/ui/theme_build.cmake")
+
+option(HUB_BENCH "Build local serial framebuffer capture and draw diagnostics" OFF)
+if(HUB_BENCH)
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_BENCH=1)
+    target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/usb_display_bench.c")
+endif()

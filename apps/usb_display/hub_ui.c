@@ -1,6 +1,7 @@
 /* Stable API for USB/display code; concrete theme is selected at build time. */
 #include "ui/hub_theme.h"
 #include "ui/core/hub_music.h"
+#include "ui/core/hub_render.h"
 #include <stddef.h>
 void hub_ui_settings_rect(const hub_ui_t *s,hub_rect_t *r){hub_theme_settings_rect(s,r);}
 void hub_ui_slider_rect(const hub_ui_t *s,bool v,hub_rect_t *r){hub_theme_slider_rect(s,v,r);}
@@ -17,16 +18,6 @@ void hub_ui_render_materials(const hub_ui_t *s,uint16_t *p,uint32_t now,const ui
 {
     if(s->music){hub_music_render(s,p,now);return;}
     hub_theme_render(s,p,now,m,c);
-    /* Existing steampunk artwork has a generic APP plate. Relabel just that
-     * plate at full opacity; keep all baked artwork and clock caches intact. */
-    if(!s->settings&&s->home&&hub_ui_amount(s,now)==256){
-        hub_button_t buttons[16];int n=hub_ui_buttons(s,buttons);
-        for(int i=0;i<n;i++)if(buttons[i].action==HUB_MUSIC&&buttons[i].w<120){
-            int w,h;hub_ui_size(s,&w,&h);hub_canvas_t canvas={s,p,w,h,0,0,w,h,256};
-            hub_button_t b=buttons[i];int x=b.x+(b.w-44)/2,y=b.y+(b.h-22)/2;
-            hub_rect(&canvas,x-7,y-2,58,26,0x262820);hub_chinese(&canvas,x,y,"音乐",0xe4b979);
-        }
-    }
 }
 void hub_ui_render_cached(const hub_ui_t *s,uint16_t *p,uint32_t now,const uint16_t *m)
 {hub_ui_render_materials(s,p,now,m,NULL);}
@@ -46,6 +37,10 @@ __attribute__((weak)) bool hub_theme_touch_redraw(void) {return true;}
 __attribute__((weak)) bool hub_theme_needs_redraw(void) {return false;}
 __attribute__((weak)) bool hub_theme_is_opaque(void) {return false;}
 __attribute__((weak)) bool hub_theme_can_skip_idle(void) {return false;}
+__attribute__((weak)) bool hub_theme_render_retained(const hub_ui_t *s,uint16_t *p,uint32_t now,hub_retained_frame_t *frame)
+{(void)s;(void)p;(void)now;(void)frame;return false;}
+__attribute__((weak)) unsigned hub_theme_frame_period(const hub_ui_t *s,uint32_t now)
+{(void)s;(void)now;return 0;}
 __attribute__((weak)) void hub_theme_on_present(uint32_t submit_us) {(void)submit_us;}
 __attribute__((weak)) void hub_theme_print_status(void) {}
 __attribute__((weak)) int  hub_theme_shell_cmd(int argc,char *argv[]) {(void)argc;(void)argv;return -1;}

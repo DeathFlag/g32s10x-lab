@@ -121,6 +121,9 @@ static void music_contract(void)
     for(unsigned rot=0;rot<4;rot++){
         assert(usb_hub_start((fb_handle_t*)1,480,854)==IM_OK);ui.rotation=(uint8_t)rot;
         packet(3,1,0,0,true);assert(ui.music&&ui.home&&displayed_home);
+        uint32_t music_submits=ui_submitted;
+        for(unsigned frame=0;frame<3;frame++){fake_ms+=40;usb_hub_tick();}
+        assert(ui_submitted-music_submits==3);
         usb_hub_stream_start();usb_hub_note_video();assert(receive_video(&cfg));
         fake_ms+=40;usb_hub_tick();assert(ui.music&&ui.home&&visible.format==FB_PIXEL_FORMAT_RGB565);
         assert(!glass_cache&&!settings_cache.pixels);
@@ -145,6 +148,11 @@ int main(void){
     assert(usb_hub_start(fb,480,854)==0);usb_hub_tick();assert(allocations==3);
     packet(1,12,34,56,true);packet(2,64,0,0,true);assert(ui.clock_valid&&ui.volume_valid);
     touch_action(HUB_SETTINGS);usb_hub_tick();settle();assert(!settings_cache.pixels&&!glass_cache&&allocations==3);
+#ifdef HUB_TEST_STEAMPUNK
+    uint32_t modal_submits=ui_submitted,idle_skips=ui_idle_skips;
+    for(int i=0;i<10;i++){fake_ms+=40;usb_hub_tick();}
+    assert(ui_submitted==modal_submits&&ui_idle_skips-idle_skips==10);
+#endif
     hub_rect_t v;hub_ui_slider_rect(&ui,true,&v);touch_at(true,v.x+20,v.y);usb_hub_tick();
     assert(ui.volume==100&&volume_count);touch_at(false,v.x+20,v.y);
     touch_action(HUB_SETTINGS_CLOSE);usb_hub_tick();settle();
@@ -152,6 +160,13 @@ int main(void){
     fb_layer_config_t cfg={0};cfg.width=480;cfg.height=854;cfg.format=FB_PIXEL_FORMAT_NV12;
     cfg.y.stride_bytes=cfg.uv.stride_bytes=480;cfg.y.addr=video;cfg.uv.addr=video+480*864;
     assert(!receive_video(&cfg));touch_action(HUB_OPEN);usb_hub_tick();settle();
+#ifdef HUB_TEST_STEAMPUNK
+    uint32_t home_submits=ui_submitted;
+    for(int i=0;i<10;i++){fake_ms+=20;usb_hub_tick();}
+    assert(ui_submitted-home_submits==10);
+    for(unsigned i=0;i<HUB_BUFFERS;i++)assert(retained[i].valid);
+    assert(!background_samples);
+#endif
     for(int i=0;i<30;i++){fake_ms+=40;assert(receive_video(&cfg));usb_hub_tick();}
     assert(ui.home&&!glass_cache&&!settings_cache.pixels&&allocations==3);
     touch_action(HUB_SETTINGS);usb_hub_tick();settle();assert(!settings_cache.pixels);

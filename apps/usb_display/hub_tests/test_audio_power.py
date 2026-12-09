@@ -75,6 +75,8 @@ int main(void){
 }
 '''
     funcs='\n'.join(function(n) for n in ('im_pwma_speaker_enable_set','im_pwma_start','im_pwma_stop','im_pwma_post_stop'))
+    if 'im_audio_pdma_backend_t' in board:
+        mocks=mocks.replace('im_g32s10_pdma', 'im_audio_pdma')
     with tempfile.TemporaryDirectory(prefix='g32_audio_power_') as td:
         p=Path(td);(p/'sdk_error.h').write_text((sdk/'code/include/common/im_error.h').read_text())
         (p/'test.c').write_text(mocks+board+hal+funcs+main)

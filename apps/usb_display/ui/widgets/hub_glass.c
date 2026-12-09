@@ -1,4 +1,5 @@
 #include "hub_glass.h"
+#include "ui/core/hub_simd.h"
 #include <stdlib.h>
 /* Mobile-style material: area-filter before reducing, a broad Gaussian-like
  * blur, then bilinear reconstruction. RGB888 intermediates avoid repeated
@@ -34,13 +35,53 @@ static uint16_t quantize565(uint32_t rgb,int x,int y)
 {
     /* Stationary ordered dithering prevents RGB565 contour bands; no temporal
      * noise, no bright grain on top of the foreground controls or labels. */
-    static const uint8_t threshold[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
-    unsigned d=threshold[(y&3)*4+(x&3)];
+    unsigned d=hub_bayer4(x,y);
     unsigned r=(((rgb>>16)&255)+(d>>1))>>3,g=(((rgb>>8)&255)+(d>>2))>>2,b=((rgb&255)+(d>>1))>>3;
     return (uint16_t)(((r>31?31:r)<<11)|((g>63?63:g)<<5)|(b>31?31:b));
 }
 static void blur_axis(const uint32_t *src,uint32_t *dst,int w,int h,bool vertical,int radius)
 {
+#ifdef HUB_DRAW_VECTOR
+    if(vertical){
+        /* Four independent columns, RGB888 running sums with exact division.
+         * memcpy permits the quarter-image's unaligned row strides. */
+        hub_vec32_t round=radius==4?(hub_vec32_t){4,4,4,4}:(hub_vec32_t){5,5,5,5};
+        hub_vec32_t reciprocal=radius==4?(hub_vec32_t){7282,7282,7282,7282}:(hub_vec32_t){5958,5958,5958,5958};
+        int x=0;
+        for(;x+4<=w;x+=4){
+            hub_vec32_t r={0},g={0},b={0};
+            for(int k=-radius;k<=radius;k++){
+                hub_vec32_t v;__builtin_memcpy(&v,src+hub_clampi(k,0,h-1)*w+x,16);
+                r+=(v>>16)&255;g+=(v>>8)&255;b+=v&255;
+            }
+            for(int y=0;y<h;y++){
+                hub_vec32_t value=((((r+round)*reciprocal)>>16)<<16)|
+                    ((((g+round)*reciprocal)>>16)<<8)|(((b+round)*reciprocal)>>16);
+                __builtin_memcpy(dst+y*w+x,&value,16);
+                hub_vec32_t old,next;
+                __builtin_memcpy(&old,src+hub_clampi(y-radius,0,h-1)*w+x,16);
+                __builtin_memcpy(&next,src+hub_clampi(y+radius+1,0,h-1)*w+x,16);
+                r+=((next>>16)&255)-((old>>16)&255);
+                g+=((next>>8)&255)-((old>>8)&255);b+=(next&255)-(old&255);
+            }
+        }
+        /* The same scalar kernel handles up to three remaining columns. */
+        if(x==w)return;
+        for(int column=x;column<w;column++){
+            unsigned r=0,g=0,b=0;
+            for(int k=-radius;k<=radius;k++){
+                uint32_t v=src[hub_clampi(k,0,h-1)*w+column];r+=(v>>16)&255;g+=(v>>8)&255;b+=v&255;
+            }
+            for(int y=0;y<h;y++){
+                unsigned divisor=2U*(unsigned)radius+1U;
+                dst[y*w+column]=(((r+(unsigned)radius)/divisor)<<16)|(((g+(unsigned)radius)/divisor)<<8)|((b+(unsigned)radius)/divisor);
+                uint32_t old=src[hub_clampi(y-radius,0,h-1)*w+column],next=src[hub_clampi(y+radius+1,0,h-1)*w+column];
+                r+=((next>>16)&255)-((old>>16)&255);g+=((next>>8)&255)-((old>>8)&255);b+=(next&255)-(old&255);
+            }
+        }
+        return;
+    }
+#endif
     int lines=vertical?w:h,len=vertical?h:w,step=vertical?w:1;
     for(int hub_line=0;hub_line<lines;hub_line++){
         int origin=vertical?hub_line:hub_line*w;unsigned r=0,g=0,b=0;
@@ -192,8 +233,10 @@ bool hub_glass_prepare_settings(hub_canvas_t *c,hub_rect_t p,hub_settings_cache_
         }
         const uint16_t *src=c->p+y*c->s->panel_w;
         uint16_t *dst=cache->pixels+y*c->s->panel_w;
-        for(int x=0;x<begin;x++)dst[x]=hub_blend(src[x],shade,style->shade_alpha);
-        for(int x=end;x<c->s->panel_w;x++)dst[x]=hub_blend(src[x],shade,style->shade_alpha);
+        hub_ui_copy_pixels(dst,src,(uint32_t)begin);
+        hub_blend_span(dst,NULL,shade,(unsigned)begin,style->shade_alpha);
+        hub_ui_copy_pixels(dst+end,src+end,(uint32_t)(c->s->panel_w-end));
+        hub_blend_span(dst+end,NULL,shade,(unsigned)(c->s->panel_w-end),style->shade_alpha);
     }
     uint32_t *top=frost_rows[0],*bottom=frost_rows[1];int cached_sy=-100;
     for(int y=0;y<p.h;y++){
@@ -235,6 +278,6 @@ void hub_glass_settings_tile(hub_canvas_t *c,hub_rect_t p,const hub_settings_cac
         uint16_t *dst=c->p+(top+y)*c->s->panel_w+left+x0;
         const uint16_t *src=cached?cache->pixels+(top+y)*c->s->panel_w+left+x0:NULL;
         if(cached&&c->opacity==256)hub_ui_copy_pixels(dst,src,(uint32_t)(x1-x0));
-        else for(int x=0;x<x1-x0;x++)dst[x]=hub_blend(dst[x],src?src[x]:fallback,src?c->opacity:c->opacity*224/256);
+        else hub_blend_span(dst,src,fallback,(unsigned)(x1-x0),src?c->opacity:c->opacity*224/256);
     }
 }
