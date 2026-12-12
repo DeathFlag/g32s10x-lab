@@ -9,6 +9,14 @@
  *
  * 当 COLOR_FORMAT 设为 MJPEG(3) 时，[AF 67] 承载的是完整 JPEG 码流，
  * 板端在收到 [AF 66] 时用 JPEGD 解码成 NV12 再上屏。
+ *
+ * AUTO(4) 复用 RAW/PAN，并为每个新帧增加下列起始报文。多字节字段为大端。
+ *   [AF 68 format seq32]                    format = RGB565(1) 或 MJPEG(3)
+ *   [AF 69 x16 y16 w16 h16 base32 seq32]     物理面板坐标，局部 RGB565
+ * 矩形的数据为紧密排列的 RGB565 行，从 RAW offset 0 开始。面积必须小于
+ * 面板的 20%，base 必须等于最近接收的 RGB565 序号，seq = base + 1（模 2^32）。
+ * AUTO 的 RGB565 分片顺序传输，PAN 前必须收齐。空 PAN 为保活。
+ * HID 80 48 44 01 47 32 公布 AUTO 能力。
  */
 #ifndef USB_DISPLAY_H
 #define USB_DISPLAY_H
@@ -34,6 +42,8 @@
 #define USB_DISPLAY_TYPE_CMD            0x20U
 #define USB_DISPLAY_TYPE_RAW            0x67U
 #define USB_DISPLAY_TYPE_PAN            0x66U
+#define USB_DISPLAY_TYPE_FRAME          0x68U
+#define USB_DISPLAY_TYPE_RECT           0x69U
 
 #define USB_DISPLAY_CMD_COLOR_FORMAT    0x00U
 #define USB_DISPLAY_CMD_WIDTH_HIGH      0x01U
@@ -57,6 +67,9 @@
  * NV12 一帧只有 RGB565 的 3/8 大小，USB 占用从 22 MB/s 降到 3 MB/s。
  */
 #define USB_DISPLAY_FMT_MJPEG           3U
+#define USB_DISPLAY_FMT_AUTO            4U
+
+#define USB_DISPLAY_RECT_MAX_AREA_PCT  20U
 
 #define USB_DISPLAY_BLANK_ON            1U
 #define USB_DISPLAY_BLANK_POWERDOWN     2U

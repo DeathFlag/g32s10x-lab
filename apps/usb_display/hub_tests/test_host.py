@@ -29,7 +29,11 @@ Sender = ns['Sender']
 class Tests(unittest.TestCase):
     def test_empty_repeat_writes_only_pan_packet(self):
         s=Sender(SimpleNamespace(chunk=131040),lambda _:None,lambda *a,**k:None,threading.Event())
-        writes=[];s.ep_out=1;s.dev=SimpleNamespace(write=lambda ep,data,timeout:writes.append((ep,data,timeout)))
+        writes=[];s.ep_out=1
+        def write(ep,data,timeout):
+            writes.append((ep,data,timeout))
+            return len(data)
+        s.dev=SimpleNamespace(write=write)
         s._raw=lambda *args:self.fail('Idle repeat must not upload image data')
         with patch.dict(ns,HEAD=0xaf,T_PAN=0x66):s._push(b'')
         self.assertEqual(writes,[(1,b'\xaf\x66',3000)])
@@ -90,6 +94,7 @@ class Tests(unittest.TestCase):
 
     def test_protocol_separation(self):
         self.assertEqual(bridge.decode_report(b'\x80H\x7f\x01G2'),('hello',1))
+        self.assertEqual(bridge.decode_report(b'\x80H\x44\x01G2'),('video_auto',True))
         for action in bridge.HUB_ACTIONS:
             report=bytes((0x80,0x48,action,1,0x47,0x32))
             self.assertEqual(bridge.decode_report(report),("action",action))

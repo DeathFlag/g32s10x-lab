@@ -6,8 +6,40 @@
 
 static void stereo(uint8_t *p,int16_t l,int16_t r)
 {p[0]=(uint8_t)l;p[1]=(uint16_t)l>>8;p[2]=(uint8_t)r;p[3]=(uint16_t)r>>8;}
+#ifdef USB_AUDIO_FIR_VECTOR_TEST
+static void test_fir_identity(void)
+{
+    usb_audio_pcm_t reference={0}, vector;
+    uint32_t rand=0x20164e09U;
+    for(unsigned i=0;i<USB_AUDIO_FIFO_FRAMES;i++){
+        rand=rand*1664525U+1013904223U;
+        reference.samples[i]=(int16_t)(rand>>16);
+    }
+    memcpy(reference.samples+USB_AUDIO_FIFO_FRAMES,reference.samples,
+           (USB_AUDIO_FIR_TAPS-1U)*sizeof(int16_t));
+    vector=reference;
+    /* Cycle every Q16 phase, cover each window alignment and the mirrored
+     * region, and compare post-interpolation and saturation S16 output. */
+    for(unsigned phase=0;phase<65536U;phase++){
+        unsigned at=(phase ^ (phase>>3)) & 31U;
+        vector.head=reference.head=at;
+        vector.phase=reference.phase=phase;
+        vector.gain=reference.gain=32768;
+        vector.count=reference.count=USB_AUDIO_PERIOD+USB_AUDIO_FIR_RIGHT+1U;
+        int16_t scalar_out,vector_out;
+        assert(usb_audio_pcm_render(&vector,&vector_out,1,USB_AUDIO_DMA_TARGET)==1);
+        assert(usb_audio_pcm_render_scalar(&reference,&scalar_out,1,USB_AUDIO_DMA_TARGET)==1);
+        assert(vector_out==scalar_out);
+    }
+    puts("FIR scalar/vector PCM: 65536 phases, 0 differing output samples");
+}
+#endif
+
 int main(void)
 {
+#ifdef USB_AUDIO_FIR_VECTOR_TEST
+    test_fir_identity();
+#endif
     usb_audio_pcm_t p={0};uint8_t data[4*5000];int16_t out[USB_AUDIO_PERIOD*2+2];
     int16_t left[]={INT16_MIN,INT16_MAX,32000,-32000,30000,0};
     int16_t right[]={INT16_MIN,INT16_MAX,0,0,-30000,0};

@@ -2,7 +2,7 @@
 #include "ui/hub_theme.h"
 #include <stdio.h>
 #include <string.h>
-const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,0x10212A,320,false,false};
+const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,0x10212A,320,false,false,false,false};
 bool hub_theme_prepare_glass(const hub_ui_t *s,const uint16_t *in,uint16_t *out)
 {(void)s;(void)in;(void)out;return false;}
 static void button(hub_canvas_t *c,hub_button_t b)

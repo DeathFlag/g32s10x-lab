@@ -124,13 +124,14 @@ int main(void) {
         out = compile_run('json_format', formatter + function(display, 'usb_display_print_perf') + formatter_main, True)
         obj = json.loads(out.split('PERF ', 1)[1])
         assert obj['counters']['payload_bytes'] == 999999999999999999
-        assert len(obj['timing_window_us']) == 7
+        assert len(obj['timing_window_us']) == 9
+        assert obj['counters']['rx_overlap_packets'] == 999999999999999999
         print('PASS actual firmware JSON: 256-byte per-call limit, large integers, schema')
 
         integration = (Path(__file__).parent / 'test_pipeline.c.in').read_text()
         functions = '\n'.join(function(display, name) for name in (
             'usb_display_decode_mjpeg', 'usb_display_present_impl',
-            'usb_display_present', 'usb_display_handle_raw'))
+            'usb_display_media_frame'))
         compile_run('pipeline', integration.replace('/* PRODUCTION_FUNCTIONS */', functions), True)
 
 

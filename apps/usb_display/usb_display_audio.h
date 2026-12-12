@@ -10,4 +10,6 @@ error_code_t usb_display_audio_start(void);
 bool usb_display_audio_wait_ready(uint32_t timeout_ms);
 void usb_display_audio_stop(void);
 void usb_display_audio_print_status(void);
+/* Latest real PCM queued to PWMA. False after a USB stop or sample timeout. */
+bool usb_display_audio_spectrum(uint8_t *levels);
 #endif

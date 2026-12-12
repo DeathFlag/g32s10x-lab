@@ -42,13 +42,18 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio_board.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio_pcm.c"
+    "${CMAKE_CURRENT_LIST_DIR}/usb_display_spectrum.c"
     "${CMAKE_CURRENT_LIST_DIR}/hub_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_hub.c")
 
-# Link exactly one theme and only its declared optional widgets.
-include("${CMAKE_CURRENT_LIST_DIR}/ui/theme_build.cmake")
+if(CONFIG_MIDDLEWARE_JPEGD)
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_MUSIC_JPEGD=1)
+endif()
 
 option(HUB_BENCH "Build local serial framebuffer capture and draw diagnostics" OFF)
+# Link the requested theme(s) and only their declared widgets.
+include("${CMAKE_CURRENT_LIST_DIR}/ui/theme_build.cmake")
+
 if(HUB_BENCH)
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_BENCH=1)
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/usb_display_bench.c")

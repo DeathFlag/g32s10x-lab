@@ -18,10 +18,13 @@ const char *const usb_perf_counter_names[UP_COUNTER_COUNT] = {
     "rx_packets", "usb_bytes", "payload_bytes", "raw_packets", "commands",
     "present_requests", "repeats", "submitted", "bad_packet", "reject",
     "decoded", "decode_error", "submit_error", "alloc_error", "rx_no_buffer",
-    "put_error", "superseded", "rx_batches"
+    "put_error", "superseded", "rx_batches", "jpeg_queued",
+    "rx_overlap_packets", "rx_overlap_bytes", "rect_applied", "rect_reject",
+    "mjpeg_submitted", "rgb_submitted", "rect_copy_bytes"
 };
 const char *const usb_perf_stage_names[UP_STAGE_COUNT] = {
-    "rx_wait", "copy", "assembly", "decode", "osd", "submit", "present"
+    "rx_wait", "copy", "assembly", "decode", "osd", "submit", "present",
+    "media_queue", "pan_to_submit"
 };
 
 static struct {

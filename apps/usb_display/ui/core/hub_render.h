@@ -10,8 +10,10 @@ typedef struct {
     uint8_t rotation,brightness;
     uint16_t button_feedback;
     hub_rect_t motion_bounds;
+    uint32_t background_generation;
+    uint16_t drift_phase;
+    uint16_t motion_turn[3]; /* Prior angles for a retained dial. */
+    uint32_t instrument_values[4]; /* Last displayed values in this slot. */
 } hub_retained_frame_t;
 
-bool hub_theme_render_retained(const hub_ui_t *,uint16_t *,uint32_t,hub_retained_frame_t *);
-unsigned hub_theme_frame_period(const hub_ui_t *,uint32_t);
 #endif

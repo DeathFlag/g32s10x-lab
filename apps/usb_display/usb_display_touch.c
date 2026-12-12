@@ -37,6 +37,10 @@
 #define USB_DISPLAY_TOUCH_STACK_BYTES   6144U
 #define USB_DISPLAY_TOUCH_POLL_MS       50U
 #define USB_DISPLAY_TOUCH_REPORT_TIMEOUT_MS 20U
+#define USB_DISPLAY_TOUCH_REPORT_PERIOD_MS 8U
+/* At most 300 ms are deferred by the edge detector. Store the same reports
+ * the HID path would have sent at its normal 8 ms cadence. */
+#define USB_DISPLAY_EDGE_REPORTS 40U
 
 static thread_ptr_t s_touch_thread;
 static volatile bool s_touch_stop;
@@ -90,6 +94,9 @@ static void usb_display_touch_thread(void *data)
     int32_t last_x = 0;
     int32_t last_y = 0;
     uint32_t last_sent_ms = 0U;
+    struct { int32_t x,y; } deferred[USB_DISPLAY_EDGE_REPORTS];
+    unsigned queued=0;
+    uint32_t deferred_at=0;
 
     (void)data;
 
@@ -104,16 +111,25 @@ static void usb_display_touch_thread(void *data)
     while (!s_touch_stop) {
         error_code_t ret = im_input_read(handle, &ev, USB_DISPLAY_TOUCH_POLL_MS);
 
-        if (ret != IM_OK) {
+        bool sample=ret==IM_OK;
+        if (sample && ev.id!=0U) continue;
+        if (!sample && !queued) continue;
+        bool pressed=!sample||(ev.pos.x>=0&&ev.pos.y>=0);
+        if(sample&&pressed){last_x=ev.pos.x;last_y=ev.pos.y;}
+
+        usb_hub_touch_route_t route=usb_hub_route_touch(pressed,last_x,last_y);
+        uint32_t now=sys_time_get_ms();
+        if(route==USB_HUB_TOUCH_WAIT){
+            if(sample&&queued<USB_DISPLAY_EDGE_REPORTS&&
+               (!queued||(uint32_t)(now-deferred_at)>=USB_DISPLAY_TOUCH_REPORT_PERIOD_MS)){
+                deferred[queued].x=last_x;
+                deferred[queued++].y=last_y;
+                deferred_at=now;
+            }
             continue;
         }
-
-        if (ev.id != 0U) {
-            continue;                        /* 只跟随第一根手指 */
-        }
-
-        if (ev.pos.x < 0 || ev.pos.y < 0) {
-            (void)usb_hub_touch(false, last_x, last_y);
+        if(route==USB_HUB_TOUCH_LOCAL){
+            queued=0;
             if (last_pressed) {
                 usb_display_touch_report(false, last_x, last_y);
                 last_pressed = false;
@@ -121,19 +137,20 @@ static void usb_display_touch_thread(void *data)
             continue;
         }
 
-        last_x = ev.pos.x;
-        last_y = ev.pos.y;
-
-        /* Local UI runs without a PC HID reader; consume the full gesture
-         * before checking USB connectivity, including the release above. */
-        if (usb_hub_touch(true, last_x, last_y)) {
-            if (last_pressed) {
-                usb_display_touch_report(false, last_x, last_y);
-                last_pressed = false;
+        if(queued){
+            if(gadget_hid_get_connect_status()>0){
+                for(unsigned i=0;i<queued;i++)
+                    usb_display_touch_report(true,deferred[i].x,deferred[i].y);
+                last_pressed=true;
+                last_sent_ms=deferred_at;
             }
+            queued=0;
+        }
+        if(!pressed){
+            if(last_pressed)usb_display_touch_report(false,last_x,last_y);
+            last_pressed=false;
             continue;
         }
-
         if (gadget_hid_get_connect_status() <= 0) {
             continue;                        /* 主机没在听，别往端点里塞 */
         }
@@ -145,10 +162,9 @@ static void usb_display_touch_thread(void *data)
         if (!last_pressed) {
             usb_display_touch_report(true, last_x, last_y);
             last_pressed = true;
-            last_sent_ms = sys_time_get_ms();
+            last_sent_ms = now;
         } else {
-            uint32_t now = sys_time_get_ms();
-            if ((now - last_sent_ms) >= 8U) {
+            if (sample&&(now-last_sent_ms)>=USB_DISPLAY_TOUCH_REPORT_PERIOD_MS) {
                 usb_display_touch_report(true, last_x, last_y);
                 last_sent_ms = now;
             }

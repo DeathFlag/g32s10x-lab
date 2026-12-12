@@ -24,13 +24,18 @@ static inline hub_vec16_t hub_splat16(unsigned value)
     return (hub_vec16_t){v,v,v,v,v,v,v,v};
 }
 
-static inline hub_vec16_t hub_vector_blend(hub_vec16_t a, hub_vec16_t b, unsigned alpha)
+static inline hub_vec16_t hub_vector_blend_lanes(hub_vec16_t a, hub_vec16_t b, hub_vec16_t t)
 {
-    hub_vec16_t t = hub_splat16(alpha), inverse = hub_splat16(32U-alpha);
+    hub_vec16_t inverse = hub_splat16(32)-t;
     hub_vec16_t red = (((a>>11)*inverse+(b>>11)*t)>>5)<<11;
     hub_vec16_t green = ((((a>>5)&63)*inverse+((b>>5)&63)*t)>>5)<<5;
     hub_vec16_t blue = (((a&31)*inverse+(b&31)*t)>>5);
     return red|green|blue;
+}
+
+static inline hub_vec16_t hub_vector_blend(hub_vec16_t a, hub_vec16_t b, unsigned alpha)
+{
+    return hub_vector_blend_lanes(a,b,hub_splat16(alpha));
 }
 #endif
 

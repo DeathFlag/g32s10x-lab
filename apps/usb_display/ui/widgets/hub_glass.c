@@ -155,13 +155,17 @@ void hub_glass_frost(hub_canvas_t *c,hub_rect_t p,const hub_glass_style_t *style
         }
         int px,py,nx,ny;hub_ui_to_panel(c->s,p.x,y,&px,&py);hub_ui_to_panel(c->s,p.x+1,y,&nx,&ny);
         int first=py*c->s->panel_w+px,step=(ny-py)*c->s->panel_w+nx-px;
+        int inset_l=hub_clampi((int)style->corner-(y-p.y),0,p.w);
+        int inset_r=hub_clampi((int)style->corner-(p.y+p.h-1-y),0,p.w);
         for(int x=p.x;x<p.x+p.w;x++){
             if(x<c->x0||x>=c->x1)continue;
-            /* Keep the Endfield card's clipped corners. */
-            if(style->corner&&(x-p.x+y-p.y<(int)style->corner || p.x+p.w-1-x+p.y+p.h-1-y<(int)style->corner))continue;
+            int dx=x-p.x;
+            if(dx<inset_l||dx>=p.w-inset_r)continue;
+            unsigned alpha=c->opacity;
+            if((inset_l&&dx==inset_l)||(inset_r&&dx==p.w-1-inset_r))alpha/=2;
             uint16_t *dst=c->p+first+(x-p.x)*step;
             uint32_t blurred=mix_rgb(lerp_rgb8(top[x-p.x],bottom[x-p.x],ty),tint,style->tint_alpha);
-            *dst=quantize565(mix_rgb(unpack565(*dst),blurred,c->opacity),x,y);
+            *dst=quantize565(mix_rgb(unpack565(*dst),blurred,alpha),x,y);
         }
     }
 }
@@ -248,9 +252,14 @@ bool hub_glass_prepare_settings(hub_canvas_t *c,hub_rect_t p,hub_settings_cache_
         }
         int px,py,nx,ny;hub_ui_to_panel(c->s,p.x,p.y+y,&px,&py);hub_ui_to_panel(c->s,p.x+1,p.y+y,&nx,&ny);
         int first=py*c->s->panel_w+px,step=(ny-py)*c->s->panel_w+nx-px;
-        for(int x=0;x<p.w;x++){
-            if(x+y<(int)style->corner||p.w-1-x+p.h-1-y<(int)style->corner)continue;
-            cache->pixels[first+x*step]=quantize565(lerp_rgb8(top[x],bottom[x],ty),p.x+x,p.y+y);
+        int inset_l=hub_clampi((int)style->corner-y,0,p.w);
+        int inset_r=hub_clampi((int)style->corner-(p.h-1-y),0,p.w);
+        for(int x=inset_l;x<p.w-inset_r;x++){
+            int pos=first+x*step;
+            uint16_t value=quantize565(lerp_rgb8(top[x],bottom[x],ty),p.x+x,p.y+y);
+            if((inset_l&&x==inset_l)||(inset_r&&x==p.w-1-inset_r))
+                value=hub_blend(hub_blend(c->p[pos],shade,style->shade_alpha),value,128);
+            cache->pixels[pos]=value;
         }
     }
     cache->rotation=c->s->rotation;cache->brightness=c->s->brightness;

@@ -35,4 +35,8 @@ void usb_audio_pcm_push(usb_audio_pcm_t *pcm, const uint8_t *data, size_t bytes)
 void usb_audio_pcm_silence(usb_audio_pcm_t *pcm, int16_t *out, uint32_t frames);
 uint32_t usb_audio_pcm_render(usb_audio_pcm_t *pcm, int16_t *out,
                               uint32_t frames, uint32_t dma_queued);
+#if defined(HUB_BENCH) || defined(USB_AUDIO_FIR_VECTOR_TEST)
+uint32_t usb_audio_pcm_render_scalar(usb_audio_pcm_t *pcm, int16_t *out,
+                                     uint32_t frames, uint32_t dma_queued);
+#endif
 #endif

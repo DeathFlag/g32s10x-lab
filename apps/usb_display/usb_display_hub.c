@@ -1,8 +1,13 @@
 #include "usb_display_hub.h"
 #include "ui/hub_theme.h"
 #include "ui/core/hub_render.h"
+#if !HUB_THEME_BUNDLE
 #include "hub_theme_ball.h"
+#endif
 #include "usb_display_perf.h"
+#include "usb_display_video_overlay.h"
+#include "usb_display_audio.h"
+#include "usb_display_spectrum.h"
 #include "im_cache.h"
 #include "im_time.h"
 #include "im_log.h"
@@ -15,6 +20,11 @@
 #ifdef HUB_BENCH
 #include "usb_display_bench.h"
 #endif
+#ifdef HUB_MUSIC_JPEGD
+#include "im_jpegd.h"
+#endif
+
+_Static_assert(HUB_SPECTRUM_BANDS==USB_AUDIO_SPECTRUM_BANDS,"Shared UI and PCM spectrum layout");
 
 #define HUB_BUFFERS 3
 #define HUB_ACTIONS 16
@@ -23,14 +33,28 @@
 #define SLIDER_SETTLE_MS 120U
 #define BACK_W HUB_BACK_W
 #define BACK_H HUB_BACK_H
-#define PATCH_SIDE 55
+#define ORB_SIDE (2 * HUB_BALL_RADIUS + 1)
+#define PATCH_SIDE (ORB_SIDE + 1) /* Include the adjoining NV12 chroma sample. */
+#define TOAST_MS 1500U
+#define TOAST_FADE_MS 320U
 static hub_ui_t ui;
+static hub_edge_touch_t edge_touch;
+#if HUB_THEME_BUNDLE
+static const hub_theme_ops_t *pending_theme;
+#endif
 static fb_handle_t *display;
 static uint16_t *buffers[HUB_BUFFERS];
 static hub_retained_frame_t retained[HUB_BUFFERS];
+static hub_music_frame_t music_frames[HUB_BUFFERS],music_shown;
+static uint32_t music_idle_skips,music_retained_frames;
+static uint32_t spectrum_at,spectrum_last_us,spectrum_max_us,spectrum_samples;
+static uint64_t spectrum_total_us;
+static bool spectrum_checked;
 static uint8_t draw_index;
+static bool ui_retry;
 static fb_layer_config_t latest;
 static const void *restored_video;
+static bool restore_failed;
 static bool has_latest,displayed_home,redraw;
 static uint8_t actions[HUB_ACTIONS],head,tail,clock_hour,clock_minute;
 static uint32_t draw_at,ui_submitted,ui_errors,ui_render_us,hello_at,last_fresh_ms;
@@ -39,22 +63,63 @@ static uint32_t ui_render_max_us;
 #ifdef HUB_BENCH
 static const uint16_t *bench_visible;
 static uint8_t bench_rotation;
+static bool bench_music;
 static bool bench_capturing;
+static bool bench_video_requested;
+static const uint16_t *bench_video_pixels;
+static hub_ui_t bench_video_state;
 #endif
 static uint32_t volume_sent_revision,volume_sent_ms,clock_sync_count;
 static bool light_on;
 static bool music_was_active;
 static uint8_t music_state_sent=255;
-static uint32_t music_state_at;
+static uint32_t music_state_at,music_features_at;
+#ifdef HUB_MUSIC_JPEGD
+static uint32_t video_features_at;
+#endif
+static uint8_t music_features_sent;
 typedef struct {
-    uint16_t patch[PATCH_SIDE*PATCH_SIDE];
-    int x,y;
+    usb_display_rect_t rect;
+    uint32_t revision;
+    _Alignas(4) uint8_t saved[USB_TOAST_PATCH_BYTES];
+} toast_patch_t;
+typedef struct {
+    usb_display_rect_t orb;
+    _Alignas(4) uint8_t saved_orb[PATCH_SIDE*PATCH_SIDE*4];
+    toast_patch_t toast;
+    const hub_theme_info_t *theme;
     uint8_t brightness;
+    bool orb_hidden;
     uint32_t ball_revision;
 } video_overlay_t;
-static video_overlay_t candidate_overlay,latest_overlay;
+static video_overlay_t overlays[2],*candidate_overlay=&overlays[0],*latest_overlay=&overlays[1];
+static usb_display_rgb_slot_t *candidate_rgb_slot,*latest_rgb_slot;
+static struct {
+    uint8_t action,value;
+    bool awaiting_video;
+    uint32_t at_ms;
+} video_toast;
+static bool mute_known;
+static struct {
+    fb_layer_config_t cfg;
+    toast_patch_t toast;
+    uint32_t orb_revision;
+    uint8_t brightness;
+    bool valid;
+} paused_video;
+typedef struct {
+    uint32_t rgb;
+    uint16_t rgb565;
+    uint8_t y,u,v;
+} orb_pixel_t;
+static struct {
+    orb_pixel_t pixels[ORB_SIDE][ORB_SIDE];
+    uint8_t inset[ORB_SIDE];
+    uint8_t rotation;
+    bool valid;
+} orb;
 static uint16_t candidate_background[BACK_W*BACK_H],background[BACK_W*BACK_H];
-static bool candidate_background_ready;
+static bool candidate_background_ready,background_ready;
 static uint32_t background_at;
 static uint16_t *glass_cache;
 static bool glass_valid,glass_attempted;
@@ -67,9 +132,11 @@ static bool settled_settings_presented;
 static uint8_t shown_volume,shown_brightness,shown_rotation,shown_pressed;
 static bool shown_muted,shown_volume_valid;
 static uint32_t shown_settings_ms;
+static uint32_t settings_revision;
+static bool settings_has_video;
 static uint32_t ui_idle_skips;
 /* Touch callbacks publish these under the same critical section as ui. */
-static bool slider_seen;
+static bool slider_seen,slider_live;
 static uint32_t slider_at,drag_frames,drag_render_us,drag_max_us,glass_deferred;
 
 static void release_settings_cache(void)
@@ -79,17 +146,112 @@ static void release_settings_cache(void)
     settings_cache.pixels=NULL;settings_cache.valid=false;settings_cache.defer_refresh=false;settings_attempted=false;
 }
 
+#if HUB_THEME_BUNDLE
+static void seed_theme_background(uint32_t now);
+
+static bool apply_pending_theme(uint32_t now)
+{
+    os_enter_critical();
+    const hub_theme_ops_t *next=pending_theme;
+    pending_theme=NULL;
+    bool changed=next&&next!=hub_theme_active;
+    if(changed){
+        hub_theme_select(next);
+        ui.pressed=HUB_NONE;
+        ui.dragging=false;
+        ui.transition_from=ui.transition_to;
+        ui.settings_from=ui.settings_to;
+        ui.ball_revision++;
+    }
+    os_exit_critical();
+    if(!changed)return false;
+
+    memset(retained,0,sizeof(retained));
+    memset(music_frames,0,sizeof(music_frames));
+    music_shown.ready=false;
+    settings_cache.valid=settings_cache.defer_refresh=settled_settings_presented=false;
+    settings_attempted=settings_cache.pixels!=NULL;
+    if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;}
+    glass_valid=glass_attempted=background_ready=false;
+    background_at=now-BACK_PERIOD_MS;
+    if(hub_theme.home_glass&&has_latest)seed_theme_background(now);
+    orb.valid=false;
+    redraw=true;
+    return true;
+}
+#endif
+
 static bool host_report(uint8_t code,uint8_t value,bool wait)
 {
     uint8_t report[6]={0x80,0x48,code,value,0x47,0x32};
     return gadget_hid_get_connect_status()>0 &&
         gadget_hid_write(report,6,wait,wait?20U:0U)==6;
 }
+#ifdef HUB_MUSIC_JPEGD
+static uint16_t jpeg_pixel(int y,int r,int g,int b)
+{
+    int red=hub_clampi((y+r)>>8,0,255),green=hub_clampi((y+g)>>8,0,255),blue=hub_clampi((y+b)>>8,0,255);
+    return (uint16_t)(((red>>3)<<11)|((green>>2)<<5)|(blue>>3));
+}
+
+static bool decode_music_jpeg(const uint8_t *jpeg,uint32_t size,uint16_t *rgb,void *unused)
+{
+    (void)unused;
+    enum { WIDTH=480,HEIGHT=854,Y_BYTES=WIDTH*864,NV12_BYTES=Y_BYTES*3/2 };
+    /* The media worker has a cache-aligned, writable next UI buffer.
+     * Borrow it for JPEGD scratch and invalidate the content saved for it. */
+    uint8_t *nv12=(uint8_t *)buffers[draw_index];
+    if(!nv12||ui_retry)return false;
+    retained[draw_index].valid=false;
+    music_frames[draw_index].ready=false;
+    error_code_t ret=im_jpegd_init(0U);
+    bool owns_decoder=ret==IM_OK;
+    if(ret==IM_OK||ret==IM_ERR_BUSY){
+        im_jpegd_job_t job;
+        im_jpegd_job_struct_init(&job);
+        job.out_format=HAL_JPEGD_PIX_FMT_NV12;
+        im_jpegd_frame_t frame={.jpeg_addr=jpeg,.jpeg_size=size,.dst_y_addr=nv12,.dst_buf_size=NV12_BYTES};
+        ret=im_jpegd_decode(&job,&frame);
+        if(ret==IM_OK&&(frame.width!=WIDTH||frame.height!=HEIGHT||frame.output_size!=NV12_BYTES))
+            ret=IM_ERR_INVALID_PARAM;
+    }
+    if(owns_decoder)(void)im_jpegd_deinit();
+    if(ret==IM_OK){
+        /* JPEG uses full-range YCbCr. Each 2x2 block shares one UV pair. */
+        for(unsigned y=0;y<HEIGHT;y+=2){
+            const uint8_t *a=nv12+y*WIDTH,*b=a+WIDTH,*uv=nv12+Y_BYTES+(y/2)*WIDTH;
+            uint16_t *out=rgb+y*WIDTH,*next=out+WIDTH;
+            for(unsigned x=0;x<WIDTH;x+=2){
+                int u=(int)uv[x]-128,v=(int)uv[x+1]-128;
+                int red=359*v+128,green=-88*u-183*v+128,blue=454*u+128;
+                out[x]=jpeg_pixel(a[x]*256,red,green,blue);
+                out[x+1]=jpeg_pixel(a[x+1]*256,red,green,blue);
+                next[x]=jpeg_pixel(b[x]*256,red,green,blue);
+                next[x+1]=jpeg_pixel(b[x+1]*256,red,green,blue);
+            }
+        }
+    }
+    return ret==IM_OK;
+}
+#endif
+
+static bool receive_music(const uint8_t *p,uint32_t size,uint32_t now)
+{
+#ifdef HUB_MUSIC_JPEGD
+    return hub_music_receive(p,size,now,decode_music_jpeg,NULL);
+#else
+    return hub_music_receive(p,size,now,NULL,NULL);
+#endif
+}
+
 void usb_hub_music_packet(const uint8_t *p,uint32_t size)
 {
-    bool active;os_enter_critical();active=ui.music;os_exit_critical();
+    bool active;
+    os_enter_critical();
+    active=ui.music||(hub_theme.home_spectrum&&ui.home&&size==49U&&p[2]==4);
+    os_exit_critical();
     if(!active)return;
-    bool ok=hub_music_receive(p,size,sys_time_get_ms());
+    bool ok=receive_music(p,size,sys_time_get_ms());
     if(ok&&size==8&&p[2]==3){
         uint32_t id=hub_music_sequence();uint8_t report[6]={0x80,0x4d,(uint8_t)id,(uint8_t)(id>>8),(uint8_t)(id>>16),(uint8_t)(id>>24)};
         (void)gadget_hid_write(report,6,1,20);
@@ -111,23 +273,35 @@ error_code_t usb_hub_start(fb_handle_t *fb,uint16_t w,uint16_t h)
         if(!buffers[i]){usb_hub_stop();return IM_ERR_NO_MEMORY;}
     }
     /* Allocate optional glass only after video buffers exist, on first open. */
-    glass_cache=NULL;glass_valid=glass_attempted=false;candidate_background_ready=false;
+    glass_cache=NULL;glass_valid=glass_attempted=false;candidate_background_ready=background_ready=false;
     background_revision=glass_revision=glass_at=background_samples=0;
     glass_builds=glass_reuses=glass_us=glass_max_us=0;glass_brightness=0;
     memset(&settings_cache,0,sizeof(settings_cache));settings_cache.clock_us=sys_time_get_us;
     settings_cache.capacity=HUB_SETTINGS_PIXELS;settings_attempted=false;
     settled_settings_presented=false;ui_idle_skips=0;
-    slider_seen=false;slider_at=drag_frames=drag_render_us=drag_max_us=glass_deferred=0;
+    slider_seen=slider_live=false;slider_at=drag_frames=drag_render_us=drag_max_us=glass_deferred=0;
     hub_ui_init(&ui,w,h);display=fb;head=tail=draw_index=0;
-    memset(retained,0,sizeof(retained));
-    hub_music_reset();music_was_active=false;music_state_sent=255;music_state_at=0;
-    has_latest=false;restored_video=NULL;displayed_home=false;redraw=true;draw_at=0;
+    memset(retained,0,sizeof(retained));memset(music_frames,0,sizeof(music_frames));
+    edge_touch=(hub_edge_touch_t){0};
+    music_shown.ready=false;music_idle_skips=music_retained_frames=0;
+    spectrum_checked=false;spectrum_at=spectrum_last_us=spectrum_max_us=spectrum_samples=0;spectrum_total_us=0;
+    hub_music_reset();music_was_active=false;music_state_sent=music_features_sent=255;
+    music_state_at=music_features_at=0;
+#ifdef HUB_MUSIC_JPEGD
+    video_features_at=0;
+#endif
+    has_latest=false;restored_video=NULL;restore_failed=false;displayed_home=false;ui_retry=false;redraw=true;draw_at=0;
+    video_toast.action=HUB_NONE;mute_known=paused_video.valid=false;
     ui_submitted=ui_errors=ui_render_us=hello_at=last_fresh_ms=background_at=0;
     ui_render_total_us=0;ui_render_max_us=0;
 #ifdef HUB_BENCH
-    bench_visible=NULL;bench_capturing=false;
+    bench_visible=bench_video_pixels=NULL;bench_capturing=bench_video_requested=false;
 #endif
     volume_sent_revision=volume_sent_ms=clock_sync_count=0;light_on=false;
+#if HUB_THEME_BUNDLE
+    pending_theme=NULL;
+    hub_theme_active=&steampunk_ops;
+#endif
     hub_theme_start();
     return IM_OK;
 }
@@ -139,11 +313,13 @@ void usb_hub_stop(void)
     for(int i=0;i<HUB_BUFFERS;i++)if(buffers[i]){sys_cache_free(buffers[i]);buffers[i]=NULL;}
     if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;}glass_valid=false;
     release_settings_cache();
-    has_latest=false;restored_video=NULL;
+    has_latest=false;restored_video=NULL;restore_failed=false;
 }
 void usb_hub_invalidate_video(void)
 {
-    has_latest=false;restored_video=NULL;glass_valid=glass_attempted=false;candidate_background_ready=false;
+    has_latest=false;restored_video=NULL;restore_failed=false;glass_valid=glass_attempted=false;
+    candidate_background_ready=background_ready=false;
+    latest_rgb_slot=NULL;paused_video.valid=false;
     /* The cache is CPU-only, never scanned out. Release it before video format
      * reallocation so optional glass cannot starve the mandatory video ring. */
     if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;}
@@ -165,6 +341,32 @@ static void rotation(uint8_t value)
     if(value<4&&value!=ui.rotation){
         ui.rotation=value;ui.pressed=HUB_NONE;ui.dragging=false;ui.ball_revision++;
     }
+}
+
+static void show_toast(uint8_t action,uint8_t value,uint32_t now)
+{
+    video_toast.action=action;
+    video_toast.value=value;
+    video_toast.at_ms=now;
+    video_toast.awaiting_video=action==HUB_ORB_TOGGLE;
+}
+
+static uint32_t prepare_toast(const hub_ui_t *snap,uint32_t now)
+{
+    if(!video_toast.action||snap->home||hub_ui_amount(snap,now))return 0;
+    if(video_toast.awaiting_video){
+        video_toast.awaiting_video=false;
+        video_toast.at_ms=now;
+    }
+    uint32_t age=now-video_toast.at_ms;
+    if(age>=TOAST_MS){video_toast.action=HUB_NONE;return 0;}
+    unsigned opacity=256;
+    if(age>TOAST_MS-TOAST_FADE_MS){
+        unsigned alpha=(TOAST_MS-age)*256U/TOAST_FADE_MS;
+        opacity=(alpha+15U)&~15U;
+    }
+    return usb_display_toast_prepare(snap,video_toast.action,video_toast.value,opacity,
+                                    strcmp(hub_theme.id,"steampunk")==0);
 }
 void usb_hub_command(uint8_t cmd,uint8_t val)
 {
@@ -197,21 +399,29 @@ static void receive_control(void)
         }else if(p[1]==2&&(p[2]<=100||p[2]==255)&&(p[3]<=1||p[3]==255)&&p[4]<4){
             ui.host_alive=true;ui.last_host_ms=now;
             if(ui.pressed!=HUB_SLIDER_VOLUME&&(uint32_t)(now-ui.volume_edit_ms)>600){
+                if(!ui.home&&ui.volume_valid&&p[2]<=100&&ui.volume!=p[2])show_toast(HUB_VOL_UP,p[2],now);
                 ui.volume_valid=p[2]<=100;if(ui.volume_valid)ui.volume=p[2];
             }
-            if(p[3]<=1)ui.muted=p[3]!=0;
+            if(p[3]<=1){
+                if(!ui.home&&mute_known&&ui.muted!=(p[3]!=0))show_toast(HUB_MUTE,p[3],now);
+                ui.muted=p[3]!=0;
+                mute_known=true;
+            }
             rotation(p[4]);
+        }else if(p[1]==4&&p[2]>=20&&p[2]<=100&&p[3]==0&&p[4]==0){
+            if(!ui.home&&ui.brightness!=p[2])show_toast(HUB_DIM_UP,p[2],now);
+            ui.brightness=p[2];
         }
         os_exit_critical();
         if(ack)(void)host_report(0x41,p[4],true);
     }
 }
-bool usb_hub_touch(bool down,int x,int y)
+usb_hub_touch_route_t usb_hub_route_touch(bool down,int x,int y)
 {
     uint8_t action=0;bool consumed;
     hub_ui_t snap;bool try_theme=false;uint32_t now=sys_time_get_ms();
     os_enter_critical();
-    if(!display){os_exit_critical();return false;}
+    if(!display){os_exit_critical();return USB_HUB_TOUCH_PC;}
     snap=ui;
     try_theme=ui.home&&!ui.settings&&!ui.music&&!ui.dragging&&hub_ui_amount(&ui,now)==256;
     os_exit_critical();
@@ -219,13 +429,24 @@ bool usb_hub_touch(bool down,int x,int y)
         int lx,ly;hub_ui_from_panel(&snap,x,y,&lx,&ly);
         if(hub_theme_touch(&snap,down,lx,ly,now)){
             if(hub_theme_touch_redraw())redraw=true;
-            return true;
+            return USB_HUB_TOUCH_LOCAL;
         }
     }
     os_enter_critical();
-    if(!display){os_exit_critical();return false;}
+    if(!display){os_exit_critical();return USB_HUB_TOUCH_PC;}
+    bool continuing=ui.touching;
     uint32_t rev=ui.volume_revision;uint8_t pressed=ui.pressed;
     consumed=hub_ui_touch(&ui,down,x,y,&action);
+    bool video=ui.video_valid&&!ui.home&&hub_ui_amount(&ui,now)==0;
+    if(!down||!video||consumed)edge_touch.side=0;
+    else if(!continuing)hub_ui_edge_begin(&edge_touch,&ui,x,y,now);
+    else if(edge_touch.side){
+        uint8_t gesture=hub_ui_edge_move(&edge_touch,&ui,x,y,now);
+        if(gesture){
+            consumed=ui.consumed=true;
+            action=gesture;
+        }
+    }
     if(consumed&&(pressed==HUB_SLIDER_DIM||pressed==HUB_SLIDER_VOLUME||
                   ui.pressed==HUB_SLIDER_DIM||ui.pressed==HUB_SLIDER_VOLUME)){
         slider_seen=true;slider_at=sys_time_get_ms();
@@ -233,25 +454,14 @@ bool usb_hub_touch(bool down,int x,int y)
     if(ui.volume_revision!=rev||pressed==HUB_SLIDER_VOLUME||ui.pressed==HUB_SLIDER_VOLUME)
         ui.volume_edit_ms=sys_time_get_ms();
     if(action){uint8_t next=(head+1)%HUB_ACTIONS;if(next!=tail){actions[head]=action;head=next;}}
-    os_exit_critical();return consumed;
+    bool pending=edge_touch.side!=0;
+    os_exit_critical();
+    return pending?USB_HUB_TOUCH_WAIT:consumed?USB_HUB_TOUCH_LOCAL:USB_HUB_TOUCH_PC;
 }
-static void ball_pixel(fb_layer_config_t *c,int x,int y,uint32_t rgb)
+
+bool usb_hub_touch(bool down,int x,int y)
 {
-    if(x<0||y<0||x>=c->width||y>=c->height)return;
-    if(c->format==FB_PIXEL_FORMAT_NV12){
-        unsigned r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;
-        ((uint8_t*)c->y.addr)[y*c->y.stride_bytes+x]=(uint8_t)(16+(66*r+129*g+25*b+128)/256);
-        if(!(x&1)&&!(y&1)){
-            uint8_t *uv=(uint8_t*)c->uv.addr+(y/2)*c->uv.stride_bytes+x;
-            uv[0]=(uint8_t)(128+(-38*(int)r-74*(int)g+112*(int)b+128)/256);
-            uv[1]=(uint8_t)(128+(112*(int)r-94*(int)g-18*(int)b+128)/256);
-        }
-    }else if(c->format==FB_PIXEL_FORMAT_RGB565){
-        uint16_t *row=(uint16_t*)((uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes);
-        row[x]=(uint16_t)(((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31));
-    }else{
-        uint32_t *row=(uint32_t*)((uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes);row[x]=rgb;
-    }
+    return usb_hub_route_touch(down,x,y)==USB_HUB_TOUCH_LOCAL;
 }
 static void dim_video(fb_layer_config_t *c,unsigned level)
 {
@@ -303,51 +513,267 @@ static uint16_t read565(const fb_layer_config_t *c,int x,int y)
     }
     return (uint16_t)(((r>>3)<<11)|((g>>2)<<5)|(b>>3));
 }
-static void draw_ball(fb_layer_config_t *cfg,const hub_ui_t *snap)
+
+#if HUB_THEME_BUNDLE
+static bool patch_contains(usb_display_rect_t r,int x,int y)
 {
-    int cx,cy,r;hub_ui_ball(snap,&cx,&cy,&r);
-    for(int y=-r;y<=r;y++)for(int x=-r;x<=r;x++){
-        int d=x*x+y*y;if(d>r*r)continue;
-        uint32_t col=hub_theme_ball_color(x,y,r);
-        int px,py;hub_ui_to_panel(snap,cx+x,cy+y,&px,&py);ball_pixel(cfg,px,py,col);
+    return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;
+}
+
+static void seed_theme_background(uint32_t now)
+{
+    const video_overlay_t *overlay=latest_overlay;
+    usb_display_rect_t ball=overlay->orb,toast_rect=overlay->toast.rect;
+    fb_layer_config_t ball_base=usb_video_patch_view(&latest,ball,overlay->saved_orb);
+    fb_layer_config_t toast_base=usb_video_patch_view(&latest,toast_rect,overlay->toast.saved);
+    for(int y=0;y<BACK_H;y++)for(int x=0;x<BACK_W;x++){
+        int px=x*4+2,py=hub_clampi(y*4+2,0,853);
+        uint16_t pixel;
+        if(patch_contains(ball,px,py))pixel=read565(&ball_base,px-ball.x,py-ball.y);
+        else if(patch_contains(toast_rect,px,py))pixel=read565(&toast_base,px-toast_rect.x,py-toast_rect.y);
+        else pixel=read565(&latest,px,py);
+        background[y*BACK_W+x]=pixel;
+    }
+    hub_ui_copy_brightness(background,background,BACK_W*BACK_H,100,overlay->brightness);
+    background_ready=true;
+    background_revision++;
+    background_samples++;
+    background_at=now;
+}
+#endif
+static void prepare_orb(const hub_ui_t *snap,int cx,int cy,int px,int py)
+{
+    if(orb.valid&&orb.rotation==snap->rotation)return;
+    const int r=HUB_BALL_RADIUS;
+    for(int row=0;row<ORB_SIDE;row++){
+        int y=row-r,start=0;
+        while((start-r)*(start-r)+y*y>r*r)start++;
+        orb.inset[row]=(uint8_t)start;
+        for(int x=start;x<ORB_SIDE-start;x++){
+            int lx,ly;hub_ui_from_panel(snap,px+x-r,py+y,&lx,&ly);
+            uint32_t rgb=hub_theme_ball_color(lx-cx,ly-cy,r);
+            int red=(rgb>>16)&255,green=(rgb>>8)&255,blue=rgb&255;
+            orb.pixels[row][x]=(orb_pixel_t){
+                .rgb=rgb,.rgb565=(uint16_t)(((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31)),
+                .y=(uint8_t)(16+(66*red+129*green+25*blue+128)/256),
+                .u=(uint8_t)(128+(-38*red-74*green+112*blue+128)/256),
+                .v=(uint8_t)(128+(112*red-94*green-18*blue+128)/256),
+            };
+        }
+    }
+    orb.rotation=snap->rotation;orb.valid=true;
+}
+
+static void draw_ball(fb_layer_config_t *cfg,const hub_ui_t *snap,video_overlay_t *save)
+{
+    if(save){
+        save->orb=(usb_display_rect_t){0};
+        save->ball_revision=snap->ball_revision;
+        save->orb_hidden=snap->orb_hidden;
+        save->theme=&hub_theme;
+    }
+    if(snap->orb_hidden)return;
+    int cx,cy,r,px,py;hub_ui_ball(snap,&cx,&cy,&r);hub_ui_to_panel(snap,cx,cy,&px,&py);
+    prepare_orb(snap,cx,cy,px,py);
+    int left=px-r,top=py-r;
+    if(save){
+        /* The orb is kept 29 px from every side. Round out to whole chroma
+         * blocks so its original Y and UV can be restored independently. */
+        save->orb=(usb_display_rect_t){left&~1,top&~1,PATCH_SIDE,PATCH_SIDE};
+        usb_video_patch_save(cfg,save->orb,save->saved_orb);
+    }
+    for(int row=0;row<ORB_SIDE;row++){
+        int y=top+row;
+        if(y<0||y>=cfg->height)continue;
+        int start=hub_clampi(left+orb.inset[row],0,cfg->width);
+        int end=hub_clampi(left+ORB_SIDE-orb.inset[row],start,cfg->width);
+        const orb_pixel_t *pixels=orb.pixels[row];
+        if(cfg->format==FB_PIXEL_FORMAT_NV12){
+            uint8_t *luma=(uint8_t*)cfg->y.addr+y*cfg->y.stride_bytes;
+            for(int x=start;x<end;x++)luma[x]=pixels[x-left].y;
+            if(!(y&1)){
+                uint8_t *uv=(uint8_t*)cfg->uv.addr+(y/2)*cfg->uv.stride_bytes;
+                for(int x=start+(start&1);x<end&&x+1<cfg->width;x+=2){
+                    uv[x]=pixels[x-left].u;
+                    uv[x+1]=pixels[x-left].v;
+                }
+            }
+        }else if(cfg->format==FB_PIXEL_FORMAT_RGB565){
+            uint16_t *dst=(uint16_t*)((uint8_t*)cfg->rgb.addr+y*cfg->rgb.stride_bytes);
+            for(int x=start;x<end;x++)dst[x]=pixels[x-left].rgb565;
+        }else{
+            uint32_t *dst=(uint32_t*)((uint8_t*)cfg->rgb.addr+y*cfg->rgb.stride_bytes);
+            for(int x=start;x<end;x++)dst[x]=pixels[x-left].rgb;
+        }
     }
 }
-bool usb_hub_video(fb_layer_config_t *cfg)
+
+static void draw_toast(const fb_layer_config_t *cfg,uint32_t revision,toast_patch_t *patch)
+{
+    patch->rect=(usb_display_rect_t){0};
+    patch->revision=0;
+    if(!revision)return;
+    usb_display_rect_t bounds=usb_display_toast_bounds();
+    if(!usb_display_rect_valid(&bounds,cfg->width,cfg->height,100))return;
+    patch->rect=bounds;
+    patch->revision=revision;
+    usb_video_patch_save(cfg,patch->rect,patch->saved);
+    usb_display_toast_draw(cfg);
+}
+
+static void clean_rows(const uint8_t *p,unsigned stride,unsigned width,unsigned rows)
+{
+    for(unsigned y=0;y<rows;y++,p+=stride)sys_cache_data_clean_by_addr(p,width);
+}
+
+static void clean_patch(const fb_layer_config_t *frame,usb_display_rect_t r)
+{
+    if(!r.width)return;
+    if(frame->format==FB_PIXEL_FORMAT_NV12){
+        const uint8_t *y=(const uint8_t *)frame->y.addr+(unsigned)r.y*frame->y.stride_bytes+r.x;
+        const uint8_t *uv=(const uint8_t *)frame->uv.addr+(unsigned)(r.y/2)*frame->uv.stride_bytes+r.x;
+        clean_rows(y,frame->y.stride_bytes,r.width,r.height);
+        clean_rows(uv,frame->uv.stride_bytes,r.width,r.height/2);
+    }else{
+        unsigned bpp=frame->format==FB_PIXEL_FORMAT_RGB565?2U:4U;
+        const uint8_t *rgb=(const uint8_t *)frame->rgb.addr+(unsigned)r.y*frame->rgb.stride_bytes+r.x*bpp;
+        clean_rows(rgb,frame->rgb.stride_bytes,r.width*bpp,r.height);
+    }
+}
+
+static void clean_overlay_change(const fb_layer_config_t *cfg,usb_display_rect_t old,usb_display_rect_t next)
+{
+    clean_patch(cfg,old);
+    if(memcmp(&old,&next,sizeof(old)))clean_patch(cfg,next);
+}
+
+static void refresh_latest_overlay(const hub_ui_t *s,uint32_t stamp,bool change_orb)
+{
+    video_overlay_t *overlay=latest_overlay;
+    if(!change_orb&&overlay->toast.revision==stamp)return;
+    usb_display_rect_t prev_toast=overlay->toast.rect,prev_orb=overlay->orb;
+    usb_video_patch_restore(&latest,prev_toast,overlay->toast.saved);
+    if(change_orb){
+        usb_video_patch_restore(&latest,prev_orb,overlay->saved_orb);
+        draw_ball(&latest,s,overlay);
+    }
+    draw_toast(&latest,stamp,&overlay->toast);
+    if(latest_rgb_slot){
+        latest_rgb_slot->orb=overlay->orb;
+        latest_rgb_slot->toast=overlay->toast.rect;
+    }
+    /* With no incoming frame, publish only the modified cache lines of
+     * the existing descriptor. An offscreen plane is cleaned on present. */
+    if(!displayed_home){
+        if(change_orb)clean_overlay_change(&latest,prev_orb,overlay->orb);
+        clean_overlay_change(&latest,prev_toast,overlay->toast.rect);
+    }
+}
+
+static void refresh_paused_toast(uint32_t stamp)
+{
+    toast_patch_t *patch=&paused_video.toast;
+    if(patch->revision==stamp)return;
+    usb_display_rect_t previous=patch->rect;
+    usb_video_patch_restore(&paused_video.cfg,previous,patch->saved);
+    draw_toast(&paused_video.cfg,stamp,patch);
+    clean_overlay_change(&paused_video.cfg,previous,patch->rect);
+}
+static uint32_t repair_rgb(fb_layer_config_t *cfg,const uint16_t *base,
+                           usb_display_rect_t rect,unsigned level)
+{
+    uint32_t pixels=(uint32_t)rect.width*rect.height;
+    uint16_t *out=cfg->rgb.addr;
+    if(!pixels)return 0U;
+    if(rect.width==cfg->width&&cfg->rgb.stride_bytes==cfg->width*2U){
+        uint32_t start=(uint32_t)rect.y*cfg->width;
+        hub_ui_copy_brightness(out+start,base+start,pixels,level,100U);
+    }else{
+        for(unsigned row=0;row<rect.height;row++){
+            unsigned y=rect.y+row;
+            uint16_t *dst=(uint16_t *)((uint8_t *)out+y*cfg->rgb.stride_bytes)+rect.x;
+            hub_ui_copy_brightness(dst,base+y*cfg->width+rect.x,rect.width,level,100U);
+        }
+    }
+    return pixels*2U;
+}
+
+static bool compose_video(fb_layer_config_t *cfg,const uint16_t *base,
+                          usb_display_rgb_slot_t *slot,bool patch)
 {
     hub_ui_t snap;uint32_t now=sys_time_get_ms();
     os_enter_critical();snap=ui;os_exit_critical();
-    candidate_background_ready=!hub_theme_is_opaque()&&
-        (!has_latest||(uint32_t)(now-background_at)>=BACK_PERIOD_MS);
+    candidate_background_ready=(hub_theme.home_glass||!hub_theme_is_opaque())&&
+        (!background_ready||(uint32_t)(now-background_at)>=BACK_PERIOD_MS);
     if(candidate_background_ready){
-        for(int y=0;y<BACK_H;y++)for(int x=0;x<BACK_W;x++)
-            candidate_background[y*BACK_W+x]=read565(cfg,x*4+2,y*4+2<854?y*4+2:853);
+        for(int y=0;y<BACK_H;y++)for(int x=0;x<BACK_W;x++){
+            unsigned px=x*4+2,py=y*4+2<854?y*4+2:853;
+            candidate_background[y*BACK_W+x]=base?base[py*cfg->width+px]:read565(cfg,px,py);
+        }
     }
-    dim_video(cfg,snap.brightness);
-    int cx,cy,r,px,py;hub_ui_ball(&snap,&cx,&cy,&r);hub_ui_to_panel(&snap,cx,cy,&px,&py);
-    candidate_overlay.x=px-27;candidate_overlay.y=py-27;
-    candidate_overlay.brightness=snap.brightness;candidate_overlay.ball_revision=snap.ball_revision;
-    for(int y=0;y<PATCH_SIDE;y++)for(int x=0;x<PATCH_SIDE;x++)
-        candidate_overlay.patch[y*PATCH_SIDE+x]=read565(cfg,px-27+x,py-27+y);
-    draw_ball(cfg,&snap);
+    if(patch){
+        uint32_t bytes;
+        if(slot->valid&&slot->brightness==snap.brightness){
+            bytes=repair_rgb(cfg,base,slot->damage,snap.brightness);
+            bytes+=repair_rgb(cfg,base,slot->orb,snap.brightness);
+            bytes+=repair_rgb(cfg,base,slot->toast,snap.brightness);
+        }else{
+            usb_display_rect_t frame={0,0,cfg->width,cfg->height};
+            bytes=repair_rgb(cfg,base,frame,snap.brightness);
+        }
+        usb_perf_add(UP_RECT_COPY_BYTES,bytes);
+    }else{
+        dim_video(cfg,snap.brightness);
+    }
+    candidate_overlay->brightness=snap.brightness;
+    draw_ball(cfg,&snap,candidate_overlay);
+    draw_toast(cfg,prepare_toast(&snap,now),&candidate_overlay->toast);
+    candidate_rgb_slot=slot;
+    if(slot){
+        *slot=(usb_display_rgb_slot_t){.orb=candidate_overlay->orb,.toast=candidate_overlay->toast.rect,
+                                      .brightness=snap.brightness,.valid=true};
+    }
     bool transition=snap.transition_to==0&&hub_ui_amount(&snap,now)>0;
     return displayed_home&&((snap.home&&snap.user_home)||transition);
+}
+
+bool usb_hub_video(fb_layer_config_t *cfg)
+{
+    return compose_video(cfg,NULL,NULL,false);
+}
+
+bool usb_hub_video_rgb(fb_layer_config_t *cfg,const uint16_t *base,
+                       usb_display_rgb_slot_t *slot,bool patch)
+{
+    return compose_video(cfg,base,slot,patch);
 }
 void usb_hub_accept_video(const fb_layer_config_t *cfg,bool hidden)
 {
     bool first=!has_latest;
-    latest=*cfg;latest_overlay=candidate_overlay;has_latest=true;last_fresh_ms=sys_time_get_ms();
+    latest=*cfg;
+    video_overlay_t *free_overlay=latest_overlay;
+    latest_overlay=candidate_overlay;
+    candidate_overlay=free_overlay;
+    latest_rgb_slot=candidate_rgb_slot;
+    has_latest=true;last_fresh_ms=sys_time_get_ms();
     if(candidate_background_ready){
         if(first||memcmp(background,candidate_background,sizeof(background))!=0){
             hub_ui_copy_pixels(background,candidate_background,BACK_W*BACK_H);background_revision++;
         }
-        background_at=last_fresh_ms;background_samples++;
+        background_ready=true;background_at=last_fresh_ms;background_samples++;
     }
     os_enter_critical();ui.video_valid=true;
     if(!ui.user_home&&ui.home)hub_ui_set_home(&ui,false,last_fresh_ms,false);
-    os_exit_critical();if(!hidden)displayed_home=false;
+    os_exit_critical();
+    if(!hidden){displayed_home=false;paused_video.valid=false;}
 }
-const void *usb_hub_take_restored_video(void)
-{const void *p=restored_video;restored_video=NULL;return p;}
+const void *usb_hub_take_restored_video(bool *failed)
+{
+    const void *p=restored_video;
+    *failed=restore_failed;
+    restored_video=NULL;restore_failed=false;
+    return p;
+}
 static uint16_t scale565(uint16_t v,unsigned num,unsigned den)
 {
     if(num==den)return v;
@@ -358,6 +784,18 @@ static uint16_t yuv_pixel(int luma,int red,int green,int blue)
 {
     unsigned r=(unsigned)clip((luma+red)>>8),g=(unsigned)clip((luma+green)>>8),b=(unsigned)clip((luma+blue)>>8);
     return (uint16_t)(((r>>3)<<11)|((g>>2)<<5)|(b>>3));
+}
+
+static void restore_background_patch(uint16_t *dst,usb_display_rect_t r,const void *saved)
+{
+    if(!r.width)return;
+    fb_layer_config_t view=usb_video_patch_view(&latest,r,saved);
+    for(unsigned y=0;y<r.height;y++){
+        uint16_t *row=dst+(r.y+y)*480+r.x;
+        if(view.format==FB_PIXEL_FORMAT_RGB565)
+            hub_ui_copy_pixels(row,(const uint16_t *)view.rgb.addr+y*r.width,r.width);
+        else for(unsigned x=0;x<r.width;x++)row[x]=read565(&view,(int)x,(int)y);
+    }
 }
 static void copy_live_background(uint16_t *dst,const hub_ui_t *snap)
 {
@@ -386,14 +824,11 @@ static void copy_live_background(uint16_t *dst,const hub_ui_t *snap)
             for(unsigned x=0;x<w;x++){uint32_t v=row[x];dst[y*w+x]=(uint16_t)(((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&0x001f));}
         }
     }
-    /* Remove the already-composited old orb using the saved video pixels.
-     * Never modify the retained video buffer or the active scanout buffer. */
-    int x0=latest_overlay.x<0?0:latest_overlay.x,y0=latest_overlay.y<0?0:latest_overlay.y;
-    int x1=latest_overlay.x+PATCH_SIDE,y1=latest_overlay.y+PATCH_SIDE;
-    if(x1>(int)w)x1=w;
-    if(y1>(int)h)y1=h;
-    if(x0<x1)for(int y=y0;y<y1;y++)memcpy(dst+y*w+x0,latest_overlay.patch+(y-latest_overlay.y)*PATCH_SIDE+x0-latest_overlay.x,(size_t)(x1-x0)*2);
-    if(snap->brightness!=latest_overlay.brightness)hub_ui_copy_brightness(dst,dst,w*h,snap->brightness,latest_overlay.brightness);
+    /* Undo foreground layers in reverse order in the local RGB565 copy. */
+    restore_background_patch(dst,latest_overlay->toast.rect,latest_overlay->toast.saved);
+    restore_background_patch(dst,latest_overlay->orb,latest_overlay->saved_orb);
+    if(snap->brightness!=latest_overlay->brightness)
+        hub_ui_copy_brightness(dst,dst,w*h,snap->brightness,latest_overlay->brightness);
 }
 static void make_background(uint16_t *dst,const hub_ui_t *snap,bool full)
 {
@@ -424,7 +859,32 @@ static void record_ui_present(uint32_t render_us)
     os_exit_critical();
 }
 
+static bool settings_backdrop_reusable(const hub_ui_t *snap,uint32_t now,bool hold)
+{
+    if(!settings_cache.valid||settings_cache.rotation!=snap->rotation)return false;
+    if(hub_theme.static_settings)return true;
+    if(hold||(uint32_t)(now-settings_cache.at_ms)<BACK_PERIOD_MS)return true;
+    bool video=has_latest;
+    return settings_cache.brightness==snap->brightness&&settings_has_video==video&&
+           (!video||settings_revision==background_revision);
+}
+
 #ifdef HUB_BENCH
+bool usb_hub_bench_theme(const char *id)
+{
+#if HUB_THEME_BUNDLE
+    const hub_theme_ops_t *next=hub_theme_find(id);
+    os_enter_critical();
+    bool ready=display&&next;
+    if(ready)pending_theme=next;
+    os_exit_critical();
+    return ready;
+#else
+    (void)id;
+    return false;
+#endif
+}
+
 static bool bench_busy(void)
 {
     os_enter_critical();bool busy=bench_capturing;os_exit_critical();
@@ -435,11 +895,11 @@ const uint16_t *usb_hub_bench_acquire(hub_ui_t *frame)
 {
     const uint16_t *pixels=NULL;
     os_enter_critical();
-    if(display&&bench_visible&&ui.home&&!ui.music&&!ui.stream_alive&&!bench_capturing){
+    if(display&&bench_visible&&ui.home&&(!ui.stream_alive||ui.music)&&!bench_capturing){
         bench_capturing=true;
         pixels=bench_visible;
         *frame=ui;
-        frame->rotation=bench_rotation;
+        frame->rotation=bench_rotation;frame->music=bench_music;
     }
     os_exit_critical();
     return pixels;
@@ -447,54 +907,137 @@ const uint16_t *usb_hub_bench_acquire(hub_ui_t *frame)
 
 void usb_hub_bench_release(void)
 {
-    os_enter_critical();bench_capturing=false;os_exit_critical();
+    os_enter_critical();
+    bench_capturing=bench_video_requested=false;
+    bench_video_pixels=NULL;
+    os_exit_critical();
 }
 
-bool usb_hub_bench_touch(int x,int y)
+int usb_hub_bench_point(bool down,int x,int y)
 {
     hub_ui_t snapshot;int w,h,px,py;
     os_enter_critical();snapshot=ui;os_exit_critical();
     hub_ui_size(&snapshot,&w,&h);
-    if(x<0||x>=w||y<0||y>=h)return false;
+    if(x<0||x>=w||y<0||y>=h)return -1;
     hub_ui_to_panel(&snapshot,x,y,&px,&py);
-    bool down=usb_hub_touch(true,px,py);
-    bool up=usb_hub_touch(false,px,py);
-    return down&&up;
+    return usb_hub_route_touch(down,px,py);
+}
+
+bool usb_hub_bench_touch(int x,int y)
+{
+    int down=usb_hub_bench_point(true,x,y),up=usb_hub_bench_point(false,x,y);
+    return down==USB_HUB_TOUCH_LOCAL&&up==USB_HUB_TOUCH_LOCAL;
+}
+
+bool usb_hub_bench_request_video(void)
+{
+    os_enter_critical();
+    bool ready=display&&ui.video_valid&&!ui.home&&!bench_capturing&&!bench_video_requested;
+    if(ready)bench_video_requested=true;
+    os_exit_critical();
+    return ready;
+}
+
+const uint16_t *usb_hub_bench_video_snapshot(hub_ui_t *state)
+{
+    os_enter_critical();
+    const uint16_t *pixels=bench_video_pixels;
+    if(pixels)*state=bench_video_state;
+    os_exit_critical();
+    return pixels;
+}
+
+static void bench_snapshot_video(void)
+{
+    os_enter_critical();
+    if(!bench_video_requested){os_exit_critical();return;}
+    hub_ui_t state=ui;
+    os_exit_critical();
+    if(!has_latest||ui_retry||(displayed_home&&!paused_video.valid)||hub_ui_amount(&state,sys_time_get_ms()))return;
+    const fb_layer_config_t *cfg=paused_video.valid?&paused_video.cfg:&latest;
+    /* Diagnostic only. Capture the composed plane in a free UI slot, which
+     * is pinned while serial transmits, without pinning the video ring. */
+    uint16_t *pixels=buffers[draw_index];
+    retained[draw_index].valid=false;
+    music_frames[draw_index].ready=false;
+    for(int y=0;y<854;y++)
+        for(int x=0;x<480;x++)pixels[y*480+x]=read565(cfg,x,y);
+    os_enter_critical();
+    if(bench_video_requested){
+        bench_video_state=state;
+        bench_video_pixels=pixels;
+        bench_capturing=true;
+        bench_video_requested=false;
+    }
+    os_exit_critical();
 }
 
 static void bench_presented(const uint16_t *pixels,const hub_ui_t *s)
 {
-    os_enter_critical();bench_visible=pixels;bench_rotation=s->rotation;os_exit_critical();
+    os_enter_critical();bench_visible=pixels;bench_rotation=s->rotation;bench_music=s->music;os_exit_critical();
 }
 #endif
 
 static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool allow_cache_alloc)
 {
+    if(ui_retry){
+        /* A timed-out pan can still become visible. Keep the exact pixels
+         * immutable until a new frame boundary confirms the descriptor. */
+        fb_layer_config_t retry={.source=FB_LAYER_SOURCE_MEMORY,.format=FB_PIXEL_FORMAT_RGB565,
+            .width=480,.height=854,.rgb={.addr=buffers[draw_index],.stride_bytes=960}};
+        error_code_t ret=present(&retry);
+        if(ret!=IM_OK){ui_errors++;return ret;}
+        ui_retry=false;displayed_home=true;
+        paused_video.valid=false;
+        draw_index=(draw_index+1)%HUB_BUFFERS;
+    }
     uint64_t begin=sys_time_get_us();uint16_t *out=buffers[draw_index];
     hub_retained_frame_t *frame=&retained[draw_index];
     if(snap->music){
+        hub_music_frame_t desired;
+        hub_music_prepare(snap,now,&desired);
+        uint32_t elapsed=now-draw_at;
+        if(music_shown.ready&&elapsed>=USB_AUDIO_SPECTRUM_PERIOD_MS)
+            draw_at+=elapsed-elapsed%USB_AUDIO_SPECTRUM_PERIOD_MS;
+        else draw_at=now;
+        if(allow_cache_alloc&&!redraw&&displayed_home&&!hub_music_changed(&desired,&music_shown)){
+            music_idle_skips++;return IM_OK;
+        }
         frame->valid=false;
         release_settings_cache();
         if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;glass_valid=glass_attempted=false;}
-        hub_music_render(snap,out,now);
+        hub_music_frame_t *prior=&music_frames[draw_index];
+        bool reused=hub_music_render_frame(snap,out,&desired,prior);
         fb_layer_config_t mc={0};mc.source=FB_LAYER_SOURCE_MEMORY;mc.format=FB_PIXEL_FORMAT_RGB565;
         mc.width=480;mc.height=854;mc.rgb.addr=out;mc.rgb.stride_bytes=960;
         ui_render_us=(uint32_t)(sys_time_get_us()-begin);error_code_t mr=present(&mc);
-        if(mr==IM_OK){draw_index=(draw_index+1)%HUB_BUFFERS;displayed_home=true;record_ui_present(ui_render_us);}else ui_errors++;
-        draw_at=now;redraw=mr!=IM_OK;return mr;
+        if(mr==IM_OK){
+            *prior=music_shown=desired;
+            music_retained_frames+=reused;
+            draw_index=(draw_index+1)%HUB_BUFFERS;displayed_home=true;record_ui_present(ui_render_us);
+            paused_video.valid=false;
+#ifdef HUB_BENCH
+            bench_presented(out,snap);
+#endif
+        }else{prior->ready=false;ui_retry=true;ui_errors++;}
+        redraw=mr!=IM_OK;return mr;
     }
+    music_frames[draw_index].ready=false;
+    music_shown.ready=false;
     const uint16_t *material=NULL;unsigned amount=hub_ui_amount(snap,now);
     bool hold=page&&allow_cache_alloc&&hold_settings(snap,now);
     bool closing=page&&!snap->home&&amount>0;
     settings_cache.defer_refresh=hold;
     bool modal=page&&hub_ui_settings_amount(snap,now)>0;
-    if(hub_theme.settings_glass&&modal&&!settings_attempted&&allow_cache_alloc){
+    bool cache_settings=hub_theme.settings_glass||hub_theme.static_settings;
+    if(cache_settings&&modal&&!settings_attempted&&allow_cache_alloc){
         settings_cache.pixels=sys_cache_aligned_malloc(HUB_SETTINGS_PIXELS*2U);settings_attempted=true;
     }else if(!modal&&!snap->settings)release_settings_cache();
-    if(hub_theme.home_glass&&page&&amount&&has_latest&&!glass_attempted){
+    bool video_material=hub_theme.home_glass&&page&&amount&&has_latest&&background_ready;
+    if(video_material&&!glass_attempted){
         glass_cache=sys_cache_aligned_malloc(480U*854U*2U);glass_attempted=true;
     }
-    if(page&&amount&&has_latest&&glass_cache){
+    if(video_material&&glass_cache){
         bool dirty=!glass_valid||glass_revision!=background_revision||glass_brightness!=snap->brightness;
         if(dirty&&!hold&&!closing&&(!glass_valid||(uint32_t)(now-glass_at)>=BACK_PERIOD_MS)){
             uint64_t start=sys_time_get_us();
@@ -508,17 +1051,25 @@ static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool a
     /* During reveal/return, uncovered pixels come from the current full-size
      * video, never the quarter-size glass thumbnail. Settled glass keeps 5 Hz
      * sampling; closing reuses its old material to prioritize the transition. */
-    bool modal_hit=page&&amount==256&&hub_ui_settings_amount(snap,now)==256&&
-        settings_cache.pixels&&settings_cache.valid&&settings_cache.rotation==snap->rotation&&
-        (hold||(uint32_t)(now-settings_cache.at_ms)<BACK_PERIOD_MS);
+    bool modal_hit=modal&&amount==256&&hub_ui_settings_amount(snap,now)==256&&
+        settings_backdrop_reusable(snap,now,hold);
+    settings_cache.defer_refresh=hold||modal_hit;
     bool opaque_skip=page&&amount==256&&hub_theme_is_opaque();
     fb_layer_config_t cfg={0};cfg.source=FB_LAYER_SOURCE_MEMORY;cfg.format=FB_PIXEL_FORMAT_RGB565;
     cfg.width=480;cfg.height=854;cfg.rgb.addr=out;cfg.rgb.stride_bytes=960;
-    if(!page||!hub_theme_render_retained(snap,out,now,frame)){
+    uint32_t settings_builds=settings_cache.builds;
+    if(!page||!hub_theme_render_retained(snap,out,now,material,frame)){
         frame->valid=false;
         if(!modal_hit&&!opaque_skip&&(!material||amount<256))make_background(out,snap,!page||amount<256);
         if(page)hub_ui_render_materials(snap,out,now,material,&settings_cache);
-        else draw_ball(&cfg,snap);
+        else{
+            draw_ball(&cfg,snap,NULL);
+            draw_toast(&cfg,prepare_toast(snap,now),&paused_video.toast);
+        }
+    }
+    if(settings_cache.builds!=settings_builds){
+        settings_revision=glass_valid?glass_revision:background_revision;
+        settings_has_video=has_latest;
     }
     ui_render_us=(uint32_t)(sys_time_get_us()-begin);
     if(hold){
@@ -526,8 +1077,18 @@ static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool a
         if(drag_render_us>drag_max_us)drag_max_us=drag_render_us;
     }
     error_code_t ret=present(&cfg);
-    if(ret==IM_OK){draw_index=(draw_index+1)%HUB_BUFFERS;displayed_home=true;record_ui_present(ui_render_us);hub_theme_on_present((uint32_t)(sys_time_get_us()-begin));}
-    else{frame->valid=false;ui_errors++;}
+    if(ret==IM_OK){
+        draw_index=(draw_index+1)%HUB_BUFFERS;displayed_home=true;
+        paused_video.valid=!page;
+        if(!page){
+            paused_video.cfg=cfg;
+            paused_video.orb_revision=snap->ball_revision;
+            paused_video.brightness=snap->brightness;
+        }
+        record_ui_present(ui_render_us);
+        hub_theme_on_present((uint32_t)(sys_time_get_us()-begin));
+    }
+    else{frame->valid=false;ui_retry=true;ui_errors++;}
 #ifdef HUB_BENCH
     if(ret==IM_OK)bench_presented(out,snap);
 #endif
@@ -559,10 +1120,50 @@ error_code_t usb_hub_prepare_config(void)
     }
     return IM_OK;
 }
+/* Called only by the media worker, which also owns the music state. */
+bool usb_hub_music_has_live_motion(void)
+{
+    return music_was_active || ui.spectrum_active || slider_live;
+}
+
+static bool update_spectrum(hub_ui_t *snap,uint32_t now)
+{
+    if(!snap->home||snap->settings||(!snap->music&&!hub_theme.home_spectrum)){
+        spectrum_checked=false;
+        bool changed=snap->spectrum_active;
+        snap->spectrum_active=snap->spectrum_local=false;
+        return changed;
+    }
+    uint32_t elapsed=now-spectrum_at;
+    if(spectrum_checked){
+        if(elapsed<USB_AUDIO_SPECTRUM_PERIOD_MS)return false;
+        spectrum_at+=elapsed-elapsed%USB_AUDIO_SPECTRUM_PERIOD_MS;
+    }else spectrum_at=now;
+    spectrum_checked=true;
+    uint8_t levels[HUB_SPECTRUM_BANDS]={0};
+    uint64_t began=sys_time_get_us();
+    bool local=usb_display_audio_spectrum(levels);
+    if(local){
+        uint32_t cost=(uint32_t)(sys_time_get_us()-began);
+        os_enter_critical();
+        spectrum_last_us=cost;spectrum_total_us+=cost;spectrum_samples++;
+        if(cost>spectrum_max_us)spectrum_max_us=cost;
+        os_exit_critical();
+    }
+    bool active=local||hub_music_host_spectrum(levels,now);
+    if(!active)memset(levels,0,sizeof(levels));
+    bool changed=snap->spectrum_active!=active||snap->spectrum_local!=local||
+                 memcmp(snap->spectrum,levels,sizeof(levels))!=0;
+    snap->spectrum_active=active;snap->spectrum_local=local;memcpy(snap->spectrum,levels,sizeof(levels));
+    return changed;
+}
+
 void usb_hub_tick(void)
 {
     if(!display)return;
 #ifdef HUB_BENCH
+    if(bench_busy())return;
+    bench_snapshot_video();
     if(bench_busy())return;
 #endif
     receive_control();uint32_t now=sys_time_get_ms();
@@ -570,15 +1171,30 @@ void usb_hub_tick(void)
     bool changed=false;
     for(;;){
         uint8_t action=0;os_enter_critical();
-        if(tail!=head){action=actions[tail];tail=(tail+1)%HUB_ACTIONS;hub_ui_action(&ui,action,now);}
+        if(tail!=head){
+            action=actions[tail];tail=(tail+1)%HUB_ACTIONS;
+#if HUB_THEME_BUNDLE
+            if(action==HUB_THEME_SWITCH)
+                pending_theme=hub_theme_active==&steampunk_ops?&endfield_ops:&steampunk_ops;
+#endif
+            hub_ui_action(&ui,action,now);
+            if(action==HUB_ORB_TOGGLE)show_toast(action,ui.orb_hidden,now);
+            if(!ui.home){
+                if(action==HUB_NEXT||action==HUB_PREV)show_toast(action,0,now);
+                if(action==HUB_DIM_UP||action==HUB_DIM_DOWN)show_toast(action,ui.brightness,now);
+            }
+        }
         os_exit_critical();if(!action)break;changed=true;
         if(action>=HUB_VOL_DOWN&&action<=HUB_CUSTOM){
             bool sent=host_report(action,1,true);os_enter_critical();ui.host_result=sent?1:2;os_exit_critical();
         }
     }
+#if HUB_THEME_BUNDLE
+    changed|=apply_pending_theme(now);
+#endif
     usb_perf_osd_t metrics;usb_perf_osd(&metrics);hub_ui_t snap;
     os_enter_critical();hub_ui_advance(&ui,now);
-    if(ui.host_alive&&(uint32_t)(now-ui.last_host_ms)>3500){ui.host_alive=false;ui.volume_valid=false;}
+    if(ui.host_alive&&(uint32_t)(now-ui.last_host_ms)>3500){ui.host_alive=false;ui.volume_valid=false;mute_known=false;}
     if(ui.stream_alive&&(uint32_t)(now-ui.last_video_ms)>2500){
         ui.stream_alive=false;ui.user_home=ui.music;hub_ui_set_home(&ui,true,now,!ui.music);changed=true;
     }
@@ -588,46 +1204,82 @@ void usb_hub_tick(void)
     uint8_t ms=(uint8_t)((snap.music?1:0)|(snap.rotation<<1));
     if(!snap.music&&music_was_active)hub_music_reset();
     music_was_active=snap.music;
-    /* The display tick shares the USB receiver. Periodic status retries
-     * must leave it free to present frames even when HID IN is busy. */
+    bool spectrum_changed=update_spectrum(&snap,now);
+    if(spectrum_changed){
+        os_enter_critical();
+        ui.spectrum_active=snap.spectrum_active;ui.spectrum_local=snap.spectrum_local;
+        memcpy(ui.spectrum,snap.spectrum,sizeof(ui.spectrum));
+        os_exit_critical();
+    }
+    /* Periodic status retries must leave the media worker free to present
+     * frames even when HID IN is busy. */
     if(ms!=music_state_sent||(uint32_t)(now-music_state_at)>=1500U){
         if(host_report(0x42,ms,false)){music_state_sent=ms;music_state_at=now;}
     }
+    uint8_t features=hub_theme.home_spectrum&&snap.home&&!snap.music&&!snap.settings?2U:0U;
+#ifdef HUB_MUSIC_JPEGD
+    features|=1U;
+#endif
+    if(features!=music_features_sent||(uint32_t)(now-music_features_at)>=1500U){
+        if(host_report(0x43,features,false)){music_features_sent=features;music_features_at=now;}
+    }
+#ifdef HUB_MUSIC_JPEGD
+    /* Separate report keeps the Stage 1 music feature vector intact. */
+    if((!video_features_at||(uint32_t)(now-video_features_at)>=1000U)&&host_report(0x44,1U,false))
+        video_features_at=now;
+#endif
     if(snap.volume_revision!=volume_sent_revision&&(uint32_t)(now-volume_sent_ms)>=60){
         if(host_report(0x40,snap.volume,false))volume_sent_revision=snap.volume_revision;
         volume_sent_ms=now;
     }
     unsigned amount=hub_ui_amount(&snap,now);bool page=snap.home||amount>0;
     unsigned period=hub_theme_frame_period(&snap,now);
-    if(!period)period=HUB_PERIOD_MS;
+    if(snap.music||snap.spectrum_active)period=USB_AUDIO_SPECTRUM_PERIOD_MS;
+    else if(!period)period=HUB_PERIOD_MS;
     /* Re-evaluate even on skipped frames, so releasing a stationary slider
      * cannot leave the hold latched forever. Keep caches' real build times. */
-    settings_cache.defer_refresh=page&&hold_settings(&snap,now);
+    bool hold=page&&hold_settings(&snap,now);
+    slider_live=hold&&hub_theme.static_settings;
+    if(slider_live)period=18U;
+    settings_cache.defer_refresh=hold;
     if(!page||(!snap.settings&&!hub_ui_settings_amount(&snap,now)))release_settings_cache();
-    bool overlay_dirty=has_latest&&(snap.ball_revision!=latest_overlay.ball_revision||snap.brightness!=latest_overlay.brightness);
-    if(!page&&!overlay_dirty){
-        if(displayed_home&&has_latest){
-            if(present(&latest)==IM_OK){displayed_home=false;restored_video=latest.format==FB_PIXEL_FORMAT_NV12?latest.y.addr:latest.rgb.addr;}
-            else ui_errors++;
+    if(!page){
+        if(!has_latest)return;
+        uint32_t stamp=prepare_toast(&snap,now);
+        bool orb_changed=snap.ball_revision!=latest_overlay->ball_revision;
+        bool format_preserving=latest_overlay->brightness==snap.brightness&&
+            (!orb_changed||snap.orb_hidden||latest_overlay->orb_hidden||latest_overlay->theme!=&hub_theme);
+        bool paused=(uint32_t)(now-last_fresh_ms)>=60;
+        if(format_preserving){
+            if(paused||displayed_home)refresh_latest_overlay(&snap,stamp,orb_changed);
+            if(displayed_home){
+                if(present(&latest)==IM_OK){
+                    displayed_home=paused_video.valid=false;
+                    ui_retry=false;
+                    restored_video=latest.format==FB_PIXEL_FORMAT_NV12?latest.y.addr:latest.rgb.addr;
+                }else{ui_errors++;restore_failed=true;}
+            }
+            return;
         }
-        return;
+        /* The pre-existing paused brightness and orb-drag fallback owns an
+         * RGB565 draw slot. Once valid, its Toast also changes only locally. */
+        if(paused_video.valid&&paused_video.brightness==snap.brightness&&paused_video.orb_revision==snap.ball_revision){
+            refresh_paused_toast(stamp);
+            return;
+        }
+        if(!paused)return;
     }
-    /* While fresh video arrives, its new frame already follows the dragged orb.
-     * Only compose a full-resolution replacement when that stream is static. */
-    if(!page&&(uint32_t)(now-last_fresh_ms)<60)return;
-    bool theme_dirty=page&&hub_theme_needs_redraw();
+    bool theme_dirty=page&&(hub_theme_needs_redraw()||(!snap.music&&spectrum_changed));
     if(!changed&&!redraw&&!theme_dirty&&displayed_home&&page&&!snap.settings&&!snap.music&&amount==256&&hub_theme_can_skip_idle()){
         ui_idle_skips++;return;
     }
     if(!changed&&!redraw&&!theme_dirty&&displayed_home&&(uint32_t)(now-draw_at)<period)return;
-    /* DSI continues scanning the displayed buffer. A settled, unchanged modal
-     * needs no replacement until its 5 Hz backdrop is due. Compare controls,
-     * not timestamps/metrics, and only reuse a successfully presented frame. */
+    /* DSI keeps scanning a settled modal. At most 5 Hz, admit a new backdrop
+     * when the video source changes or a brightness edit has settled. */
     if(!changed&&!redraw&&displayed_home&&page&&snap.settings&&amount==256&&
        hub_ui_settings_amount(&snap,now)==256&&settled_settings_presented&&
        ((!hub_theme.settings_glass&&hub_theme_can_skip_idle())||
-        (settings_cache.valid&&settings_cache.rotation==snap.rotation&&
-         (settings_cache.defer_refresh||(uint32_t)(now-settings_cache.at_ms)<BACK_PERIOD_MS)))&&
+        settings_backdrop_reusable(&snap,now,hold))&&
        shown_rotation==snap.rotation&&shown_volume==snap.volume&&shown_brightness==snap.brightness&&
        shown_muted==snap.muted&&shown_volume_valid==snap.volume_valid&&shown_pressed==snap.pressed&&
        shown_settings_ms==snap.settings_ms){ui_idle_skips++;return;}
@@ -635,11 +1287,21 @@ void usb_hub_tick(void)
 }
 void usb_hub_print_status(void)
 {
-    hub_ui_t s;uint64_t sampled_at,render_total;uint32_t submit_count,render_max;
+    hub_ui_t s;uint64_t sampled_at,render_total,fft_total;uint32_t submit_count,render_max,fft_count,fft_us,fft_max;
     os_enter_critical();s=ui;render_total=ui_render_total_us;submit_count=ui_submitted;
-    render_max=ui_render_max_us;sampled_at=sys_time_get_us();os_exit_critical();
+    render_max=ui_render_max_us;sampled_at=sys_time_get_us();fft_total=spectrum_total_us;
+    fft_count=spectrum_samples;fft_us=spectrum_last_us;fft_max=spectrum_max_us;os_exit_critical();
     im_shell_printf("MUSIC active=%u seq=%lu cache_B=%lu rejects=%lu\r\n",s.music,(unsigned long)hub_music_sequence(),(unsigned long)hub_music_memory(),(unsigned long)hub_music_errors());
-    im_shell_printf("HUB theme=%s theme_version=%s api=%u\r\n",hub_theme.id,hub_theme.version,HUB_THEME_API);
+    im_shell_printf("MUSIC retained=%lu idle_skips=%lu spectrum=%s fft_calls=%lu fft_us=%lu fft_avg_us=%llu fft_max_us=%lu\r\n",
+        (unsigned long)music_retained_frames,(unsigned long)music_idle_skips,
+        s.spectrum_local?"pcm":s.spectrum_active?"host":"idle",(unsigned long)fft_count,(unsigned long)fft_us,
+        (unsigned long long)(fft_count?fft_total/fft_count:0),(unsigned long)fft_max);
+    im_shell_printf("HUB theme=%s theme_version=%s api=%u\r\n",HUB_THEME_ID,HUB_THEME_VERSION,HUB_THEME_API);
+    const hub_theme_info_t *theme=&hub_theme;
+    im_shell_printf("HUB active_theme=%s active_version=%s orb=%s\r\n",
+                    theme->id,theme->version,ui.orb_hidden?"off":"on");
+    im_shell_printf("HUB toast=%u toast_value=%u toast_pending=%u\r\n",
+                    video_toast.action,video_toast.value,video_toast.awaiting_video);
     im_shell_printf("HUB v" HUB_CORE_VERSION " home=%u settings=%u rotate=%u dim=%u vol=%u valid=%u host=%u clock=%u sync=%lu\r\n",
         s.home,s.settings,s.rotation*90,s.brightness,s.volume,s.volume_valid,s.host_alive,s.clock_valid,(unsigned long)clock_sync_count);
     im_shell_printf("HUB ui_submit=%lu ui_error=%lu render_us=%lu ball=%u,%u\r\n",

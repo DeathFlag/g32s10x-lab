@@ -1,5 +1,6 @@
 #ifndef ENDFIELD_STYLE_H
 #define ENDFIELD_STYLE_H
+#include "ui/core/hub_render.h"
 #include "ui/widgets/hub_glass.h"
 #define BG 0x182322U
 #define PANEL 0x293633U
@@ -9,4 +10,15 @@
 #define YELLOW 0xE2EA36U
 
 extern const hub_glass_style_t endfield_glass;
+void endfield_render_home(hub_canvas_t *,uint32_t,const uint16_t *,hub_retained_frame_t *);
+int endfield_settings_options(const hub_ui_t *,hub_button_t out[2]);
+
+enum { STRIPE_PITCH=52, STRIPES_PER_ROW=(480+STRIPE_PITCH-1)/STRIPE_PITCH,
+       STRIPE_POSITIONS=854*STRIPES_PER_ROW };
+/* The old stripe's clean RGB565 pixel is adjacent to its tinted counterpart. */
+typedef struct { uint16_t base,stripe; } stripe_pair_t;
+typedef struct {
+    _Alignas(16) uint16_t chassis[HUB_SETTINGS_PIXELS];
+    _Alignas(16) stripe_pair_t stripe_rows[STRIPE_PITCH][STRIPE_POSITIONS];
+} endfield_backdrop_t;
 #endif

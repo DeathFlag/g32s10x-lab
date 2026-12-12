@@ -1,5 +1,6 @@
 #include "ui/hub_theme.h"
 #include "hub_simd.h"
+#include <stdlib.h>
 #include <string.h>
 void hub_ui_copy_pixels(uint16_t *dst,const uint16_t *src,uint32_t pixels)
 {
@@ -120,8 +121,16 @@ unsigned hub_ui_settings_amount(const hub_ui_t *s,uint32_t now)
 {return tween(s->settings_from,s->settings_to,s->settings_ms,now);}
 void hub_ui_advance(hub_ui_t *s,uint32_t now)
 {
+    if(now<s->uptime_last_ms)s->uptime_wraps++;
+    s->uptime_last_ms=now;
     if((uint32_t)(now-s->transition_ms)>=hub_theme.transition_ms)s->transition_from=s->transition_to;
     if((uint32_t)(now-s->settings_ms)>=hub_theme.transition_ms)s->settings_from=s->settings_to;
+}
+uint64_t hub_ui_uptime_ms(const hub_ui_t *s,uint32_t now)
+{
+    /* A render can follow the hardware rollover before the next UI tick. */
+    uint32_t wraps=s->uptime_wraps+(now<s->uptime_last_ms);
+    return ((uint64_t)wraps<<32)|now;
 }
 void hub_ui_set_home(hub_ui_t *s,bool home,uint32_t now,bool animate)
 {
@@ -131,15 +140,31 @@ void hub_ui_set_home(hub_ui_t *s,bool home,uint32_t now,bool animate)
 }
 void hub_ui_ball(const hub_ui_t *s,int *x,int *y,int *r)
 {
-    int w,h;hub_ui_size(s,&w,&h);*r=25;
+    int w,h;hub_ui_size(s,&w,&h);*r=HUB_BALL_RADIUS;
     *x=29+(int)((uint32_t)s->ball_nx*(w-58)/65535);
     *y=29+(int)((uint32_t)s->ball_ny*(h-58)/65535);
 }
 static bool inside(hub_rect_t r,int x,int y)
 {return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
+
+enum { EDGE_TOP=1, EDGE_RIGHT, EDGE_BOTTOM };
+enum { EDGE_BAND=18, EDGE_TRAVEL=48, EDGE_JITTER=8, EDGE_TIMEOUT_MS=300 };
+
+static uint8_t edge_side(const hub_ui_t *s,int x,int y)
+{
+    int w,h;
+    hub_ui_size(s,&w,&h);
+    if(x<0||y<0||x>=w||y>=h)return 0;
+    if(y<=EDGE_BAND)return EDGE_TOP;
+    if(w-1-x<=EDGE_BAND)return EDGE_RIGHT;
+    if(h-1-y<=EDGE_BAND)return EDGE_BOTTOM;
+    return 0;
+}
+
 uint8_t hub_ui_hit(const hub_ui_t *s,int x,int y)
 {
     if(!s->home){
+        if(s->orb_hidden||(s->video_valid&&edge_side(s,x,y)))return HUB_NONE;
         int cx,cy,r;hub_ui_ball(s,&cx,&cy,&r);
         return (x-cx)*(x-cx)+(y-cy)*(y-cy)<=(r+7)*(r+7)?HUB_OPEN:HUB_NONE;
     }
@@ -186,6 +211,45 @@ bool hub_ui_touch(hub_ui_t *s,bool down,int px,int py,uint8_t *action)
     }
     return consumed;
 }
+
+void hub_ui_edge_begin(hub_edge_touch_t *e,const hub_ui_t *s,int px,int py,uint32_t now)
+{
+    int x,y;
+    hub_ui_from_panel(s,px,py,&x,&y);
+    *e=(hub_edge_touch_t){.x=x,.y=y,.started_ms=now,.side=edge_side(s,x,y),.rotation=s->rotation};
+}
+
+uint8_t hub_ui_edge_move(hub_edge_touch_t *e,const hub_ui_t *s,int px,int py,uint32_t now)
+{
+    if(!e->side)return HUB_NONE;
+    if(s->rotation!=e->rotation||px<0||py<0||px>=s->panel_w||py>=s->panel_h||
+       (uint32_t)(now-e->started_ms)>=EDGE_TIMEOUT_MS){
+        e->side=0;
+        return HUB_NONE;
+    }
+    int x,y;
+    hub_ui_from_panel(s,px,py,&x,&y);
+    int dx=x-e->x,dy=y-e->y;
+    int along=-dx,cross=abs(dy);
+    uint8_t action=HUB_OPEN;
+    if(e->side==EDGE_TOP){
+        if(!e->direction&&abs(dx)>=EDGE_JITTER)e->direction=dx>0?1:-1;
+        along=e->direction?dx*e->direction:abs(dx);
+        action=e->direction>0?HUB_NEXT:HUB_PREV;
+    }else if(e->side==EDGE_BOTTOM){
+        along=-dy;
+        cross=abs(dx);
+    }
+    if(along<e->peak-EDGE_JITTER||(cross>12&&along<2*cross)){
+        e->side=0;
+        return HUB_NONE;
+    }
+    if(along>e->peak)e->peak=along;
+    if(along<EDGE_TRAVEL||along<2*cross)return HUB_NONE;
+    e->side=0;
+    return action;
+}
+
 void hub_ui_action(hub_ui_t *s,uint8_t action,uint32_t now)
 {
     s->flash=action;s->flash_ms=now;
@@ -205,4 +269,5 @@ void hub_ui_action(hub_ui_t *s,uint8_t action,uint32_t now)
     }
     else if(action==HUB_DIM_DOWN)s->brightness=(uint8_t)hub_clampi(s->brightness-10,20,100);
     else if(action==HUB_DIM_UP)s->brightness=(uint8_t)hub_clampi(s->brightness+10,20,100);
+    else if(action==HUB_ORB_TOGGLE){s->orb_hidden=!s->orb_hidden;s->ball_revision++;}
 }

@@ -27,15 +27,21 @@
 #include "im_shell.h"
 
 #include "usb_display.h"
+#include "usb_display_frame.h"
 #include "usb_display_osd.h"
 #include "usb_display_perf.h"
 #include "usb_display_hub.h"
+#include "ui/hub_theme.h"
 #include "usb_display_audio.h"
 #include "newlib_port.h"
+#ifdef HUB_BENCH
+#include "usb_display_bench.h"
+#endif
 
 #include "FreeRTOS.h"
 #include "task.h"
 #include "portable.h"
+#include "semphr.h"
 
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
 #include "im_jpegd.h"
@@ -54,6 +60,7 @@ error_code_t usb_display_touch_start(void);
 void usb_display_touch_stop(void);
 
 #define USB_DISPLAY_RX_STACK_BYTES      12288U
+#define USB_DISPLAY_MEDIA_STACK_BYTES   12288U
 #define USB_DISPLAY_RX_TIMEOUT_MS       20U
 #define USB_DISPLAY_RX_BATCH_MAX        16U
 #define USB_DISPLAY_MAX_BPP             4U
@@ -68,10 +75,44 @@ void usb_display_touch_stop(void);
 #define USB_DISPLAY_JPEGD_ALIGN_H       16U
 
 typedef struct {
+    uint8_t *data;
+    uint32_t size;
+    uint32_t sequence;
+    uint64_t pan_us;
+} usb_display_jpeg_slot_t;
+
+typedef enum {
+    MEDIA_NONE,
+    MEDIA_COMMAND,
+    MEDIA_MUSIC,
+    MEDIA_RAW_PAN,
+    MEDIA_RECOVER,
+    MEDIA_BEGIN_RGB,
+    MEDIA_RECT_PAN
+} usb_display_media_call_t;
+
+typedef struct {
+    usb_display_media_call_t type;
+    const uint8_t *packet;
+    uint32_t length;
+    uint64_t pan_us;
+} usb_display_media_op_t;
+
+typedef struct {
     volatile bool running;
     volatile bool stop;
 
     thread_ptr_t rx_thread;
+    thread_ptr_t media_thread;
+    StaticSemaphore_t wake_storage;
+    StaticSemaphore_t done_storage;
+    SemaphoreHandle_t media_wake;
+    SemaphoreHandle_t media_done;
+    usb_display_media_op_t media_op;
+    error_code_t media_result;
+    bool media_stop;
+    volatile bool media_busy;
+    volatile bool video_fence_required;
 
     fb_handle_t *fb;
     fb_info_t fb_info;
@@ -93,11 +134,24 @@ typedef struct {
     uint32_t stride;         /* 行字节 */
     bool     frame_has_data; /* 本帧是否收到过 raw 数据 */
 
-    /* ---- MJPEG 通路 ----
-     * raw 通道承载完整 JPEG 码流，[AF 66] 时用 JPEGD 硬件解码成 NV12。
-     * NV12 一帧 622 KB，比 RGB565 的 800 KB 小，且 USB 上只传 60 KB。 */
-    uint8_t *jpeg_buf;       /* 压缩码流累积区 */
-    uint32_t jpeg_used;      /* 本帧已收到的最大 offset+len */
+    /* Two RX slots (assembly and latest complete PAN) and one private
+     * JPEGD input block exchange pointers under a short critical section.
+     * A partial generation cannot overwrite a queued complete JPEG. */
+    uint8_t *jpeg_assembly;
+    usb_display_jpeg_slot_t jpeg_pending;
+    uint8_t *jpeg_decode;
+    usb_display_coverage_t jpeg_coverage;
+    uint8_t jpeg_map[USB_DISPLAY_JPEG_MAX_BYTES / 8U];
+    bool jpeg_bad;
+    uint8_t frame_format;
+    bool frame_invalid;
+    uint32_t rgb_received;
+    usb_display_rect_t rect;
+    uint32_t frame_sequence, base_sequence;
+    uint32_t latest_rgb_sequence;
+    bool latest_rgb_valid;
+    uint8_t *rgb_base; /* CPU-only undimmed desktop pixels for AUTO rectangles. */
+    usb_display_rgb_slot_t rgb_slots[USB_DISPLAY_BUF_COUNT];
     uint32_t nv12_stride;      /* = 对齐后的宽度 */
     uint32_t nv12_uv_offset;   /* UV 平面相对 Y 的偏移 */
     uint32_t nv12_total;       /* 一帧 NV12 总字节 */
@@ -112,7 +166,6 @@ typedef struct {
     uint8_t  w_hi;
     uint8_t  h_hi;
     uint8_t  touch_rotate;
-    uint8_t  osd_mode;       /* USB_DISPLAY_OSD_*，0 表示关 */
     bool     cfg_ready;
     bool     backlight_on;
 
@@ -125,7 +178,7 @@ static struct mutex s_ud_lock;
 
 /* OSD 模式单独存一份：s_ud 在 start() 里会被 memset 清空，
  * 但用户显然希望 restart 之后 OSD 还开着。 */
-static uint8_t s_osd_mode = USB_DISPLAY_OSD_OFF;
+static volatile uint8_t s_osd_mode = USB_DISPLAY_OSD_OFF;
 
 static bool usb_display_is_mjpeg(void)
 {
@@ -158,6 +211,8 @@ static const char *usb_display_format_name(uint32_t format)
         return "xrgb8888";
     case USB_DISPLAY_FMT_MJPEG:
         return "mjpeg";
+    case USB_DISPLAY_FMT_AUTO:
+        return "auto";
     default:
         return "rgb565";
     }
@@ -234,34 +289,67 @@ static error_code_t usb_display_buf_reserve(uint32_t need)
     return IM_OK;
 }
 
-/* 分配 MJPEG 码流累积缓冲。失败返回错误码，成功是幂等的。 */
+/* This is called only by the ordered configuration path. The three blocks
+ * are distinct and remain allocated until both threads have joined. */
+#if defined(CONFIG_MIDDLEWARE_JPEGD)
 static error_code_t usb_display_jpeg_buf_ensure(void)
 {
-    if (s_ud.jpeg_buf != NULL) {
+    if (s_ud.jpeg_assembly != NULL) {
         return IM_OK;
     }
 
-    s_ud.jpeg_buf = (uint8_t *)sys_cache_aligned_malloc(USB_DISPLAY_JPEG_MAX_BYTES);
-    if (s_ud.jpeg_buf == NULL) {
-        usb_perf_add(UP_ALLOC_ERROR, 1U);
-        IM_LOGE("usb_display: jpeg buf alloc failed %u bytes",
-                (unsigned)USB_DISPLAY_JPEG_MAX_BYTES);
-        return IM_ERR_NO_MEMORY;
+    uint8_t *blocks[3];
+    for (unsigned i = 0; i < 3U; i++) {
+        blocks[i] = sys_cache_aligned_malloc(USB_DISPLAY_JPEG_MAX_BYTES);
+        if (blocks[i] == NULL) {
+            while (i > 0U) sys_cache_free(blocks[--i]);
+            usb_perf_add(UP_ALLOC_ERROR, 1U);
+            IM_LOGE("usb_display: JPEG buffer allocation failed");
+            return IM_ERR_NO_MEMORY;
+        }
     }
-    memset(s_ud.jpeg_buf, 0, USB_DISPLAY_JPEG_MAX_BYTES);
-    s_ud.jpeg_used = 0U;
-    IM_LOGI("usb_display: jpeg stream buf %u KB",
-            (unsigned)(USB_DISPLAY_JPEG_MAX_BYTES / 1024U));
+    s_ud.jpeg_assembly = blocks[0];
+    s_ud.jpeg_pending.data = blocks[1];
+    s_ud.jpeg_decode = blocks[2];
     return IM_OK;
 }
+#endif
 
 static void usb_display_jpeg_buf_free(void)
 {
-    if (s_ud.jpeg_buf != NULL) {
-        sys_cache_free(s_ud.jpeg_buf);
-        s_ud.jpeg_buf = NULL;
+    if (s_ud.jpeg_assembly != NULL) {
+        sys_cache_free(s_ud.jpeg_assembly);
+        sys_cache_free(s_ud.jpeg_pending.data);
+        sys_cache_free(s_ud.jpeg_decode);
+        s_ud.jpeg_assembly = NULL;
+        s_ud.jpeg_pending = (usb_display_jpeg_slot_t){0};
+        s_ud.jpeg_decode = NULL;
     }
-    s_ud.jpeg_used = 0U;
+}
+
+static void usb_display_reset_assembly(void)
+{
+    s_ud.frame_has_data = false;
+    s_ud.jpeg_coverage = (usb_display_coverage_t){0};
+    s_ud.jpeg_bad = false;
+    s_ud.rgb_received = 0U;
+    s_ud.frame_format = 0U;
+    s_ud.frame_invalid = false;
+    s_ud.rect = (usb_display_rect_t){0};
+    s_ud.frame_sequence = 0U;
+}
+
+static error_code_t usb_display_recover_scanout(void)
+{
+    if (!s_ud.video_fence_required) return IM_OK;
+    error_code_t ret = usb_hub_prepare_config();
+    if (ret == IM_OK) {
+        s_ud.video_scan_idx = -1;
+        s_ud.latest_rgb_valid = false;
+        memset(s_ud.rgb_slots, 0, sizeof(s_ud.rgb_slots));
+        s_ud.video_fence_required = false;
+    }
+    return ret;
 }
 
 static error_code_t usb_display_apply_config(void)
@@ -288,8 +376,12 @@ static error_code_t usb_display_apply_config(void)
         IM_LOGW("usb_display: retire video buffers failed ret=%d", (int)ret);
         return ret;
     }
+    s_ud.video_scan_idx = -1;
+    s_ud.latest_rgb_valid = false;
+    memset(s_ud.rgb_slots, 0, sizeof(s_ud.rgb_slots));
+    s_ud.video_fence_required = false;
 
-    if (usb_display_is_mjpeg()) {
+    if (usb_display_is_mjpeg() || s_ud.format == USB_DISPLAY_FMT_AUTO) {
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
         /* JPEGD 会把宽高按 16 向上对齐成 MCU 边界，输出布局必须照它的算。
          * 480x854 -> 480x864，stride 480，Y=414720，UV 紧随其后。 */
@@ -301,6 +393,18 @@ static error_code_t usb_display_apply_config(void)
         s_ud.nv12_uv_offset = aw * ah;
         s_ud.nv12_total     = aw * ah * 3U / 2U;
         need = s_ud.nv12_total;
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO) {
+            stride = s_ud.req_w * 2U;
+            uint32_t rgb_bytes = stride * s_ud.req_h;
+            if (rgb_bytes > need) need = rgb_bytes;
+            if (s_ud.rgb_base == NULL) {
+                s_ud.rgb_base = sys_cache_aligned_malloc(rgb_bytes);
+                if (s_ud.rgb_base == NULL) {
+                    usb_perf_add(UP_ALLOC_ERROR, 1U);
+                    return IM_ERR_NO_MEMORY;
+                }
+            }
+        }
 
         ret = usb_display_jpeg_buf_ensure();
         if (ret != IM_OK) {
@@ -346,9 +450,7 @@ static error_code_t usb_display_apply_config(void)
         memset(s_ud.fb_buf[i], 0, need);
     }
     s_ud.write_idx = 0U;
-    s_ud.video_scan_idx = -1;
-    s_ud.frame_has_data = false;
-    s_ud.jpeg_used = 0U;
+    usb_display_reset_assembly();
 
     s_ud.cfg_ready = true;
     IM_LOGI("usb_display: %ux%u fmt=%s stride=%u",
@@ -359,39 +461,30 @@ static error_code_t usb_display_apply_config(void)
 
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
 /**
- * @brief 把 jpeg_buf 里的码流解码到当前写缓冲（NV12）。
+ * @brief 把工作线程独占的码流解码到当前写缓冲（NV12）。
  * @return IM_OK 表示 fb_buf[write_idx] 已是有效 NV12 帧。
  */
-static error_code_t usb_display_decode_mjpeg(void)
+static error_code_t usb_display_decode_mjpeg(const uint8_t *jpeg, uint32_t size)
 {
     im_jpegd_job_t job;
     im_jpegd_frame_t frame;
     error_code_t ret;
 
-    if ((s_ud.jpeg_buf == NULL) || (s_ud.jpeg_used < 4U)) {
-        usb_perf_add(UP_DECODE_ERROR, 1U);
-        return IM_ERR_INVALID_PARAM;
-    }
-    /* JPEG 必须从 SOI(FF D8) 开始，否则是偏移累积错了。 */
-    if ((s_ud.jpeg_buf[0] != 0xFFU) || (s_ud.jpeg_buf[1] != 0xD8U)) {
-        usb_perf_add(UP_DECODE_ERROR, 1U);
-        IM_LOGW("usb_display: jpeg missing SOI (%02x %02x), size=%u",
-                (unsigned)s_ud.jpeg_buf[0], (unsigned)s_ud.jpeg_buf[1],
-                (unsigned)s_ud.jpeg_used);
-        return IM_ERR_INVALID_PARAM;
-    }
-
     im_jpegd_job_struct_init(&job);
     job.out_format = HAL_JPEGD_PIX_FMT_NV12;
 
     memset(&frame, 0, sizeof(frame));
-    frame.jpeg_addr    = s_ud.jpeg_buf;
-    frame.jpeg_size    = s_ud.jpeg_used;
+    frame.jpeg_addr    = jpeg;
+    frame.jpeg_size    = size;
     frame.dst_y_addr   = s_ud.fb_buf[s_ud.write_idx];
     frame.dst_uv_addr  = NULL;              /* 连续布局：UV 紧跟 Y */
     frame.dst_buf_size = s_ud.nv12_total;
 
     ret = im_jpegd_decode(&job, &frame);
+    if (ret == IM_OK && (frame.width != s_ud.req_w || frame.height != s_ud.req_h ||
+                        frame.output_size != s_ud.nv12_total)) {
+        ret = IM_ERR_INVALID_PARAM;
+    }
     if (ret != IM_OK) {
         usb_perf_add(UP_DECODE_ERROR, 1U);
         return ret;
@@ -402,47 +495,38 @@ static error_code_t usb_display_decode_mjpeg(void)
 }
 #endif /* CONFIG_MIDDLEWARE_JPEGD */
 
-static void usb_display_present_impl(void)
+static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, uint64_t pan_us,
+                                     uint32_t sequence, bool patch)
 {
     fb_layer_config_t cfg;
     error_code_t ret;
     bool hidden;
 
-    if (!s_ud.cfg_ready) {
-        usb_perf_add(UP_REJECT, 1U);
-        return;
+    if (usb_display_recover_scanout() != IM_OK) {
+        usb_perf_add(UP_SUBMIT_ERROR, 1U);
+        return false;
     }
-
-    /* 本帧没收到任何像素数据（桌面静止 / PC 复用上一帧）：
-     * 不切换 buffer，DPU 继续扫 front，零成本、零撕裂。 */
-    if (!s_ud.frame_has_data) {
-        usb_perf_add(UP_REPEATS, 1U);
-        return;
-    }
-
-    usb_perf_record(UP_ASSEMBLY, sys_time_get_us() - s_ud.frame_first_us);
 
     /* 把刚写完那块配成外部图层并提交。
      * fb_dpu_pan_display 内部会 clean cache；描述符由硬件在帧边界锁存。 */
     memset(&cfg, 0, sizeof(cfg));
     cfg.source = FB_LAYER_SOURCE_MEMORY;
-    cfg.format = usb_display_fb_format(s_ud.format);
+    uint32_t format = jpeg != NULL ? USB_DISPLAY_FMT_MJPEG :
+                      s_ud.format == USB_DISPLAY_FMT_AUTO ? USB_DISPLAY_FMT_RGB565 : s_ud.format;
+    cfg.format = usb_display_fb_format(format);
     cfg.width  = (uint16_t)s_ud.req_w;
     cfg.height = (uint16_t)s_ud.req_h;
     cfg.xpos   = 0U;
     cfg.ypos   = 0U;
 
-    if (usb_display_is_mjpeg()) {
+    if (format == USB_DISPLAY_FMT_MJPEG) {
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
+        s_ud.rgb_slots[s_ud.write_idx].valid = false;
         /* 先把码流解开，再按 NV12 双平面上屏。 */
         uint64_t decode_start = sys_time_get_us();
-        ret = usb_display_decode_mjpeg();
+        ret = usb_display_decode_mjpeg(jpeg, jpeg_size);
         usb_perf_record(UP_DECODE, sys_time_get_us() - decode_start);
-        if (ret != IM_OK) {
-            s_ud.frame_has_data = false;
-            s_ud.jpeg_used = 0U;
-            return;
-        }
+        if (ret != IM_OK) return false;
         cfg.y.addr         = s_ud.fb_buf[s_ud.write_idx];
         cfg.y.stride_bytes = s_ud.nv12_stride;
         cfg.uv.addr        = s_ud.fb_buf[s_ud.write_idx] + s_ud.nv12_uv_offset;
@@ -450,7 +534,8 @@ static void usb_display_present_impl(void)
 
         /* OSD 直接烧在刚解出来的 Y 平面上：不占 USB 带宽，
          * 也不用主机配合，开关由 0x31 命令控制。 */
-        if (s_ud.osd_mode != USB_DISPLAY_OSD_OFF) {
+        uint8_t osd_mode = usb_display_get_osd();
+        if (osd_mode != USB_DISPLAY_OSD_OFF) {
             usb_display_osd_info_t osd;
             usb_perf_osd_t metrics;
             uint64_t osd_start = sys_time_get_us();
@@ -465,7 +550,7 @@ static void usb_display_present_impl(void)
             osd.rates_valid = metrics.rates_valid;
             osd.cpu_valid = metrics.cpu_valid;
             osd.heap_valid = metrics.heap_valid;
-            osd.mode     = s_ud.osd_mode;
+            osd.mode     = osd_mode;
 
             usb_display_osd_draw(s_ud.fb_buf[s_ud.write_idx],
                                  s_ud.nv12_stride,
@@ -473,81 +558,177 @@ static void usb_display_present_impl(void)
             usb_perf_record(UP_OSD, sys_time_get_us() - osd_start);
         }
 #else
-        s_ud.frame_has_data = false;
-        return;
+        (void)jpeg;
+        (void)jpeg_size;
+        return false;
 #endif
     } else {
         cfg.rgb.addr         = s_ud.fb_buf[s_ud.write_idx];
         cfg.rgb.stride_bytes = s_ud.stride;
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO && !patch) {
+            s_ud.latest_rgb_valid = false;
+            memset(s_ud.rgb_slots, 0, sizeof(s_ud.rgb_slots));
+            memcpy(s_ud.rgb_base, cfg.rgb.addr, s_ud.stride * s_ud.req_h);
+        }
     }
 
     /* Home owns scanout, while video is still received and decoded into its
      * own ring. The touch thread never submits frames. */
-    hidden = usb_hub_video(&cfg);
-    if (hidden) goto frame_done;
-    uint64_t submit_start = sys_time_get_us();
-    ret = fb_set_config(s_ud.fb, &cfg);
-    if (ret != IM_OK) {
-        usb_perf_record(UP_SUBMIT, sys_time_get_us() - submit_start);
-        usb_perf_add(UP_SUBMIT_ERROR, 1U);
-        s_ud.frame_has_data = false;
-        s_ud.jpeg_used = 0U;
-        IM_LOGW("usb_display: fb_set_config failed ret=%d", (int)ret);
-        return;
+    if (s_ud.format == USB_DISPLAY_FMT_AUTO && format == USB_DISPLAY_FMT_RGB565) {
+        hidden = usb_hub_video_rgb(&cfg, (const uint16_t *)s_ud.rgb_base,
+                                   &s_ud.rgb_slots[s_ud.write_idx], patch);
+    } else {
+        hidden = usb_hub_video(&cfg);
     }
-    ret = fb_enable_config(s_ud.fb);
-    if (ret != IM_OK) {
-        usb_perf_record(UP_SUBMIT, sys_time_get_us() - submit_start);
-        usb_perf_add(UP_SUBMIT_ERROR, 1U);
-        s_ud.frame_has_data = false;
-        s_ud.jpeg_used = 0U;
-        IM_LOGW("usb_display: fb_enable_config failed ret=%d", (int)ret);
-        return;
-    }
-
-    ret = fb_pan_display(s_ud.fb, 0U);
-    if (ret != IM_OK) {
-        usb_perf_record(UP_SUBMIT, sys_time_get_us() - submit_start);
-        usb_perf_add(UP_SUBMIT_ERROR, 1U);
-        s_ud.frame_has_data = false;
-        s_ud.jpeg_used = 0U;
-        IM_LOGW("usb_display: fb_pan_display failed ret=%d", (int)ret);
-        return;
+    if (!hidden) {
+        uint64_t submit_start = sys_time_get_us();
+        ret = fb_set_config(s_ud.fb, &cfg);
+        if (ret == IM_OK) ret = fb_enable_config(s_ud.fb);
+        if (ret == IM_OK) {
+            ret = fb_pan_display(s_ud.fb, 0U);
+            /* A failed pan can already have armed a descriptor. Retire it
+             * onto the UI ring before writing this video buffer again. */
+            if (ret != IM_OK) s_ud.video_fence_required = true;
+        }
+        uint64_t submitted = sys_time_get_us();
+        usb_perf_record(UP_SUBMIT, submitted - submit_start);
+        if (ret != IM_OK) {
+            usb_perf_add(UP_SUBMIT_ERROR, 1U);
+            IM_LOGW("usb_display: submit failed ret=%d", (int)ret);
+            return false;
+        }
+        usb_perf_record(UP_PAN_TO_SUBMIT, submitted - pan_us);
     }
 
-    usb_perf_record(UP_SUBMIT, sys_time_get_us() - submit_start);
-    /* This counts a successful driver submission, not a measured LCD scanout.
-     * fb_pan_display may wait for the previous frame before committing this one. */
-frame_done:
     usb_hub_accept_video(&cfg, hidden);
+    s_ud.latest_rgb_valid = s_ud.format == USB_DISPLAY_FMT_AUTO && format == USB_DISPLAY_FMT_RGB565;
+    if (s_ud.latest_rgb_valid) {
+        s_ud.latest_rgb_sequence = sequence;
+    }
+    int8_t previous_scan = s_ud.video_scan_idx;
     if (!hidden) s_ud.video_scan_idx = (int8_t)s_ud.write_idx;
     s_ud.write_idx = (uint8_t)((s_ud.write_idx + 1U) % USB_DISPLAY_BUF_COUNT);
-    /* Hidden decoding has no scanout pacing. Never lap the video buffer that
-     * may still be scanned during the transition into the native page. The
-     * other two buffers suffice for hidden latest-frame + next decode. */
-    if (hidden && (int8_t)s_ud.write_idx == s_ud.video_scan_idx) {
+    /* A home-page handoff can leave the ring out of cyclic order. Keep the
+     * previous scanout immutable for one more pan while also pinning the
+     * new submission. While hidden, the same pin survives multiple decodes. */
+    if ((int8_t)s_ud.write_idx == previous_scan) {
         s_ud.write_idx = (uint8_t)((s_ud.write_idx + 1U) % USB_DISPLAY_BUF_COUNT);
     }
-    s_ud.frame_has_data = false;
-    s_ud.jpeg_used = 0U;
-
     if (!s_ud.backlight_on) {
         usb_display_backlight(true);
     }
 
-    if (!hidden) usb_perf_add(UP_SUBMITTED, 1U);
+    if (!hidden) {
+        usb_perf_add(UP_SUBMITTED, 1U);
+        usb_perf_add(format == USB_DISPLAY_FMT_MJPEG ? UP_MJPEG_SUBMITTED : UP_RGB_SUBMITTED, 1U);
+#ifdef HUB_BENCH
+        usb_display_bench_video(&cfg, sequence, patch);
+#endif
+    }
+    return true;
+}
+
+/* RX is the only publisher. Its request stays alive until the worker
+ * acknowledges it. All previously published JPEGs run first. */
+static error_code_t usb_display_media_call(usb_display_media_call_t type, const uint8_t *packet,
+                                           uint32_t length, uint64_t pan_us)
+{
+    os_enter_critical();
+    s_ud.media_op = (usb_display_media_op_t){type, packet, length, pan_us};
+    os_exit_critical();
+    xSemaphoreGive(s_ud.media_wake);
+    (void)xSemaphoreTake(s_ud.media_done, portMAX_DELAY);
+    return s_ud.media_result;
+}
+
+static bool usb_display_receiving_jpeg(void)
+{
+    return usb_display_is_mjpeg() || s_ud.frame_format == USB_DISPLAY_FMT_MJPEG;
 }
 
 static void usb_display_present(void)
 {
-    uint64_t start = sys_time_get_us();
-    bool has_data = s_ud.frame_has_data;
+    uint64_t pan_us = sys_time_get_us();
     usb_hub_note_video();
     usb_perf_add(UP_PRESENT_REQUESTS, 1U);
-    usb_display_present_impl();
-    if (has_data) {
-        usb_perf_record(UP_PRESENT, sys_time_get_us() - start);
+    if (!s_ud.cfg_ready) {
+        usb_perf_add(UP_REJECT, 1U);
+    } else if (s_ud.frame_invalid) {
+        usb_perf_add(UP_REJECT, 1U);
+    } else if (!s_ud.frame_has_data && !s_ud.jpeg_bad) {
+        usb_perf_add(UP_REPEATS, 1U);
+    } else if (!usb_display_receiving_jpeg()) {
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO &&
+            (s_ud.rgb_received != (s_ud.rect.width != 0U ?
+                 (uint32_t)s_ud.rect.width * s_ud.rect.height * 2U : s_ud.stride * s_ud.req_h))) {
+            usb_perf_add(UP_BAD_PACKET, 1U);
+        } else {
+            usb_perf_record(UP_ASSEMBLY, pan_us - s_ud.frame_first_us);
+            usb_display_media_call(s_ud.rect.width != 0U ? MEDIA_RECT_PAN : MEDIA_RAW_PAN,
+                                   NULL, 0U, pan_us);
+        }
+    } else if (!s_ud.jpeg_bad && usb_display_covered(&s_ud.jpeg_coverage, s_ud.jpeg_map) &&
+               usb_display_jpeg_complete(s_ud.jpeg_assembly, s_ud.jpeg_coverage.end)) {
+        usb_perf_record(UP_ASSEMBLY, pan_us - s_ud.frame_first_us);
+        os_enter_critical();
+        usb_display_jpeg_slot_t old = s_ud.jpeg_pending;
+        s_ud.jpeg_pending = (usb_display_jpeg_slot_t){s_ud.jpeg_assembly, s_ud.jpeg_coverage.end,
+                                                     s_ud.frame_sequence, pan_us};
+        s_ud.jpeg_assembly = old.data;
+        os_exit_critical();
+        if (old.size != 0U) usb_perf_add(UP_SUPERSEDED, 1U);
+        usb_perf_add(UP_JPEG_QUEUED, 1U);
+        xSemaphoreGive(s_ud.media_wake);
+    } else {
+        usb_perf_add(UP_DECODE_ERROR, 1U);
     }
+    usb_display_reset_assembly();
+}
+
+static uint16_t usb_display_read_be16(const uint8_t *bytes)
+{
+    return ((uint16_t)bytes[0] << 8) | bytes[1];
+}
+
+static uint32_t usb_display_read_be32(const uint8_t *bytes)
+{
+    return ((uint32_t)usb_display_read_be16(bytes) << 16) | usb_display_read_be16(bytes + 2);
+}
+
+static void usb_display_begin_frame(const uint8_t *pkt, uint32_t len)
+{
+    if (!s_ud.cfg_ready || s_ud.format != USB_DISPLAY_FMT_AUTO) {
+        usb_perf_add(UP_REJECT, 1U);
+        return;
+    }
+    usb_display_reset_assembly();
+    if (pkt[1] == USB_DISPLAY_TYPE_RECT) {
+        if (len != 18U) goto bad_header;
+        usb_display_rect_t rect = {usb_display_read_be16(pkt + 2), usb_display_read_be16(pkt + 4),
+                                   usb_display_read_be16(pkt + 6), usb_display_read_be16(pkt + 8)};
+        if (!usb_display_rect_valid(&rect, s_ud.req_w, s_ud.req_h, USB_DISPLAY_RECT_MAX_AREA_PCT) ||
+            (uint32_t)rect.width * rect.height * 2U > USB_DISPLAY_JPEG_MAX_BYTES)
+            goto bad_header;
+        s_ud.frame_format = USB_DISPLAY_FMT_RGB565;
+        s_ud.base_sequence = usb_display_read_be32(pkt + 10);
+        s_ud.frame_sequence = usb_display_read_be32(pkt + 14);
+        if (s_ud.frame_sequence != s_ud.base_sequence + 1U) goto bad_header;
+        s_ud.rect = rect;
+    } else {
+        if (len != 7U || (pkt[2] != USB_DISPLAY_FMT_MJPEG && pkt[2] != USB_DISPLAY_FMT_RGB565))
+            goto bad_header;
+        s_ud.frame_format = pkt[2];
+        s_ud.frame_sequence = usb_display_read_be32(pkt + 3);
+        if (s_ud.frame_format == USB_DISPLAY_FMT_RGB565 &&
+            usb_display_media_call(MEDIA_BEGIN_RGB, NULL, 0U, 0U) != IM_OK) {
+            s_ud.frame_invalid = true;
+        }
+    }
+    return;
+
+bad_header:
+    s_ud.frame_invalid = true;
+    usb_perf_add(UP_BAD_PACKET, 1U);
 }
 
 /* ---------- 协议 ---------- */
@@ -562,26 +743,35 @@ static void usb_display_handle_cmd(uint8_t cmd, uint8_t val)
         break;
     case USB_DISPLAY_CMD_COLOR_FORMAT:
         if ((val != USB_DISPLAY_FMT_RGB565) && (val != USB_DISPLAY_FMT_XRGB8888) &&
-            (val != USB_DISPLAY_FMT_MJPEG)) {
+            (val != USB_DISPLAY_FMT_MJPEG) && (val != USB_DISPLAY_FMT_AUTO)) {
             IM_LOGW("usb_display: bad color format 0x%02x", (unsigned)val);
             return;
         }
+        usb_display_reset_assembly();
+        if (s_ud.format != val) s_ud.cfg_ready = false;
         s_ud.format = val;
         break;
 
     case USB_DISPLAY_CMD_WIDTH_HIGH:
+        usb_display_reset_assembly();
+        s_ud.cfg_ready = false;
         s_ud.w_hi = val;
         break;
 
     case USB_DISPLAY_CMD_WIDTH_LOW:
+        usb_display_reset_assembly();
+        s_ud.cfg_ready = false;
         s_ud.req_w = ((uint32_t)s_ud.w_hi << 8) | val;
         break;
 
     case USB_DISPLAY_CMD_HEIGHT_HIGH:
+        usb_display_reset_assembly();
+        s_ud.cfg_ready = false;
         s_ud.h_hi = val;
         break;
 
     case USB_DISPLAY_CMD_HEIGHT_LOW:
+        usb_display_reset_assembly();
         s_ud.req_h = ((uint32_t)s_ud.h_hi << 8) | val;
         /* 宽高齐了，按新参数重建图层。 */
         if (usb_display_apply_config() != IM_OK) {
@@ -595,17 +785,14 @@ static void usb_display_handle_cmd(uint8_t cmd, uint8_t val)
         break;
 
     case USB_DISPLAY_CMD_OSD:
-        if (val > USB_DISPLAY_OSD_MODE_MAX) {
+        if (usb_display_set_osd(val) != IM_OK) {
             IM_LOGW("usb_display: bad osd mode 0x%02x", (unsigned)val);
-            return;
         }
-        s_ud.osd_mode = val;
-        s_osd_mode = val;
-        IM_LOGI("usb_display: osd mode = %u", (unsigned)val);
         break;
 
     case USB_DISPLAY_CMD_BLANK_MODE:
         if (val == USB_DISPLAY_BLANK_POWERDOWN) {
+            usb_display_reset_assembly();
             usb_hub_stream_stop();
         } else if (val == USB_DISPLAY_BLANK_ON) {
             usb_hub_stream_start();
@@ -628,6 +815,8 @@ static void usb_display_handle_raw(const uint8_t *pkt, uint32_t len)
     uint64_t copy_start;
 
     if (len < 8U) {
+        if (usb_display_receiving_jpeg()) s_ud.jpeg_bad = true;
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO) s_ud.frame_invalid = true;
         usb_perf_add(UP_BAD_PACKET, 1U);
         IM_LOGW("usb_display: raw hdr short %u", (unsigned)len);
         return;
@@ -637,6 +826,8 @@ static void usb_display_handle_raw(const uint8_t *pkt, uint32_t len)
     data_len = ((uint32_t)pkt[5] << 16) | ((uint32_t)pkt[6] << 8) | pkt[7];
 
     if ((data_len + 8U) > len) {
+        if (usb_display_receiving_jpeg()) s_ud.jpeg_bad = true;
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO) s_ud.frame_invalid = true;
         usb_perf_add(UP_BAD_PACKET, 1U);
         IM_LOGW("usb_display: raw len bad pkt=%u hdr=%u", (unsigned)len, (unsigned)data_len);
         return;
@@ -648,10 +839,14 @@ static void usb_display_handle_raw(const uint8_t *pkt, uint32_t len)
     if (data_len == 0U) {
         return; /* Empty packets are not new frames. */
     }
-    if (usb_display_is_mjpeg()) {
-        /* raw 通道承载的是压缩码流，按 offset 累积到 jpeg_buf。 */
-        if ((s_ud.jpeg_buf == NULL) ||
+    if (s_ud.format == USB_DISPLAY_FMT_AUTO && (s_ud.frame_invalid || s_ud.frame_format == 0U)) {
+        usb_perf_add(UP_REJECT, 1U);
+        return;
+    }
+    if (usb_display_receiving_jpeg()) {
+        if ((s_ud.jpeg_assembly == NULL) ||
             ((offset + data_len) > USB_DISPLAY_JPEG_MAX_BYTES)) {
+            s_ud.jpeg_bad = true;
             usb_perf_add(UP_BAD_PACKET, 1U);
             IM_LOGW("usb_display: jpeg out of range off=%u len=%u",
                     (unsigned)offset, (unsigned)data_len);
@@ -662,29 +857,45 @@ static void usb_display_handle_raw(const uint8_t *pkt, uint32_t len)
         if (!s_ud.frame_has_data) {
             s_ud.frame_first_us = copy_start;
         }
-        memcpy(s_ud.jpeg_buf + offset, pkt + 8, data_len);
+        memcpy(s_ud.jpeg_assembly + offset, pkt + 8, data_len);
+        usb_display_cover(&s_ud.jpeg_coverage, s_ud.jpeg_map, sizeof(s_ud.jpeg_map),
+                          offset, offset + data_len);
         usb_perf_record(UP_COPY, sys_time_get_us() - copy_start);
-        if ((offset + data_len) > s_ud.jpeg_used) {
-            s_ud.jpeg_used = offset + data_len;
-        }
         s_ud.frame_has_data = true;
         usb_perf_add(UP_RAW_PACKETS, 1U);
         usb_perf_add(UP_PAYLOAD_BYTES, data_len);
         return;
     }
 
-    if ((offset + data_len) > s_ud.fb_buf_used) {
+    bool mixed = s_ud.format == USB_DISPLAY_FMT_AUTO;
+    bool rect = mixed && s_ud.rect.width != 0U;
+    uint32_t limit = rect ? (uint32_t)s_ud.rect.width * s_ud.rect.height * 2U :
+                         mixed ? s_ud.stride * s_ud.req_h : s_ud.fb_buf_used;
+    if (offset + data_len > limit ||
+        (mixed && offset > s_ud.rgb_received)) {
+        if (mixed) s_ud.frame_invalid = true;
         usb_perf_add(UP_BAD_PACKET, 1U);
         IM_LOGW("usb_display: raw out of range off=%u len=%u used=%u",
                 (unsigned)offset, (unsigned)data_len, (unsigned)s_ud.fb_buf_used);
         return;
     }
 
+    if (!rect && s_ud.video_fence_required) {
+        usb_display_media_call(MEDIA_RECOVER, NULL, 0U, 0U);
+        if (s_ud.video_fence_required) {
+            usb_perf_add(UP_REJECT, 1U);
+            return;
+        }
+    }
     copy_start = sys_time_get_us();
     if (!s_ud.frame_has_data) {
         s_ud.frame_first_us = copy_start;
     }
-    memcpy(s_ud.fb_buf[s_ud.write_idx] + offset, pkt + 8, data_len);
+    uint8_t *destination = rect ? s_ud.jpeg_assembly : s_ud.fb_buf[s_ud.write_idx];
+    memcpy(destination + offset, pkt + 8, data_len);
+    if (mixed && offset + data_len > s_ud.rgb_received) {
+        s_ud.rgb_received = offset + data_len;
+    }
     usb_perf_record(UP_COPY, sys_time_get_us() - copy_start);
     s_ud.frame_has_data = true;
     usb_perf_add(UP_RAW_PACKETS, 1U);
@@ -705,60 +916,43 @@ static void usb_display_parse(const uint8_t *pkt, uint32_t len)
         return;
     }
 
-    switch (pkt[1]) {
-    case HUB_MUSIC_TYPE:
-        usb_hub_music_packet(pkt,len);
-        break;
-    case USB_DISPLAY_TYPE_CMD:
-        if (len >= 4U) {
-            usb_display_handle_cmd(pkt[2], pkt[3]);
-        } else {
+    /* An AF RAW write whose size is a multiple of the USB max packet
+     * can share one gadget request with the following short AF write.
+     * Keep accepting padding on legacy RAW packets. */
+    while (len >= 2U && pkt[0] == USB_DISPLAY_PKT_HEAD) {
+        uint32_t consumed;
+        switch (pkt[1]) {
+        case HUB_MUSIC_TYPE:
+            usb_display_media_call(MEDIA_MUSIC, pkt, len, 0U);
+            return;
+        case USB_DISPLAY_TYPE_CMD:
+            if (len >= 4U) {
+                usb_display_media_call(MEDIA_COMMAND, pkt, 4U, 0U);
+            } else {
+                usb_perf_add(UP_BAD_PACKET, 1U);
+            }
+            return;
+        case USB_DISPLAY_TYPE_FRAME:
+        case USB_DISPLAY_TYPE_RECT:
+            usb_display_begin_frame(pkt, len);
+            return;
+        case USB_DISPLAY_TYPE_RAW:
+            consumed = len >= 8U ?
+                8U + (((uint32_t)pkt[5] << 16) | ((uint32_t)pkt[6] << 8) | pkt[7]) : len;
+            usb_display_handle_raw(pkt, len);
+            if (consumed >= len) return;
+            pkt += consumed;
+            len -= consumed;
+            break;
+        case USB_DISPLAY_TYPE_PAN:
+            usb_display_present();
+            return;
+        default:
             usb_perf_add(UP_BAD_PACKET, 1U);
+            IM_LOGW("usb_display: bad pkt type 0x%02x", (unsigned)pkt[1]);
+            return;
         }
-        break;
-
-    case USB_DISPLAY_TYPE_RAW:
-        usb_display_handle_raw(pkt, len);
-        break;
-
-    case USB_DISPLAY_TYPE_PAN:
-        usb_display_present();
-        break;
-
-    default:
-        /* 旧固件还支持 mjpeg / rlx16 / h264 等压缩流，这里明确拒绝。 */
-        usb_perf_add(UP_BAD_PACKET, 1U);
-        IM_LOGW("usb_display: bad pkt type 0x%02x", (unsigned)pkt[1]);
-        break;
     }
-}
-
-/* Look ahead only in requests already owned by this RX thread. A candidate
- * must be a contiguous JPEG from offset zero through PAN, with SOI/EOI. Never
- * cross a command: configuration and control retain their stream ordering.
- * Malformed packet sequences/partial candidates cannot displace a complete
- * frame. JPEG entropy validity is still checked by the hardware decoder. */
-static bool usb_display_newer_jpeg(const struct display_buffer *batch,unsigned first,unsigned count)
-{
-    uint32_t used=0U;bool contiguous=false,ended=false;
-    for(unsigned i=first;i<count;i++){
-        const uint8_t *p=batch[i].buf;uint32_t len=batch[i].actual;
-        if(!p||len<2U||p[0]!=USB_DISPLAY_PKT_HEAD)return false;
-        if(p[1]==USB_DISPLAY_TYPE_CMD)return false;
-        if(p[1]==USB_DISPLAY_TYPE_PAN){
-            if(contiguous&&ended&&used>=4U)return true;
-            used=0U;contiguous=false;ended=false;continue;
-        }
-        if(p[1]!=USB_DISPLAY_TYPE_RAW||len<8U)return false;
-        uint32_t off=((uint32_t)p[2]<<16)|((uint32_t)p[3]<<8)|p[4];
-        uint32_t size=((uint32_t)p[5]<<16)|((uint32_t)p[6]<<8)|p[7];
-        if(size>len-8U||off>USB_DISPLAY_JPEG_MAX_BYTES||size>USB_DISPLAY_JPEG_MAX_BYTES-off)return false;
-        if(!size)continue;
-        if(off==0U){used=0U;contiguous=size>=2U&&p[8]==0xffU&&p[9]==0xd8U;}
-        if(!contiguous||off!=used){contiguous=false;continue;}
-        used+=size;ended=size>=2U&&p[8U+size-2U]==0xffU&&p[8U+size-1U]==0xd9U;
-    }
-    return false;
 }
 
 static void usb_display_process_batch(struct display_buffer *batch,unsigned count)
@@ -768,27 +962,118 @@ static void usb_display_process_batch(struct display_buffer *batch,unsigned coun
         const uint8_t *p=batch[i].buf;uint32_t len=batch[i].actual;
         if(!s_ud.stop&&p&&len){
             usb_perf_add(UP_RX_PACKETS,1U);usb_perf_add(UP_USB_BYTES,len);
-            if(s_ud.cfg_ready&&s_ud.frame_has_data&&usb_display_is_mjpeg()&&len>=2U&&
-               p[0]==USB_DISPLAY_PKT_HEAD&&p[1]==USB_DISPLAY_TYPE_PAN&&
-               usb_display_newer_jpeg(batch,i+1U,count)){
-                /* Retire the compressed assembly, not a display buffer. No
-                 * decode or DPU submission is needed for a superseded JPEG. */
-                usb_hub_note_video();usb_perf_add(UP_PRESENT_REQUESTS,1U);
-                usb_perf_add(UP_SUPERSEDED,1U);
-                usb_perf_record(UP_ASSEMBLY,sys_time_get_us()-s_ud.frame_first_us);
-                s_ud.frame_has_data=false;s_ud.jpeg_used=0U;
-            }else usb_display_parse(p,len);
+            if (s_ud.media_busy) {
+                usb_perf_add(UP_RX_OVERLAP_PACKETS, 1U);
+                usb_perf_add(UP_RX_OVERLAP_BYTES, len);
+            }
+            usb_display_parse(p,len);
         }
         /* Return every borrowed request exactly once, also during shutdown. */
         if(gadget_display_put_buffer(&batch[i])!=0)usb_perf_add(UP_PUT_ERROR,1U);
     }
 }
 
-/* ---------- 接收线程 ---------- */
+/* ---------- Media and USB workers ---------- */
 
 /* Animated local themes may request a shorter USB wait so their frames
  * can reach the next DPU scan boundary even when USB video is idle. */
-extern bool hub_theme_has_live_motion(void) __attribute__((weak));
+
+static bool usb_display_media_frame(const uint8_t *jpeg, uint32_t size, uint64_t pan_us,
+                                     uint32_t sequence, bool patch)
+{
+    s_ud.media_busy = true;
+    uint64_t start = sys_time_get_us();
+    usb_perf_record(UP_MEDIA_QUEUE, start - pan_us);
+    bool accepted = usb_display_present_impl(jpeg, size, pan_us, sequence, patch);
+    usb_perf_record(UP_PRESENT, sys_time_get_us() - start);
+    s_ud.media_busy = false;
+    return accepted;
+}
+
+static void usb_display_media_rect(uint64_t pan_us)
+{
+    if (usb_display_recover_scanout() != IM_OK || !s_ud.latest_rgb_valid ||
+        s_ud.latest_rgb_sequence != s_ud.base_sequence) {
+        usb_perf_add(UP_RECT_REJECT, 1U);
+        return;
+    }
+    s_ud.latest_rgb_valid = false;
+    usb_display_blit_rect(s_ud.rgb_base, s_ud.stride, s_ud.jpeg_assembly, &s_ud.rect);
+    for (unsigned i = 0; i < USB_DISPLAY_BUF_COUNT; i++) {
+        usb_display_add_damage(&s_ud.rgb_slots[i].damage, s_ud.rect);
+    }
+    if (usb_display_media_frame(NULL, 0U, pan_us, s_ud.frame_sequence, true))
+        usb_perf_add(UP_RECT_APPLIED, 1U);
+}
+
+static void usb_display_media_tick(void)
+{
+    bool failed;
+    usb_hub_tick();
+    const void *restored = usb_hub_take_restored_video(&failed);
+    if (failed) s_ud.video_fence_required = true;
+    if (restored != NULL) {
+        for (unsigned i = 0; i < USB_DISPLAY_BUF_COUNT; i++) {
+            if (restored == s_ud.fb_buf[i]) s_ud.video_scan_idx = (int8_t)i;
+        }
+    }
+}
+
+static void usb_display_media_worker(void *data)
+{
+    (void)data;
+    for (;;) {
+        usb_display_jpeg_slot_t job = {0};
+        usb_display_media_op_t op = {0};
+        os_enter_critical();
+        if (s_ud.media_stop) {
+            os_exit_critical();
+            return;
+        }
+        if (s_ud.jpeg_pending.size != 0U) {
+            job = s_ud.jpeg_pending;
+            s_ud.jpeg_pending = (usb_display_jpeg_slot_t){.data = s_ud.jpeg_decode};
+            s_ud.jpeg_decode = job.data;
+        } else {
+            op = s_ud.media_op;
+            s_ud.media_op.type = MEDIA_NONE;
+        }
+        os_exit_critical();
+
+        if (job.size != 0U) usb_display_media_frame(job.data, job.size, job.pan_us, job.sequence, false);
+        if (op.type != MEDIA_NONE) s_ud.media_result = IM_OK;
+        switch (op.type) {
+        case MEDIA_COMMAND:
+            usb_display_handle_cmd(op.packet[2], op.packet[3]);
+            break;
+        case MEDIA_MUSIC:
+            usb_hub_music_packet(op.packet, op.length);
+            break;
+        case MEDIA_RAW_PAN:
+            usb_display_media_frame(NULL, 0U, op.pan_us, s_ud.frame_sequence, false);
+            break;
+        case MEDIA_RECT_PAN:
+            usb_display_media_rect(op.pan_us);
+            break;
+        case MEDIA_BEGIN_RGB:
+            s_ud.media_result = usb_display_recover_scanout();
+            s_ud.rgb_slots[s_ud.write_idx].valid = false;
+            break;
+        case MEDIA_RECOVER:
+            s_ud.media_result = usb_display_recover_scanout();
+            break;
+        case MEDIA_NONE:
+            break;
+        }
+        if (op.type != MEDIA_NONE) xSemaphoreGive(s_ud.media_done);
+        usb_display_media_tick();
+        if (job.size == 0U && op.type == MEDIA_NONE) {
+            bool motion = hub_theme_has_live_motion() || usb_hub_music_has_live_motion();
+            TickType_t wait = pdMS_TO_TICKS(motion ? 2U : USB_DISPLAY_RX_TIMEOUT_MS);
+            (void)xSemaphoreTake(s_ud.media_wake, wait ? wait : 1U);
+        }
+    }
+}
 
 static void usb_display_rx_thread(void *data)
 {
@@ -800,22 +1085,13 @@ static void usb_display_rx_thread(void *data)
     IM_LOGI("usb_display: rx thread up");
 
     while (!s_ud.stop) {
-        usb_hub_tick();
-        const void *restored = usb_hub_take_restored_video();
-        if (restored != NULL) {
-            for (unsigned i = 0; i < USB_DISPLAY_BUF_COUNT; i++) {
-                if (restored == s_ud.fb_buf[i]) s_ud.video_scan_idx = (int8_t)i;
-            }
-        }
         memset(batch, 0, sizeof(batch));
         uint64_t wait_start = sys_time_get_us();
-        const bool motion = hub_theme_has_live_motion && hub_theme_has_live_motion();
-        ret = gadget_display_get_buffer(&batch[0], motion ? 2U : USB_DISPLAY_RX_TIMEOUT_MS);
+        ret = gadget_display_get_buffer(&batch[0], USB_DISPLAY_RX_TIMEOUT_MS);
         usb_perf_record(UP_RX_WAIT, sys_time_get_us() - wait_start);
         if (ret != 0) {
             usb_perf_add(UP_RX_NO_BUFFER, 1U);
-            /* A disconnected gadget may return immediately rather than wait
-             * for timeout. Keep the local UI alive without an offline spin. */
+            /* A disconnected gadget may return immediately. */
             os_msleep(2U);
             continue;
         }
@@ -910,7 +1186,6 @@ error_code_t usb_display_set_osd(uint8_t mode)
         return IM_ERR_INVALID_PARAM;
     }
     s_osd_mode = mode;
-    s_ud.osd_mode = mode;
     IM_LOGI("usb_display: osd mode = %u", (unsigned)mode);
     return IM_OK;
 }
@@ -982,6 +1257,10 @@ static void usb_display_fb_close(void)
     }
     usb_display_buf_free();
     usb_display_jpeg_buf_free();
+    if (s_ud.rgb_base != NULL) {
+        sys_cache_free(s_ud.rgb_base);
+        s_ud.rgb_base = NULL;
+    }
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
     if (s_ud.jpegd_inited) {
         (void)im_jpegd_deinit();
@@ -991,6 +1270,20 @@ static void usb_display_fb_close(void)
     s_ud.stride = 0U;
     s_ud.frame_has_data = false;
     s_ud.cfg_ready = false;
+}
+
+static void usb_display_media_stop(void)
+{
+    if (s_ud.media_thread != NULL) {
+        os_enter_critical();
+        s_ud.media_stop = true;
+        os_exit_critical();
+        xSemaphoreGive(s_ud.media_wake);
+        (void)os_thread_join(s_ud.media_thread, NULL);
+        s_ud.media_thread = NULL;
+    }
+    vSemaphoreDelete(s_ud.media_done);
+    vSemaphoreDelete(s_ud.media_wake);
 }
 
 error_code_t usb_display_start(void)
@@ -1007,7 +1300,6 @@ error_code_t usb_display_start(void)
 
     memset(&s_ud, 0, sizeof(s_ud));
     s_ud.touch_rotate = 0U;
-    s_ud.osd_mode = s_osd_mode;
     s_ud.idle_task = xTaskGetIdleTaskHandle();
     TaskStatus_t idle_status;
     taskENTER_CRITICAL();
@@ -1077,14 +1369,17 @@ error_code_t usb_display_start(void)
         return IM_ERR_NOT_READY;
     }
 
-    s_ud.stop = false;
-
-    s_ud.rx_thread = os_thread_create("usb_disp_rx",
-                                      USB_DISPLAY_RX_STACK_BYTES,
-                                      usb_display_rx_thread,
-                                      NULL);
+    s_ud.media_wake = xSemaphoreCreateBinaryStatic(&s_ud.wake_storage);
+    s_ud.media_done = xSemaphoreCreateBinaryStatic(&s_ud.done_storage);
+    s_ud.media_thread = os_thread_create("usb_disp_media", USB_DISPLAY_MEDIA_STACK_BYTES,
+                                         usb_display_media_worker, NULL);
+    if (s_ud.media_thread != NULL) {
+        s_ud.rx_thread = os_thread_create("usb_disp_rx", USB_DISPLAY_RX_STACK_BYTES,
+                                          usb_display_rx_thread, NULL);
+    }
     if (s_ud.rx_thread == NULL) {
-        IM_LOGE("usb_display: rx thread create failed");
+        IM_LOGE("usb_display: media/RX thread create failed");
+        usb_display_media_stop();
         usb_display_audio_stop();
         gadget_display_audio_hid_cleanup();
         usb_display_fb_close();
@@ -1112,14 +1407,14 @@ error_code_t usb_display_stop(void)
 
     usb_display_touch_stop();
 
-    usb_display_audio_stop();
-
     s_ud.stop = true;
     if (s_ud.rx_thread != NULL) {
         (void)os_thread_join(s_ud.rx_thread, NULL);
         s_ud.rx_thread = NULL;
     }
 
+    usb_display_media_stop();
+    usb_display_audio_stop();
     gadget_display_audio_hid_cleanup();
     usb_display_backlight(false);
     usb_display_fb_close();
@@ -1210,7 +1505,7 @@ void usb_display_print_status(void)
                     (unsigned)s_ud.panel_w, (unsigned)s_ud.panel_h,
                     (unsigned)s_ud.req_w, (unsigned)s_ud.req_h,
                     usb_display_format_name(s_ud.format), gadget_display_get_connect_status(),
-                    (unsigned)s_ud.osd_mode, (unsigned)s_ud.touch_rotate);
+                    (unsigned)usb_display_get_osd(), (unsigned)s_ud.touch_rotate);
     if (!p.osd.rates_valid) {
         im_shell_printf("  performance: waiting for first sample\r\n");
         return;
@@ -1250,9 +1545,12 @@ void usb_display_print_status(void)
                     (unsigned long long)p.counters[UP_DECODE_ERROR],
                     (unsigned long long)p.counters[UP_SUBMIT_ERROR],
                     (unsigned long long)p.counters[UP_ALLOC_ERROR]);
-    im_shell_printf("  latency=latest_complete rx_batch_limit=16 batches=%llu superseded=%llu\r\n",
+    im_shell_printf("  batches=%llu jpeg_queued=%llu superseded=%llu overlap_packets=%llu overlap_bytes=%llu\r\n",
                     (unsigned long long)p.counters[UP_RX_BATCHES],
-                    (unsigned long long)p.counters[UP_SUPERSEDED]);
+                    (unsigned long long)p.counters[UP_JPEG_QUEUED],
+                    (unsigned long long)p.counters[UP_SUPERSEDED],
+                    (unsigned long long)p.counters[UP_RX_OVERLAP_PACKETS],
+                    (unsigned long long)p.counters[UP_RX_OVERLAP_BYTES]);
     im_shell_printf("  usb_display perf -> JSON; LCD FPS / end-to-end latency: unmeasured\r\n");
     usb_display_audio_print_status();
 }

@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
     tmp=Path(temp)
     headers={
         'im_error.h':'typedef int error_code_t;\n#define IM_OK 0\n#define IM_ERR_UNSUPPORTED -1\n#define IM_ERR_NO_MEMORY -2\n#define IM_ERR_NOT_READY -3\n',
-        'im_cache.h':'#include <stdint.h>\nvoid *sys_cache_aligned_malloc(uint32_t n);\nvoid sys_cache_free(void *p);\n',
+        'im_cache.h':'#include <stddef.h>\n#include <stdint.h>\nvoid *sys_cache_aligned_malloc(uint32_t n);\nvoid sys_cache_free(void *p);\nvoid sys_cache_data_clean_by_addr(const void *,size_t);\n',
         'im_time.h':'#include <stdint.h>\nuint32_t sys_time_get_ms(void);\nuint64_t sys_time_get_us(void);\n',
         'im_log.h':'',
         'im_shell.h':'int im_shell_printf(const char *fmt,...);\n',
@@ -44,15 +44,21 @@ with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
         flags=common+['-I'+str(src/'ui/themes'/theme_id)]
         cases=[('ui','test_hub_ui.c'),('nixie','test_nixie.c'),('material','test_material.c'),('hardware','test_hardware.c')] if theme_id=='endfield' else [('contract','test_theme_contract.c')]+([('template_hardware','test_hardware.c')] if theme_id=='template' else [])
         if theme_id=='steampunk':cases += [('steampunk','test_steampunk.c'),('steampunk_hardware','test_hardware.c')]
+        if theme_id=='bundle':cases=[('bundle_hardware','test_hardware.c')]
         cases += [('music','test_music.c')]
         cases += [('draw','test_draw.c'),('draw_vector','test_draw.c')]
-        if theme_id=='endfield':cases += [('material_vector','test_material.c')]
+        if theme_id=='endfield':
+            cases += [('nixie_vector','test_nixie.c'),('material_vector','test_material.c'),
+                      ('endfield','test_endfield.c'),('endfield_vector','test_endfield.c')]
         for name,test_file in cases:
             exe=tmp/name
             production=theme_sources(src,theme)
-            if name=='nixie':production=[p for p in production if p.name!='hub_nixie.c']
-            extra=['-DHUB_TEST_TEMPLATE=1'] if name in ('template_hardware','steampunk_hardware') else []
-            if name=='steampunk_hardware':extra+=['-DHUB_TEST_STEAMPUNK=1']
+            if test_file=='test_hardware.c':production.append(src/'usb_display_osd.c')
+            if test_file=='test_nixie.c':production=[p for p in production if p.name!='hub_nixie.c']
+            extra=['-DHUB_TEST_TEMPLATE=1'] if name in ('template_hardware','steampunk_hardware','bundle_hardware') else []
+            if name=='music':extra+=['-DHUB_MUSIC_TEST=1']
+            if name in ('steampunk_hardware','bundle_hardware'):extra+=['-DHUB_TEST_STEAMPUNK=1']
+            if name=='bundle_hardware':extra+=['-DHUB_BENCH=1']
             if name.endswith('_vector'):extra+=['-DHUB_DRAW_VECTOR_TEST=1']
             subprocess.run(flags+extra+[str(base/test_file)]+[str(p) for p in production]+['-lm','-o',str(exe)],check=True)
             subprocess.run([str(exe)]+([str(out)] if name in ('ui','steampunk') and out is not None else []),check=True,timeout=40)

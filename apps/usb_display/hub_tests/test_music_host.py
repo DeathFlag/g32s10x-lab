@@ -1,5 +1,6 @@
 """Offline protocol, parsing, spectrum and transport ownership tests."""
 import json
+import os
 import io
 import queue
 import tempfile
@@ -16,8 +17,8 @@ import numpy as np
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
 from hub_music_source import DECODE,parse_event,PlaybackState
-from hub_music_assets import ResourceCache,parse_lrc,rle_mask,build_asset,asset_packets,state_packet
-from hub_music import MusicService,Spectrum
+from hub_music_assets import ResourceCache,parse_lrc,rle_mask,build_asset,build_asset_pair,asset_packets,state_packet
+from hub_music import MusicService,Spectrum,MUSIC_JPEG,MUSIC_HOME_SPECTRUM
 from hub_bridge import decode_report,HubBridge
 
 TRACK=dict(id='123',title='星空 / TEST',artist='THE HUB',duration=120000,cover='',album='')
@@ -43,6 +44,65 @@ class MusicTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from('<II',packets[0],8),(len(blob),zlib.crc32(blob)))
             self.assertEqual(b''.join(p[12:] for p in packets[1:-1]),blob)
             self.assertEqual(packets[-1],bytes.fromhex('af70030111000000'))
+    def test_mus2_cover_size_layout_and_identical_masks(self):
+        cover=Image.fromarray(np.random.default_rng(5).integers(0,256,(410,421,3),dtype=np.uint8))
+        for rotation in range(4):
+            legacy,compact=build_asset_pair(TRACK,cover,[(0,'欢迎来到音乐空间')],rotation)
+            self.assertEqual(legacy[:6],b'MUS1'+bytes([rotation,1]))
+            self.assertEqual(compact[:6],b'MUS2'+bytes([rotation,1]))
+            legacy_size=struct.unpack_from('<I',legacy,12)[0]
+            jpeg_size=struct.unpack_from('<I',compact,12)[0]
+            self.assertLessEqual(jpeg_size,40*1024)
+            with Image.open(io.BytesIO(compact[16:16+jpeg_size])) as image:
+                self.assertEqual(image.size,(480,854))
+                self.assertEqual(image.format,'JPEG')
+                self.assertFalse(image.info.get('progressive',False))
+            self.assertEqual(legacy[16+legacy_size:],compact[16+jpeg_size:])
+            self.assertEqual(legacy,build_asset(TRACK,cover,[(0,'欢迎来到音乐空间')],rotation))
+
+    def test_mus2_negotiation_and_unacknowledged_fallback(self):
+        class Device:
+            def __init__(self):self.writes=[]
+            def write(self,ep,data,timeout):
+                self.writes.append(data)
+                return len(data)
+        for features in (0,MUSIC_JPEG):
+            s=MusicService(lambda _:None,lambda:None)
+            s.bridge=HubBridge(None,lambda _:None,lambda _:None);s.bridge.music=s
+            s.bridge._handle(*decode_report(b'\x80H\x7f\x03G2'))
+            s.bridge._handle(*decode_report(bytes([0x80,0x48,0x43,features])+b'G2'))
+            s.set_page(1)
+            s.sequence=17;s.blob=b'MUS1 legacy';s.jpeg_blob=b'MUS2 compact'
+            d=Device();s.pump(d,1,5)
+            data=lambda: [p[12:] for p in d.writes if p[2]==2]
+            self.assertEqual(s.bridge.protocol_version,3)
+            self.assertEqual(data(),[s.jpeg_blob if features else s.blob])
+            s._ack_deadline=0
+            s.pump(d,1,5)
+            self.assertEqual(data()[-1],s.blob)
+            s.acknowledge(17)
+            before=len(data());s.pump(d,1,5);self.assertEqual(len(data()),before)
+
+    def test_home_sends_spectrum_only_while_requested(self):
+        s=MusicService(lambda _:None,lambda:None)
+        s.state=dict(TRACK,position=0,playing=True,accurate=True,sampled=time.monotonic())
+        s.sequence=2;s.blob=b'asset';s.spectrum.valid=True;s.spectrum.values=bytes([240]+[0]*31)
+        writes=[]
+        def write(ep,packet,timeout):
+            writes.append(packet)
+            return len(packet)
+        device=SimpleNamespace(write=write)
+        s.set_page(0);s.pump(device,1,5)
+        self.assertFalse(writes)
+        s.set_features(MUSIC_HOME_SPECTRUM);s.pump(device,1,5)
+        self.assertTrue(s._capture_spectrum.is_set())
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0][2],4)
+        self.assertEqual(writes[0][17],240)
+        s.disconnected();s.pump(device,1,5)
+        self.assertFalse(s._capture_spectrum.is_set())
+        self.assertEqual(len(writes),1)
+
     def test_status_pause_clamp_and_flags(self):
         state=dict(TRACK,position=10000,playing=False,accurate=True,sampled=1)
         p=state_packet(9,state,bytes([50]*32),4,200)
@@ -155,8 +215,9 @@ class MusicTests(unittest.TestCase):
         s.acknowledge(12);self.assertIn('已同步',s.connection_text())
         s.disconnected();self.assertFalse(s.active.is_set())
     def test_music_labels_have_embedded_chinese_glyphs(self):
-        app=Path(__file__).resolve().parents[1]/'source/app/usb_display'
-        glyphs=set(int(x,16) for x in re.findall(r'\{0x([0-9A-F]+),',(app/'ui/core/fonts/hub_font_cn.h').read_text(encoding='utf-8')))
+        app=Path(__file__).resolve().parents[1]
+        font=Path(os.environ.get('HUB_MUSIC_FONT',app/'ui/core/fonts/hub_font_cn.h'))
+        glyphs=set(int(x,16) for x in re.findall(r'\{0x([0-9A-F]+),',font.read_text(encoding='utf-8')))
         for name in ('ui/core/hub_music.c','hub_ui.c'):
             chars=set(re.findall(r'[\u4e00-\u9fff]',(app/name).read_text(encoding='utf-8')))
             self.assertFalse({c for c in chars if ord(c) not in glyphs})

@@ -1,0 +1,318 @@
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include "usb_display_frame.h"
+#include "usb_display_perf.h"
+
+#define USB_DISPLAY_JPEG_MAX_BYTES 512U
+#define USB_DISPLAY_RX_BATCH_MAX 16U
+#define USB_DISPLAY_RX_TIMEOUT_MS 20U
+#define USB_DISPLAY_BUF_COUNT 3U
+#define HUB_MUSIC_TYPE 0x70U
+#define IM_LOGI(...) ((void)0)
+#define IM_LOGW(...) ((void)0)
+#define IM_OK 0
+#define USB_DISPLAY_OSD_MODE_MAX 4U
+#define portMAX_DELAY 10000U
+#define pdMS_TO_TICKS(ms) (ms)
+/* CONSTANTS */
+typedef void *thread_ptr_t;
+typedef void *TaskHandle_t;
+typedef void fb_handle_t;
+typedef int fb_info_t;
+typedef int error_code_t;
+typedef unsigned TickType_t;
+typedef sem_t StaticSemaphore_t, *SemaphoreHandle_t;
+struct display_buffer {uint32_t actual; uint8_t *buf; void *private_data;};
+/* STATE */
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static sem_t entered, release;
+static atomic_bool block_next;
+static uint8_t jpeg[3][512], rgb[3][512], rgb_base[512];
+static atomic_uint_fast64_t counters[UP_COUNTER_COUNT];
+static unsigned events[128], nevents;
+static uint8_t held_in_decode[512];
+static struct display_buffer requests[128];
+static unsigned ready, taken, returned, held, max_held, stop_at;
+static bool bulk_fixture;
+
+static void os_enter_critical(void) { assert(!pthread_mutex_lock(&lock)); }
+static void os_exit_critical(void) { assert(!pthread_mutex_unlock(&lock)); }
+static void xSemaphoreGive(sem_t *s) { assert(!sem_post(s)); }
+static int xSemaphoreTake(sem_t *s, unsigned ms)
+{
+    struct timespec deadline;
+    assert(!clock_gettime(CLOCK_REALTIME, &deadline));
+    deadline.tv_sec += ms / 1000U;
+    deadline.tv_nsec += (long)(ms % 1000U) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    return sem_timedwait(s, &deadline) == 0;
+}
+static uint64_t sys_time_get_us(void)
+{
+    struct timespec now;
+    assert(!clock_gettime(CLOCK_MONOTONIC, &now));
+    return (uint64_t)now.tv_sec * 1000000U + (uint64_t)now.tv_nsec / 1000U;
+}
+static void os_msleep(unsigned ms)
+{
+    const struct timespec delay = {.tv_nsec = (long)ms * 1000000L};
+    nanosleep(&delay, NULL);
+}
+void usb_perf_add(usb_perf_counter_t counter, uint64_t n) { counters[counter] += n; }
+void usb_perf_record(usb_perf_stage_t stage, uint64_t time) { (void)stage; (void)time; }
+
+static bool usb_display_is_mjpeg(void) { return s_ud.format == USB_DISPLAY_FMT_MJPEG; }
+static void usb_hub_note_video(void) {}
+static void usb_hub_tick(void) {}
+static bool hub_theme_has_live_motion(void) { return false; }
+static bool usb_hub_music_has_live_motion(void) { return false; }
+static const void *usb_hub_take_restored_video(bool *failed) { *failed = false; return NULL; }
+static error_code_t usb_display_recover_scanout(void) { s_ud.video_fence_required = false; return IM_OK; }
+static void usb_hub_music_packet(const uint8_t *p, uint32_t n) { assert(p && n == 3); events[nevents++] = 501; }
+static void usb_hub_command(uint8_t cmd, uint8_t val) { (void)cmd; (void)val; }
+static void usb_hub_stream_stop(void) {}
+static void usb_hub_stream_start(void) {}
+static void usb_display_backlight(bool on) { (void)on; }
+static error_code_t usb_display_set_osd(uint8_t mode) { return mode > USB_DISPLAY_OSD_MODE_MAX; }
+static error_code_t usb_display_apply_config(void) { events[nevents++] = 500; s_ud.cfg_ready = true; return IM_OK; }
+static bool usb_display_present_impl(const uint8_t *data, uint32_t size, uint64_t pan,
+                                    uint32_t sequence, bool patch)
+{
+    assert(pan <= sys_time_get_us());
+    if (data != NULL) {
+        assert((usb_display_is_mjpeg() || s_ud.format == USB_DISPLAY_FMT_AUTO) && size >= 5U);
+        if (atomic_exchange(&block_next, false)) {
+            memcpy(held_in_decode, data, size);
+            xSemaphoreGive(&entered);
+            assert(xSemaphoreTake(&release, 4000));
+            assert(memcmp(held_in_decode, data, size) == 0);
+        }
+        events[nevents++] = data[2];
+        s_ud.latest_rgb_valid = false;
+    } else {
+        assert(!usb_display_is_mjpeg());
+        events[nevents++] = s_ud.fb_buf[s_ud.write_idx][0];
+        if (s_ud.format == USB_DISPLAY_FMT_AUTO) {
+            if (!patch) memcpy(rgb_base, s_ud.fb_buf[s_ud.write_idx], s_ud.stride * s_ud.req_h);
+            else memcpy(s_ud.fb_buf[s_ud.write_idx], rgb_base, s_ud.stride * s_ud.req_h);
+            s_ud.latest_rgb_sequence = sequence;
+            s_ud.latest_rgb_valid = true;
+            s_ud.write_idx = (s_ud.write_idx + 1U) % 3U;
+        }
+    }
+    return true;
+}
+static int gadget_display_get_buffer(struct display_buffer *b, unsigned timeout)
+{
+    assert(bulk_fixture);
+    if (taken == ready) {
+        if (timeout) s_ud.stop = true;
+        return -1;
+    }
+    *b = requests[taken++];
+    held++;
+    if (held > max_held) max_held = held;
+    return 0;
+}
+static int gadget_display_put_buffer(struct display_buffer *b)
+{
+    if (!bulk_fixture) return 0;
+    assert((size_t)b->private_data == returned && held);
+    free(b->buf);
+    returned++;
+    held--;
+    if (stop_at && stop_at == returned) s_ud.stop = true;
+    return 0;
+}
+/* WORKERS */
+
+static void *worker(void *unused)
+{
+    usb_display_media_worker(unused);
+    return NULL;
+}
+
+static void input(uint8_t *buf, uint32_t n)
+{
+    struct display_buffer request = {.buf = buf, .actual = n};
+    usb_display_process_batch(&request, 1);
+}
+
+static void raw(uint32_t off, const uint8_t *data, uint8_t n)
+{
+    uint8_t p[263] = {0xaf, USB_DISPLAY_TYPE_RAW, 0, (uint8_t)(off >> 8), (uint8_t)off, 0, 0, n};
+    memcpy(p + 8, data, n);
+    input(p, n + 8U);
+}
+
+static void pan(void)
+{
+    uint8_t p[] = {0xaf, USB_DISPLAY_TYPE_PAN};
+    input(p, sizeof(p));
+}
+
+static void send_jpeg(uint8_t id, bool reverse)
+{
+    uint8_t p[] = {0xff, 0xd8, id, 0x31, 0xff, 0xd9};
+    if (reverse) {
+        raw(5, p + 5, 1);
+        raw(2, p + 2, 3);
+        raw(0, p, 1);
+        raw(1, p + 1, 1);
+    } else {
+        raw(0, p, sizeof(p));
+    }
+    pan();
+}
+
+static void *switch_format(void *unused)
+{
+    (void)unused;
+    uint8_t p[] = {0xaf, USB_DISPLAY_TYPE_CMD, USB_DISPLAY_CMD_COLOR_FORMAT, USB_DISPLAY_FMT_RGB565};
+    input(p, sizeof(p));
+    assert(!s_ud.cfg_ready && s_ud.format != USB_DISPLAY_FMT_MJPEG);
+    p[2] = USB_DISPLAY_CMD_HEIGHT_LOW;
+    input(p, sizeof(p));
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t media, format;
+    assert(!sem_init(&entered, 0, 0) && !sem_init(&release, 0, 0));
+    assert(!sem_init(&s_ud.wake_storage, 0, 0) && !sem_init(&s_ud.done_storage, 0, 0));
+    s_ud.media_wake = &s_ud.wake_storage;
+    s_ud.media_done = &s_ud.done_storage;
+    s_ud.cfg_ready = true;
+    s_ud.format = USB_DISPLAY_FMT_MJPEG;
+    s_ud.jpeg_assembly = jpeg[0];
+    s_ud.jpeg_pending.data = jpeg[1];
+    s_ud.jpeg_decode = jpeg[2];
+    s_ud.fb_buf_used = 512;
+    for (unsigned i = 0; i < 3; i++) s_ud.fb_buf[i] = rgb[i];
+    assert(!pthread_create(&media, NULL, worker, NULL));
+    block_next = true;
+    send_jpeg(1, true);
+    assert(xSemaphoreTake(&entered, 1000));
+    for (uint8_t i = 2; i <= 40; i++) send_jpeg(i, i % 2 == 0);
+
+    /* A forged trailing EOI after a gap may match old bytes from a previous
+     * generation. An incomplete PAN must keep the latest good generation. */
+    const uint8_t bad[] = {0xff, 0xd8, 99, 0x00, 0xff, 0xd9};
+    raw(0, bad, 3);
+    raw(4, bad + 4, 2);
+    pan();
+    raw(0, bad, 4);
+    pan();
+    uint8_t broken[] = {0xaf, USB_DISPLAY_TYPE_RAW, 0, 0, 0, 0, 0, 9, 0xff, 0xd8};
+    input(broken, sizeof(broken));
+    pan();
+    assert(counters[UP_DECODE_ERROR] == 3 && counters[UP_JPEG_QUEUED] == 40);
+    assert(counters[UP_SUPERSEDED] == 38 && counters[UP_RX_OVERLAP_PACKETS] > 80);
+    assert(s_ud.jpeg_pending.size == 6 && s_ud.jpeg_pending.data[2] == 40);
+    assert(s_ud.jpeg_pending.data != s_ud.jpeg_assembly && s_ud.jpeg_decode != s_ud.jpeg_assembly);
+
+    /* The configuration caller blocks with both an active and a queued
+     * generation. A second test thread verifies the command does not pass either. */
+    assert(!pthread_create(&format, NULL, switch_format, NULL));
+    bool published = false;
+    for (unsigned i = 0; i < 1000 && !published; i++) {
+        os_enter_critical();
+        published = s_ud.media_op.type == MEDIA_COMMAND;
+        os_exit_critical();
+        if (!published) os_msleep(1);
+    }
+    assert(published && !nevents && s_ud.format == USB_DISPLAY_FMT_MJPEG);
+    xSemaphoreGive(&release);
+    assert(!pthread_join(format, NULL));
+    assert(nevents == 3 && events[0] == 1 && events[1] == 40 && events[2] == 500);
+
+    pan(); /* Empty repeat */
+    uint8_t pixels_and_pan[] = {0xaf, USB_DISPLAY_TYPE_RAW, 0, 0, 0, 0, 0, 2, 41, 23,
+                                0xaf, USB_DISPLAY_TYPE_PAN};
+    input(pixels_and_pan, sizeof(pixels_and_pan));
+    uint8_t music[] = {0xaf, HUB_MUSIC_TYPE, 0};
+    input(music, sizeof(music));
+    assert(nevents == 5 && events[3] == 41 && events[4] == 501 && counters[UP_REPEATS] == 1);
+
+    uint8_t auto_config[] = {0xaf, USB_DISPLAY_TYPE_CMD, USB_DISPLAY_CMD_COLOR_FORMAT, USB_DISPLAY_FMT_AUTO};
+    input(auto_config, sizeof(auto_config));
+    s_ud.req_w = s_ud.req_h = 4;
+    s_ud.stride = 8;
+    s_ud.rgb_base = rgb_base;
+    auto_config[2] = USB_DISPLAY_CMD_HEIGHT_LOW;
+    input(auto_config, sizeof(auto_config));
+    uint8_t header[] = {0xaf, USB_DISPLAY_TYPE_FRAME, USB_DISPLAY_FMT_MJPEG, 0, 0, 0, 10};
+    input(header, sizeof(header));
+    send_jpeg(42, false);
+    header[2] = USB_DISPLAY_FMT_RGB565;
+    header[6] = 11;
+    input(header, sizeof(header)); /* Must fence JPEG before selecting write_idx. */
+    uint8_t base[32];
+    memset(base, 0x7b, sizeof(base));
+    raw(0, base, 7);
+    raw(7, base + 7, 25);
+    pan();
+    assert(nevents == 8 && events[6] == 42 && events[7] == 0x7b);
+    assert(s_ud.latest_rgb_sequence == 11 && !memcmp(base, rgb_base, sizeof(base)));
+    uint8_t rect[] = {0xaf, USB_DISPLAY_TYPE_RECT, 0, 3, 0, 3, 0, 1, 0, 1, 0, 0, 0, 11, 0, 0, 0, 12};
+    uint8_t pixel[] = {0x11, 0x22};
+    input(rect, sizeof(rect));
+    raw(0, pixel, 2);
+    pan();
+    assert(counters[UP_RECT_APPLIED] == 1 && s_ud.latest_rgb_sequence == 12);
+    assert(!memcmp(rgb_base, base, sizeof(base) - 2) && !memcmp(rgb_base + 30, pixel, 2));
+    input(rect, sizeof(rect)); /* Stale base. */
+    raw(0, pixel, 2);
+    pan();
+    assert(counters[UP_RECT_REJECT] == 1 && counters[UP_RECT_APPLIED] == 1);
+    rect[3] = 4; /* Beyond the panel. */
+    unsigned bad_packet = counters[UP_BAD_PACKET];
+    input(rect, sizeof(rect));
+    raw(0, pixel, 2);
+    pan();
+    assert(counters[UP_BAD_PACKET] == bad_packet + 1 && counters[UP_RECT_APPLIED] == 1);
+    rect[3] = 0;
+    rect[5] = 0;
+    rect[13] = 12;
+    rect[17] = 13;
+    input(rect, sizeof(rect));
+    raw(0, pixel, 1);
+    pan();
+    assert(counters[UP_BAD_PACKET] == bad_packet + 2 && s_ud.latest_rgb_sequence == 12);
+    rect[7] = 2; rect[9] = 2; /* 25% is too large for the rectangle route. */
+    input(rect, sizeof(rect));
+    pan();
+    assert(counters[UP_BAD_PACKET] == bad_packet + 3 && counters[UP_RECT_APPLIED] == 1);
+
+    /* The RX thread returns all borrowed requests once, even when it is
+     * stopped partway through a full batch. */
+    bulk_fixture = true;
+    stop_at = 1;
+    for (unsigned i = 0; i < 17; i++) {
+        uint8_t *p = malloc(2);
+        assert(p);
+        p[0] = 0xaf;
+        p[1] = USB_DISPLAY_TYPE_PAN;
+        requests[ready++] = (struct display_buffer){2, p, (void *)(size_t)i};
+    }
+    usb_display_rx_thread(NULL);
+    assert(taken == 16 && returned == 16 && held == 0 && max_held == 16);
+    free(requests[16].buf);
+    os_enter_critical();
+    s_ud.media_stop = true;
+    os_exit_critical();
+    xSemaphoreGive(s_ud.media_wake);
+    assert(!pthread_join(media, NULL));
+    puts("Dual-thread PASS: out-of-order chunks, newest complete generation, immutable JPEGD input, command/music order, RGB, repeats and RX shutdown");
+}

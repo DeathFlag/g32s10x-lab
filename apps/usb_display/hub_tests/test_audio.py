@@ -71,9 +71,14 @@ def run(src):
             p=tmp/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#include "audio_test_mock.h"\n')
         flags=['gcc','-std=c11','-O1','-g','-no-pie','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
                '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src)]
-        for name in ('pcm','worker','quality','boot'):
+        for name in ('pcm','worker','quality','boot','spectrum'):
             exe=tmp/name
-            subprocess.run(flags+[str(tests/('test_audio_'+name+'.c')),str(src/'usb_display_audio_pcm.c'),'-lm','-o',str(exe)],check=True)
+            subprocess.run(flags+[str(tests/('test_audio_'+name+'.c')),str(src/'usb_display_audio_pcm.c'),str(src/'usb_display_spectrum.c'),'-lm','-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=45)
+        for name in ('pcm','worker','quality','spectrum'):
+            exe=tmp/('vector_'+name)
+            subprocess.run(flags+['-DUSB_AUDIO_FIR_VECTOR_TEST=1','-DUSB_AUDIO_SPECTRUM_VECTOR_TEST=1',str(tests/('test_audio_'+name+'.c')),
+                                  str(src/'usb_display_audio_pcm.c'),str(src/'usb_display_spectrum.c'),'-lm','-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=45)
     # Verify the delivered composite descriptor, not a separate UAC example.
     sdk=src.parents[1]

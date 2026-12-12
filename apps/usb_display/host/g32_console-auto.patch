@@ -1,0 +1,155 @@
+--- a/g32_console.py
++++ b/g32_console.py
+@@ -1440,13 +1440,36 @@
+         hdr = bytes((HEAD, T_RAW,
+                      (off >> 16) & 0xFF, (off >> 8) & 0xFF, off & 0xFF,
+                      (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF))
+-        self.dev.write(self.ep_out, hdr + data, timeout=8000)
++        packet = hdr + data
++        if len(packet) % 64 == 0:
++            packet += b'\0'
++        self._write_packet(packet, timeout=8000)
++
++    def _write_packet(self, packet, timeout=8000):
++        if self.dev.write(self.ep_out, packet, timeout=timeout) != len(packet):
++            raise OSError("副屏 USB 报文未完整写入")
++
++    def _setup_auto(self):
++        from usb_display_stream import AutoStream, supports_auto
++
++        event = getattr(self.hub_bridge, 'video_auto', None)
++        supported = (event.wait(2.0) if event is not None else
++                     bool(self.hub_bridge is None and _hidapi is not None and
++                          supports_auto(_hidapi, self.cfg.vid, self.cfg.pid)))
++        if supported:
++            self._auto_stream = AutoStream(self._write_packet,
++                lambda rgb: self._encode_jpeg(rgb[..., ::-1]), chunk=self.cfg.chunk)
++        else:
++            self.cfg.fmt = "mjpeg"
++            self.log("未收到 AUTO 能力，使用兼容 MJPEG")
+ 
+     def _configure(self):
+         c = self.cfg
++        if c.fmt == "auto":
++            self._setup_auto()
+         if self.hub_bridge is not None:
+             self.hub_bridge.set_rotation(c.rotate)
+-        self._cmd(CMD_FMT, _FMT_CODES.get(c.fmt, FMT_RGB565))
++        self._cmd(CMD_FMT, 4 if c.fmt == "auto" else _FMT_CODES.get(c.fmt, FMT_RGB565))
+         self._cmd(CMD_W_HI, (c.width >> 8) & 0xFF)
+         self._cmd(CMD_W_LO, c.width & 0xFF)
+         self._cmd(CMD_H_HI, (c.height >> 8) & 0xFF)
+@@ -1472,21 +1495,28 @@
+         img[:, :, 3] = 0xFF
+         return img
+ 
++    def _encode_jpeg(self, bgr):
++        q = max(1, min(95, int(self.cfg.jpeg_quality)))
++        params = [int(cv2.IMWRITE_JPEG_QUALITY), q]
++        ok, buf = cv2.imencode(".jpg", bgr, params)
++        if not ok:
++            raise RuntimeError("JPEG 编码失败")
++        data = buf.tobytes()
++        if len(data) > JPEG_MAX_BYTES:
++            raise RuntimeError(
++                "JPEG 帧 %d 字节超过板端上限 %d，请降低质量"
++                % (len(data), JPEG_MAX_BYTES))
++        return data
++
+     def _pack(self, bgra):
+         """BGRA -> 目标格式的字节串（mjpeg 时是完整 JPEG 码流）。"""
+         self._last_frame = bgra      # 供 UI 预览缩略图使用
++        if self.cfg.fmt == "auto":
++            # Capture can reuse its backing buffer. The USB thread needs a
++            # stable, already-rotated physical raster for dirty comparisons.
++            return cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB)
+         if self.cfg.fmt == "mjpeg":
+-            q = max(1, min(95, int(self.cfg.jpeg_quality)))
+-            ok, buf = cv2.imencode(".jpg", bgra,
+-                                   [int(cv2.IMWRITE_JPEG_QUALITY), q])
+-            if not ok:
+-                raise RuntimeError("JPEG 编码失败")
+-            data = buf.tobytes()
+-            if len(data) > JPEG_MAX_BYTES:
+-                raise RuntimeError(
+-                    "JPEG 帧 %d 字节超过板端上限 %d，请降低质量"
+-                    % (len(data), JPEG_MAX_BYTES))
+-            return data
++            return self._encode_jpeg(bgra)
+         if self.cfg.fmt == "xrgb8888":
+             # 内存布局就是 B,G,R,A，直接补 0xFF 即可，几乎零成本
+             out = bgra
+@@ -1633,7 +1663,7 @@
+             k = min(self.cfg.chunk, total - off)
+             self._raw(off, fb[off:off + k])
+             off += k
+-        self.dev.write(self.ep_out, bytes((HEAD, T_PAN)), timeout=3000)
++        self._write_packet(bytes((HEAD, T_PAN)), timeout=3000)
+ 
+     # --- 发送线程 ---
+     def _send_loop(self):
+@@ -1645,6 +1675,7 @@
+         """
+         last_sent = None
+         last_full_at = 0.0
++        auto = getattr(self, '_auto_stream', None)
+         while True:
+             try:
+                 fb = self._tx_queue.get(timeout=0.05)
+@@ -1673,11 +1704,16 @@
+                 # the stream alive without decoding unchanged video again.
+                 # A full refresh every 200 ms recovers from a rejected frame
+                 # and refreshes board diagnostics/overlays without user input.
+-                repeat = last_sent is not None and fb == last_sent and now - last_full_at < 0.2
+-                self._push(b'' if repeat else fb)
++                if auto is not None:
++                    kind, sent = auto.send(fb, now)
++                    repeat = kind is None
++                else:
++                    repeat = last_sent is not None and fb == last_sent and now - last_full_at < 0.2
++                    self._push(b'' if repeat else fb)
++                    sent = len(fb)
+                 if self.music is not None:
+                     self.music.pump(self.dev, self.ep_out)
+-                if not repeat:
++                if not repeat and auto is None:
+                     last_sent = fb
+                     last_full_at = time.monotonic()
+             except Exception as e:
+@@ -1686,7 +1722,7 @@
+                 break
+             if not repeat:
+                 self._frames += 1
+-                self._bytes += len(fb)
++                self._bytes += sent
+ 
+     def _enqueue(self, fb):
+         """塞进发送队列。队列满时丢掉最旧的一帧，保证低延迟。"""
+@@ -1715,7 +1751,8 @@
+                 self._music_claimed = True
+             self._open()
+             self._configure()
+-            self.log('投屏引擎 input-r2：独立光标刷新；静止画面复用，200 ms 完整刷新')
++            self.log('AUTO：静止 300 ms 后补 RGB565，局部变化发送矩形' if self.cfg.fmt == "auto"
++                     else '投屏引擎：独立光标刷新，静止画面复用')
+ 
+             region = None
+             if not self.cfg.test_pattern:
+@@ -2367,7 +2404,7 @@
+                                      padx=(0, 7), pady=4)
+         ttk.Combobox(g, textvariable=self.v_fmt, width=8, state="readonly",
+                      font=(TH.F_MONO, -13),
+-                     values=("mjpeg", "rgb565", "xrgb8888")).grid(
++                     values=("auto", "mjpeg", "rgb565", "xrgb8888")).grid(
+             row=4, column=1, sticky="w", pady=4)
+         tk.Label(g, text="旋转", font=(TH.F_UI, -12), bg=TH.BG2,
+                  fg=TH.TXT_DIM).grid(row=4, column=2, sticky="e",
+@@ -2881,6 +2918,8 @@
+         except ValueError as e:
+             messagebox.showerror("参数错误", "高级设置里有数值格式不对：\n%s" % e)
+             return None
++        if cfg.fmt == "auto":
++            cfg.fps = 50.0
+         return cfg
+ 
+     def start(self):

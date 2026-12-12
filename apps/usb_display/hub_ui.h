@@ -6,6 +6,7 @@
 #define HUB_BACK_W 120
 #define HUB_BACK_H 214
 #define HUB_SETTINGS_PIXELS (480U*854U)
+#define HUB_SPECTRUM_BANDS 32U
 
 /* Optional complete native RGB565 modal backdrop, owned by the RX renderer. Controls are never
  * stored here. A NULL pixels member selects a cheap translucent fallback. */
@@ -25,15 +26,20 @@ enum {
     HUB_VOL_DOWN, HUB_VOL_UP, HUB_PLAY, HUB_PREV, HUB_NEXT, HUB_MUTE,
     HUB_FILES, HUB_NOTES, HUB_CALC, HUB_CUSTOM,
     HUB_SETTINGS, HUB_SETTINGS_CLOSE, HUB_SLIDER_VOLUME, HUB_SLIDER_DIM,
-    HUB_MUSIC, HUB_MUSIC_HOME, HUB_MUSIC_RETURN
+    HUB_MUSIC, HUB_MUSIC_HOME, HUB_MUSIC_RETURN, HUB_THEME_SWITCH, HUB_ORB_TOGGLE
 };
 typedef struct { int x, y, w, h; uint8_t action; const char *label; } hub_button_t;
 typedef struct { int x,y,w,h; } hub_rect_t;
 typedef struct {
+    int x,y,peak,direction;
+    uint32_t started_ms;
+    uint8_t side,rotation;
+} hub_edge_touch_t;
+typedef struct {
     uint16_t panel_w, panel_h;
     uint8_t rotation, brightness;
     uint8_t volume;
-    bool volume_valid, muted, settings;
+    bool volume_valid, muted, settings, orb_hidden;
     uint16_t ball_nx, ball_ny;
     int down_x, down_y, ball_down_x, ball_down_y;
     bool dragging;
@@ -46,7 +52,10 @@ typedef struct {
     uint32_t flash_ms, last_video_ms, last_host_ms;
     uint32_t clock_seconds, clock_at_ms;
     bool clock_valid;
+    uint32_t uptime_last_ms, uptime_wraps;
     uint8_t host_result;
+    uint8_t spectrum[HUB_SPECTRUM_BANDS];
+    bool spectrum_local, spectrum_active;
     uint32_t cpu_x10, heap_free, submit_x10, payload_bytes_s;
     bool cpu_valid, heap_valid, rates_valid;
 } hub_ui_t;
@@ -65,9 +74,14 @@ int hub_ui_buttons(const hub_ui_t *s, hub_button_t out[16]);
 uint8_t hub_ui_hit(const hub_ui_t *s, int x, int y);
 /* Gesture ownership is fixed at DOWN; an UP can never click through a page. */
 bool hub_ui_touch(hub_ui_t *s, bool down, int px, int py, uint8_t *action);
+/* An undecided edge contact has side != 0 and is buffered by the HID caller. */
+void hub_ui_edge_begin(hub_edge_touch_t *,const hub_ui_t *,int px,int py,uint32_t now);
+uint8_t hub_ui_edge_move(hub_edge_touch_t *,const hub_ui_t *,int px,int py,uint32_t now);
 void hub_ui_action(hub_ui_t *s, uint8_t action, uint32_t now);
 void hub_ui_set_home(hub_ui_t *s, bool home, uint32_t now, bool animate);
 void hub_ui_advance(hub_ui_t *s, uint32_t now);
+/* Millisecond clock extended by hub_ui_advance, including across rollover. */
+uint64_t hub_ui_uptime_ms(const hub_ui_t *s, uint32_t now);
 unsigned hub_ui_amount(const hub_ui_t *s,uint32_t now);
 unsigned hub_ui_settings_amount(const hub_ui_t *s,uint32_t now);
 void hub_ui_settings_rect(const hub_ui_t *s,hub_rect_t *r);
@@ -85,5 +99,6 @@ void hub_ui_render_cached(const hub_ui_t *s,uint16_t *pixels,uint32_t now,const 
 void hub_ui_render_materials(const hub_ui_t *s,uint16_t *pixels,uint32_t now,
                              const uint16_t *material,hub_settings_cache_t *settings_cache);
 /* Ball's logical centre, reused by every video pixel format. */
+#define HUB_BALL_RADIUS 25
 void hub_ui_ball(const hub_ui_t *s, int *x, int *y, int *r);
 #endif

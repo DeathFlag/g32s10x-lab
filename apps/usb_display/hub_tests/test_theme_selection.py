@@ -24,7 +24,7 @@ def run(src,sdk):
             symbols=subprocess.check_output(['nm',str(build/'libtheme_probe.a')],text=True)
             assert ('nixie_atlas' in symbols)==('nixie' in data['widgets'])
             assert ('frost_a' in symbols)==('glass' in data['widgets'])
-        for theme in ('endfield','template','endfield'):
+        for theme in ('endfield','template','steampunk','handheld_rt','bundle','endfield'):
             configure(theme);check(theme)
         for invalid in ('unknown_theme','../endfield','endfield;template'):configure(invalid,False)
         manifest=app/'ui/themes/template/theme.json';data=json.loads(manifest.read_text());data['api']=2;manifest.write_text(json.dumps(data))
@@ -35,7 +35,7 @@ def run(src,sdk):
         data['api']=1;manifest.write_text(json.dumps(data))
         # A changed source default takes effect after clearing an explicit CMake override.
         (app/'theme_config.json').write_text('{"theme":"template"}\n');configure('');check('template')
-    print('Theme selection PASS: real CMake sources, endfield/template/endfield switching, no unused widget data, invalid IDs/API rejected, source default')
+    print('Theme selection PASS: bundle and four single themes, no unused widget data, invalid IDs/API rejected, source default')
 
 if __name__=='__main__':
     base=Path(__file__).resolve().parent;run(base.parent,base.parents[2])

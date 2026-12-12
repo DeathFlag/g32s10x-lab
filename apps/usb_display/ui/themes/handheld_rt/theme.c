@@ -19,7 +19,7 @@ static inline uint32_t theme_now_ms(void) { return 0U; }
 #endif
 
 const hub_theme_info_t hub_theme = {
-    HUB_THEME_ID, HUB_THEME_VERSION, 0x0B1018U, 260, false, false
+    HUB_THEME_ID, HUB_THEME_VERSION, 0x0B1018U, 260, false, false, false, false
 };
 
 bool hub_theme_prepare_glass(const hub_ui_t *s, const uint16_t *in, uint16_t *out)

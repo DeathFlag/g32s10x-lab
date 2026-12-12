@@ -14,6 +14,7 @@ import time
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 STAGES = ('rx_wait', 'copy', 'assembly', 'decode', 'osd', 'submit', 'present')
+OPTIONAL_STAGES = ('media_queue', 'pan_to_submit')
 
 
 def parse_line(line):
@@ -40,8 +41,8 @@ def flatten(sample):
             row[name] = None
     for name, value in sample['counters'].items():
         row['total_' + name] = value
-    for name in STAGES:
-        count, total, maximum = sample['timing_window_us'][name]
+    for name in STAGES + OPTIONAL_STAGES:
+        count, total, maximum = sample['timing_window_us'].get(name, (0, 0, 0))
         row[name + '_count'] = count
         row[name + '_avg_us'] = total / count if count else None
         row[name + '_max_us'] = maximum if count else None

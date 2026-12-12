@@ -122,7 +122,7 @@ CONFIG_AIE_VECTOR_BITS=128
 # Firmware Packaging
 #
 CONFIG_FIRMWARE_PREPEND_SPL=y
-CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/g32s107ezqc-spl-sfcnand-800-250-uart0-aps256.bin"
+CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training_no_hs-pad.bin"
 # end of Firmware Packaging
 # end of SoC
 

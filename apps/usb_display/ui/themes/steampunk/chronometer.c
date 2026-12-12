@@ -1,5 +1,8 @@
 #include "chronometer.h"
 #include "layout.h"
+#include "materials.h"
+#include "type.h"
+#include <stdlib.h>
 
 static steam_clock_time_t clock_angles(uint32_t seconds,uint32_t elapsed)
 {
@@ -19,19 +22,130 @@ steam_clock_time_t steam_clock_time(const hub_ui_t *s,uint32_t now)
     return s->clock_valid?clock_angles(s->clock_seconds,now-s->clock_at_ms):(steam_clock_time_t){0};
 }
 
-static steam_clock_time_t display_time(const hub_ui_t *s,uint32_t now)
+steam_clock_time_t steam_clock_display_time(const hub_ui_t *s,uint32_t now)
 {
-    return s->clock_valid?steam_clock_time(s,now):clock_angles(0,now);
+    return s->clock_valid?steam_clock_time(s,now):
+        clock_angles(0,(uint32_t)(hub_ui_uptime_ms(s,now)%43200000U));
 }
 
 hub_point_q8_t steam_polar(int x,int y,int radius,unsigned turn)
 {
-    /* Multiplies fit signed 32-bit within the physical dial. Input radius is
-     * in pixels and the output preserves eight bits of subpixel position. */
     return (hub_point_q8_t){
         x*256+hub_sin_q15(turn)*radius/128,
         y*256-hub_sin_q15(turn+16384U)*radius/128
     };
+}
+
+unsigned steam_bearing(int dx,int dy)
+{
+    static const uint16_t octant[]={
+        0,163,326,489,651,813,975,1136,1297,1457,
+        1617,1775,1933,2090,2246,2401,2555,2708,2860,3010,
+        3159,3307,3453,3599,3742,3884,4025,4164,4302,4438,
+        4572,4705,4836,4966,5094,5220,5344,5467,5589,5708,
+        5826,5943,6058,6171,6282,6392,6500,6607,6712,6815,
+        6917,7018,7117,7214,7310,7405,7498,7589,7679,7768,
+        7856,7942,8026,8110,8192,
+    };
+    int x=abs(dx), y=abs(dy);
+    if(!x&&!y)return 0;
+    unsigned ratio=(unsigned)(x<y?x*4096/y:y*4096/x);
+    unsigned i=ratio>>6,part=ratio&63U;
+    unsigned a=octant[i];
+    if(part)a+=((octant[i+1]-a)*part)>>6;
+    if(x>y)a=16384U-a;
+    if(dy>0)a=32768U-a;
+    return dx<0?65536U-a:a;
+}
+
+static uint32_t bezel_pixel(int x,int y,int length,int profile,unsigned flutes)
+{
+    int radial, tangent=0, base, polish;
+    if(profile<35){
+        unsigned angle=steam_bearing(x,y)*flutes;
+        tangent=hub_sin_q15(angle)*104/32768;
+        radial=154-profile*5;
+        base=72+hub_sin_q15(angle+16384U)*38/32768;
+        polish=119;
+    }else if(profile<54){
+        radial=215-(profile-35)*21;
+        base=profile<43?31:130;
+        polish=102;
+    }else if(profile<174){
+        radial=176-(profile-54)*352/120;
+        base=78;
+        polish=133;
+    }else if(profile<205){
+        radial=194-(profile-174)*11;
+        base=profile<184?31:122;
+        polish=90;
+    }else{
+        radial=-58-(profile-205)*3;
+        base=profile<221?105:38;
+        polish=109;
+    }
+    int nx=(radial*x-tangent*y)*16/length;
+    int ny=(radial*y+tangent*x)*16/length;
+    int nz=(int)hub_isqrt((uint32_t)hub_clampi(65536-radial*radial-tangent*tangent,0,65536));
+    int diffuse=hub_clampi((-105*nx-135*ny+189*nz)/256,0,256);
+    int spec=hub_clampi((-57*nx-73*ny+239*nz)/256,0,256);
+    /* Fixed-point Blinn-Phong with a narrow specular lobe and broad
+     * warm environmental reflection across the convex brass. */
+    spec=spec*spec/256;
+    spec=spec*spec/256;
+    spec=spec*spec/256;
+    spec=spec*spec/256;
+    int reflection=hub_clampi((ny+nx+61)/7,0,32);
+    return steam_brass(base+diffuse*83/256+spec*polish/256+reflection);
+}
+
+static void enamel_and_bezel(hub_canvas_t *canvas,const steam_layout_t *l,int rim)
+{
+    int cx=l->clock_x,cy=l->clock_y,r=l->clock_r,reach=r+13;
+    hub_canvas_t c=*canvas;
+    if(!steam_clip(&c,(hub_rect_t){cx-reach,cy-reach,2*reach+1,2*reach+1}))return;
+    steam_map_t map=steam_map(&c);
+    int face=r-rim,porcelain=face-5;
+    int body2=porcelain*porcelain,inside2=(face-1)*(face-1),outside2=(r+1)*(r+1);
+    int glow_rate=4096/body2+1;
+    for(int y=c.y0;y<c.y1;y++){
+        int dy=y-cy,y2=dy*dy,shadow_y2=(dy-4)*(dy-4);
+        for(int x=c.x0;x<c.x1;x++){
+            int dx=x-cx,d2=dx*dx+y2;
+            uint32_t color;
+            unsigned coverage=256;
+            if(d2<body2){
+                int warmth=hub_clampi(d2*glow_rate/128+dy/2,0,175);
+                color=steam_mix(0xf3eddc,0xd8c8a6,(unsigned)warmth);
+                color=steam_mix(color,steam_grain(x,y)&128U?0xfff9ed:0x9d8466,steam_grain(x,y)>>4);
+            }else if(d2<=outside2){
+                int length=(int)hub_isqrt((uint32_t)d2*256U);
+                int depth=r*16-length;
+                if(d2<inside2){
+                    int penumbra=(length-porcelain*16)*3;
+                    unsigned shade=(unsigned)hub_clampi(penumbra+(dx+dy)/12,0,153);
+                    color=steam_mix(0xe2d8bd,0x594631,shade);
+                }else if(depth>=rim*16){
+                    color=steam_mix(0x776449,0xd5c49f,(unsigned)hub_clampi(158-(dx+dy)/2,0,256));
+                }else{
+                    int profile=hub_clampi(depth*16/rim,0,255);
+                    color=bezel_pixel(dx,dy,length,profile,(unsigned)(r+39));
+                }
+                coverage=(unsigned)hub_clampi(depth*16+128,0,256);
+                if(coverage<256){
+                    int outer=(dx-2)*(dx-2)+shadow_y2;
+                    unsigned shade=(unsigned)hub_clampi(((r+8)*(r+8)-outer)*176/(r*16),0,176);
+                    if(shade)steam_put(&c,&map,x,y,0x1061,shade);
+                }
+            }else{
+                int outer=(dx-2)*(dx-2)+shadow_y2;
+                unsigned shade=(unsigned)hub_clampi(((r+8)*(r+8)-outer)*176/(r*16),0,176);
+                if(shade)steam_put(&c,&map,x,y,0x1061,shade);
+                continue;
+            }
+            if(coverage)steam_put(&c,&map,x,y,steam_dither(color,x,y),coverage);
+        }
+    }
 }
 
 static void tick(hub_canvas_t *c,int x,int y,int from,int to,unsigned angle,
@@ -46,93 +160,194 @@ void steam_clock_face(hub_canvas_t *c)
 {
     static const char *const hours[]={"XII","I","II","III","IV","V","VI","VII","VIII","IX","X","XI"};
     const steam_layout_t *l=steam_layout(c->s);
-    int x=l->clock_x,y=l->clock_y,r=l->clock_r;
-    hub_disk_aa(c,x+2,y+3,(unsigned)(r+1)*256U,0x080909);
-    hub_radial_gradient(c,x,y,r,0xffde9b,0x93613b);
-    hub_ring_aa(c,x,y,(unsigned)r*256U,2*256,0xe3b982);
-    hub_ring_aa(c,x,y,(unsigned)(r-4)*256U,2*256,0x342418);
-    hub_ring_aa(c,x,y,(unsigned)(r-8)*256U,2*256,0xecd09b);
-    hub_disk_aa(c,x,y,(unsigned)(r-10)*256U,0x101413);
-    hub_radial_gradient(c,x,y,r-14,0x34423a,0x1a2420);
-    hub_ring_aa(c,x,y,(unsigned)(r-17)*256U,256,0xa08357);
-    hub_ring_aa(c,x,y,(unsigned)(r-34)*256U,256,0x6b583f);
-    hub_ring_aa(c,x,y,(unsigned)(r-65)*256U,256,0x516054);
+    int x=l->clock_x,y=l->clock_y,r=l->clock_r, rim=r*14/100;
+    int track=r-rim-8, major=r/15, numeral=track-major-r/11;
+    enamel_and_bezel(c,l,rim);
+    hub_ring_aa(c,x,y,(unsigned)track*256U,170,0x392e24);
+    hub_ring_aa(c,x,y,(unsigned)(track-major)*256U,122,0x615243);
     for(unsigned i=0;i<60;i++){
-        bool major=i%5==0;
+        bool hour=i%5==0;
         unsigned angle=i*65536U/60U;
-        tick(c,x,y,r-19,r-(major?33:26),angle,major?640:230,major?0xe7c185:0xb49166);
-        if(major){
-            hub_point_q8_t p=steam_polar(x,y,r-50,angle);
-            steam_label(c,(p.x+128)/256,(p.y+128)/256,hours[i/5],1,0xf0d9a4);
+        tick(c,x,y,track-major,track,angle,hour?505:225,hour?0x241a13:0x524438);
+        if(hour){
+            bool six=i==30;
+            /* Give the two neighbors of the opening their own engraving
+             * clearance while leaving the precision chapter ring in place. */
+            unsigned inscription=angle;
+            if(i==25)inscription-=780U;
+            if(i==35)inscription+=1140U;
+            hub_point_q8_t p=steam_polar(x,y,numeral+(six?r/28:0),inscription);
+            unsigned tangent=inscription>16384U&&inscription<49152U?inscription+32768U:inscription;
+            steam_roman(c,(p.x+128)/256,(p.y+128)/256,hours[i/5],six?r*9/100:r*15/100,tangent);
         }
     }
-    steam_label(c,x,y-51,"CHRONOMETER",1,0xe5c88f);
-    hub_line(c,x-43,y-38,x+43,y-38,0x8d754f);
-    hub_round_rect(c,(hub_rect_t){x-55,y+37,110,25},4,0x121615,0x726243,1);
-    steam_screw(c,x-r+12,y);
-    steam_screw(c,x+r-12,y);
+    steam_engrave(c,x,y-r*47/100,"AETHER",r/15,3,0,0x3e2b20);
+    steam_engrave(c,x,y-r*47/100+r/15,"CHRONOMETER",r/22,1,0,0x48372b);
+    for(unsigned i=0;i<4;i++){
+        hub_point_q8_t p=steam_polar(x,y,r-rim/2-1,i*16384U);
+        steam_screw(c,(p.x+128)/256,(p.y+128)/256,r/31,2900U+i*3400U,false);
+    }
 }
 
-static hub_point_q8_t hand_point(int x,int y,int along,int across,unsigned angle)
+typedef struct {
+    int x,y,sin,cos;
+} hand_axis_t;
+
+static hand_axis_t hand_axis(int x,int y,unsigned angle)
 {
-    hub_point_q8_t p=steam_polar(x,y,along,angle);
-    p.x+=hub_sin_q15(angle+16384U)*across/128;
-    p.y+=hub_sin_q15(angle)*across/128;
-    return p;
+    return (hand_axis_t){x*256,y*256,hub_sin_q15(angle),hub_sin_q15(angle+16384U)};
 }
 
-static void hand(hub_canvas_t *c,int x,int y,unsigned angle,int length,int width,uint32_t color)
+static hub_point_q8_t hand_point(hand_axis_t a,int along,int across)
 {
-    hub_point_q8_t body[]={
-        hand_point(x,y,-13,-2,angle),hand_point(x,y,10,-width,angle),
-        hand_point(x,y,length-16,-width/2,angle),steam_polar(x,y,length,angle),
-        hand_point(x,y,length-16,width/2,angle),hand_point(x,y,10,width,angle),
-        hand_point(x,y,-13,2,angle)
+    return (hub_point_q8_t){a.x+(a.sin*along+a.cos*across)/32768,
+                           a.y+(a.sin*across-a.cos*along)/32768};
+}
+
+static void eyelet(hub_canvas_t *canvas,hand_axis_t axis,int along,int radius,bool seconds,bool shadow)
+{
+    hub_point_q8_t p=hand_point(axis,along*256,0);
+    int hole=radius-(seconds?265:457);
+    hub_point_q8_t cut=hand_point(axis,along*256+(seconds?0:154),seconds?0:67);
+    int span=(radius+255)/256+1;
+    hub_canvas_t c=*canvas;
+    if(!steam_clip(&c,(hub_rect_t){p.x/256-span,p.y/256-span,2*span+2,2*span+2}))return;
+    steam_map_t map=steam_map(&c);
+    unsigned fade=shadow?3:2;
+    for(int y=c.y0;y<c.y1;y++)for(int x=c.x0;x<c.x1;x++){
+        int dx=x*256-p.x,dy=y*256-p.y;
+        int edge=(radius*radius-dx*dx-dy*dy)/(int)(fade*(unsigned)radius);
+        if(edge<=-128)continue;
+        int hx=x*256-cut.x,hy=y*256-cut.y;
+        int opening=(hx*hx+hy*hy-hole*hole)/(int)(fade*(unsigned)hole);
+        int cover=(edge<opening?edge:opening)+128;
+        if(cover<=0)continue;
+        uint32_t low=seconds?0x996331:0x0f2436, high=seconds?0xf6d28f:0x5594bb;
+        unsigned light=(unsigned)hub_clampi(118-(dx+dy)*126/radius+opening/3,0,256);
+        uint32_t color=shadow?0x3b281d:steam_mix(low,high,light);
+        steam_put(&c,&map,x,y,hub_color(c.s,color),(unsigned)hub_clampi(cover,0,256));
+    }
+}
+
+static void pomme(hub_canvas_t *c,int x,int y,unsigned angle,int length,int width,bool shadow)
+{
+    hand_axis_t a=hand_axis(x,y,angle);
+    int eye=length-14, r=width+3;
+    int start=(eye-r+1)*256, end=(eye+r-1)*256;
+    int shoulder=(width*256)+(shadow?130:0);
+    uint32_t base=shadow?0x3b281d:0x172e40;
+    const hub_point_q8_t stem[]={
+        hand_point(a,-14*256,-560),hand_point(a,3*256,-shoulder),
+        hand_point(a,16*256,-shoulder),hand_point(a,start,-243),
+        hand_point(a,start,243),hand_point(a,16*256,shoulder),
+        hand_point(a,3*256,shoulder),hand_point(a,-14*256,560)
     };
-    hub_polygon_aa(c,body,sizeof(body)/sizeof(body[0]),color);
-    tick(c,x,y,12,length-10,angle,230,0xffe8bc);
+    const hub_point_q8_t tip[]={
+        hand_point(a,end,-295),hand_point(a,length*256,0),hand_point(a,end,295)
+    };
+    hub_polygon_aa(c,stem,sizeof(stem)/sizeof(stem[0]),base);
+    hub_polygon_aa(c,tip,sizeof(tip)/sizeof(tip[0]),base);
+    if(!shadow){
+        int side=a.cos+a.sin>0?-1:1;
+        const hub_point_q8_t facet[]={
+            hand_point(a,-12*256,side*301),hand_point(a,4*256,side*(shoulder-72)),
+            hand_point(a,16*256,side*(shoulder-72)),hand_point(a,start,side*219),
+            hand_point(a,start,0),hand_point(a,1*256,0)
+        };
+        const hub_point_q8_t glint[]={
+            hand_point(a,end,0),hand_point(a,end,side*256),hand_point(a,length*256,0)
+        };
+        hub_polygon_aa(c,facet,sizeof(facet)/sizeof(facet[0]),0x3f7399);
+        hub_polygon_aa(c,glint,sizeof(glint)/sizeof(glint[0]),0x5f9bb8);
+    }
+    eyelet(c,a,eye,r*256+(shadow?105:0),false,shadow);
+}
+
+static void sweep(hub_canvas_t *c,int x,int y,unsigned angle,int length,bool shadow)
+{
+    hand_axis_t a=hand_axis(x,y,angle);
+    hub_point_q8_t from=hand_point(a,-19*256,0),to=hand_point(a,length*256,0);
+    int dx=to.x-from.x,dy=to.y-from.y;
+    bool steep=abs(dy)>abs(dx);
+    if(steep){
+        from=(hub_point_q8_t){from.y,from.x};
+        to=(hub_point_q8_t){to.y,to.x};
+    }
+    if(from.x>to.x){hub_point_q8_t p=from;from=to;to=p;}
+    int run=to.x-from.x;
+    int slope=(to.y-from.y)*16384/run;
+    int half=(shadow?198:110)+(shadow?60:37)*abs(slope)/16384;
+    steam_map_t map=steam_map(c);
+    uint16_t core=hub_color(c->s,shadow?0x3b281d:0x8b592a);
+    uint16_t gold=hub_color(c->s,shadow?0x3b281d:0xb98642);
+    int left=hub_clampi(from.x/256,steep?c->y0:c->x0,steep?c->y1:c->x1);
+    int right=hub_clampi(to.x/256+1,steep?c->y0:c->x0,steep?c->y1:c->x1);
+    for(int i=left;i<right;i++){
+        int mid=from.y+(i*256-from.x)*slope/16384;
+        int lo=hub_clampi((mid-half)/256-1,steep?c->x0:c->y0,steep?c->x1:c->y1);
+        int hi=hub_clampi((mid+half)/256+2,steep?c->x0:c->y0,steep?c->x1:c->y1);
+        for(int j=lo;j<hi;j++){
+            int d=j*256-mid;
+            unsigned cover=(unsigned)hub_clampi(half+128-abs(d),0,256);
+            if(cover)steam_put(c,&map,steep?j:i,steep?i:j,d>0?core:gold,cover);
+        }
+    }
+    eyelet(c,a,-22,(shadow?4*256+124:4*256+34),true,shadow);
+}
+
+static int hand_length(int r,unsigned index)
+{
+    static const int lengths[]={54,71,80};
+    return r*lengths[index]/100;
+}
+
+void steam_clock_paths(const hub_ui_t *s,const uint16_t turns[3],hub_point_q8_t paths[3][2])
+{
+    const steam_layout_t *l=steam_layout(s);
+    for(unsigned i=0;i<3;i++){
+        paths[i][0]=steam_polar(l->clock_x,l->clock_y,i==2?-26:-14,turns[i]);
+        paths[i][1]=steam_polar(l->clock_x,l->clock_y,hand_length(l->clock_r,i),turns[i]);
+    }
 }
 
 void steam_clock_hands(hub_canvas_t *c,uint32_t now)
 {
     const steam_layout_t *l=steam_layout(c->s);
-    steam_clock_time_t time=display_time(c->s,now);
+    steam_clock_time_t time=steam_clock_display_time(c->s,now);
     int x=l->clock_x,y=l->clock_y,r=l->clock_r;
-    steam_label(c,x,y+49,c->s->clock_valid?(time.pm?"PM":"AM"):"UPTIME",1,0xe4c899);
-    hand(c,x,y,time.hour,r*54/100,7,0xc99d5f);
-    hand(c,x,y,time.minute,r-37,5,0xe7c99a);
-    const hub_point_q8_t needle[]={
-        hand_point(x,y,-27,-1,time.second),hand_point(x,y,r-28,-1,time.second),
-        steam_polar(x,y,r-22,time.second),hand_point(x,y,r-28,1,time.second),
-        hand_point(x,y,-27,1,time.second)
-    };
-    hub_polygon_aa(c,needle,sizeof(needle)/sizeof(needle[0]),0xfb824a);
-    hub_point_q8_t tail=steam_polar(x,y,-24,time.second);
-    hub_disk_aa(c,(tail.x+128)/256,(tail.y+128)/256,4*256,0xdf8b54);
-    hub_disk_aa(c,x+1,y+2,10*256,0x121011);
-    hub_disk_aa(c,x,y,9*256,0x9d7245);
-    hub_ring_aa(c,x,y,9*256,256,0xf0ca8d);
-    hub_disk_aa(c,x,y,4*256,0x534035);
-    hub_pixel(c,x-3,y-4,0xffedc0);
+    steam_engrave(c,x,y+r/5,c->s->clock_valid?(time.pm?"PM":"AM"):"UPTIME",r/14,1,0,0x584232);
+    hub_canvas_t shadow=*c;
+    shadow.opacity=shadow.opacity*66/256;
+    pomme(&shadow,x+2,y+3,time.hour,hand_length(r,0),4,true);
+    pomme(&shadow,x+2,y+3,time.minute,hand_length(r,1),3,true);
+    sweep(&shadow,x+2,y+3,time.second,hand_length(r,2),true);
+    pomme(c,x,y,time.hour,hand_length(r,0),4,false);
+    pomme(c,x,y,time.minute,hand_length(r,1),3,false);
+    sweep(c,x,y,time.second,hand_length(r,2),false);
+    hub_disk_aa(c,x+1,y+2,7*256,0x514132);
+    hub_disk_aa(c,x,y,7*256,0x926735);
+    hub_ring_aa(c,x,y,7*256,220,0xe6bf73);
+    hub_disk_aa(c,x,y,5*256,0x213343);
+    hub_ring_aa(c,x,y,3*256,230,0xe0a863);
+    hub_pixel(c,x-2,y-3,0xffe7b5);
 }
 
 hub_rect_t steam_clock_bounds(const hub_ui_t *s,uint32_t now)
 {
     const steam_layout_t *l=steam_layout(s);
-    steam_clock_time_t time=display_time(s,now);
+    steam_clock_time_t time=steam_clock_display_time(s,now);
     int x=l->clock_x,y=l->clock_y,r=l->clock_r;
-    int left=x-26,right=x+26,top=y-13,bottom=y+59;
-    const hub_point_q8_t end[]={
-        steam_polar(x,y,r*54/100,time.hour),steam_polar(x,y,-13,time.hour),
-        steam_polar(x,y,r-37,time.minute),steam_polar(x,y,-13,time.minute),
-        steam_polar(x,y,r-22,time.second),steam_polar(x,y,-27,time.second)
-    };
-    for(unsigned i=0;i<sizeof(end)/sizeof(end[0]);i++){
-        int px=end[i].x/256,py=end[i].y/256;
-        if(px-10<left)left=px-10;
-        if(px+11>right)right=px+11;
-        if(py-10<top)top=py-10;
-        if(py+11>bottom)bottom=py+11;
+    int left=x-31,right=x+32,top=y-13,bottom=y+r/5+14;
+    const uint16_t angles[]={(uint16_t)time.hour,(uint16_t)time.minute,(uint16_t)time.second};
+    hub_point_q8_t paths[3][2];
+    steam_clock_paths(s,angles,paths);
+    for(unsigned i=0;i<3;i++)for(unsigned end=0;end<2;end++){
+        hub_point_q8_t p=paths[i][end];
+        int px=p.x/256,py=p.y/256;
+        if(px-11<left)left=px-11;
+        if(px+14>right)right=px+14;
+        if(py-11<top)top=py-11;
+        if(py+15>bottom)bottom=py+15;
     }
     return (hub_rect_t){left,top,right-left,bottom-top};
 }

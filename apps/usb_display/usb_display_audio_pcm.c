@@ -1,4 +1,5 @@
 #include "usb_display_audio_pcm.h"
+#include <stdbool.h>
 #include <string.h>
 #include "usb_display_audio_fir.h"
 
@@ -43,7 +44,52 @@ static void push_frame(usb_audio_pcm_t *p, const uint8_t *v)
     p->count++;p->input_frames++;
 }
 
-static int32_t fir_sample(const usb_audio_pcm_t *p)
+/* The host vector build checks the same grouping and accumulation order as AIE. */
+#if !defined(USB_AUDIO_FIR_SCALAR) && defined(__riscv_xingenicaie) && __RISCV_FEATURE_AIE_BITS == 128
+#include <riscv_aie.h>
+#define USB_AUDIO_FIR_VECTOR 1
+typedef aie_vint16_t fir_vec16_t __attribute__((aligned(16), may_alias));
+typedef aie_vint32_t fir_vec32_t;
+/* G32S107 has widening multiply in vector registers, but its AIE
+ * implementation traps on the extended sum-register instructions. */
+static inline fir_vec32_t fir_products(fir_vec16_t v, fir_vec16_t c)
+{
+    return _aie_smulhe(v,c)+_aie_smulho(v,c);
+}
+
+static inline fir_vec16_t fir_load(const int16_t *v)
+{
+    return (fir_vec16_t)_aie_lavh((aie_vint16_t *)v,0);
+}
+
+static inline fir_vec16_t fir_coefficients(const int16_t *v)
+{
+    return *(const fir_vec16_t *)v;
+}
+#elif defined(USB_AUDIO_FIR_VECTOR_TEST)
+#define USB_AUDIO_FIR_VECTOR 1
+typedef int16_t fir_vec16_t __attribute__((vector_size(16)));
+typedef int32_t fir_vec32_t __attribute__((vector_size(16)));
+
+static inline fir_vec32_t fir_products(fir_vec16_t v, fir_vec16_t c)
+{
+    fir_vec32_t even={v[0],v[2],v[4],v[6]},odd={v[1],v[3],v[5],v[7]};
+    return even*(fir_vec32_t){c[0],c[2],c[4],c[6]} +
+            odd*(fir_vec32_t){c[1],c[3],c[5],c[7]};
+}
+
+static inline fir_vec16_t fir_load(const int16_t *v)
+{
+    fir_vec16_t samples;
+    memcpy(&samples,v,sizeof(samples));
+    return samples;
+}
+
+#define fir_coefficients fir_load
+#endif
+
+static inline __attribute__((always_inline))
+int32_t fir_sample(const usb_audio_pcm_t *p, bool scalar)
 {
     /* Integer phase is an exact identity, including full-scale samples. */
     if(!p->phase)return p->samples[p->head];
@@ -51,8 +97,27 @@ static int32_t fir_sample(const usb_audio_pcm_t *p)
     unsigned row=p->phase>>9, fraction=p->phase&511U;
     const int16_t *a=usb_audio_fir[row],*b=usb_audio_fir[row+1U];
     int32_t x=0,y=0;
-    for(unsigned i=0;i<USB_AUDIO_FIR_TAPS;i++){
-        x+=(int32_t)v[i]*a[i];y+=(int32_t)v[i]*b[i];
+#ifdef USB_AUDIO_FIR_VECTOR
+    if(!scalar){
+        _Static_assert(USB_AUDIO_FIR_TAPS == 32U,"Four vectors per FIR phase");
+        fir_vec32_t vx={0},vy={0};
+        #pragma GCC unroll 4
+        for(unsigned i=0;i<USB_AUDIO_FIR_TAPS;i+=8U){
+            /* The mirrored window is contiguous at any S16 alignment. */
+            fir_vec16_t samples=fir_load(v+i);
+            vx+=fir_products(samples,fir_coefficients(a+i));
+            vy+=fir_products(samples,fir_coefficients(b+i));
+        }
+        x=vx[0]+vx[1]+vx[2]+vx[3];
+        y=vy[0]+vy[1]+vy[2]+vy[3];
+    }else
+#else
+    (void)scalar;
+#endif
+    {
+        for(unsigned i=0;i<USB_AUDIO_FIR_TAPS;i++){
+            x+=(int32_t)v[i]*a[i];y+=(int32_t)v[i]*b[i];
+        }
     }
     /* Dot products fit int32 (generator verifies the absolute-sum bound).
      * Widen the single phase interpolation, round symmetrically to S16 units. */
@@ -72,8 +137,9 @@ void usb_audio_pcm_push(usb_audio_pcm_t *p, const uint8_t *data, size_t bytes)
     if(bytes){memcpy(p->partial,data,bytes);p->partial_count=(uint8_t)bytes;}
 }
 
-uint32_t usb_audio_pcm_render(usb_audio_pcm_t *p, int16_t *out,
-                              uint32_t frames, uint32_t dma_queued)
+static inline __attribute__((always_inline))
+uint32_t render_pcm(usb_audio_pcm_t *p, int16_t *out, uint32_t frames,
+                    uint32_t dma_queued, bool scalar)
 {
     /* The USB host and the PWMA crystal are independent clocks. Slowly adapt
      * consumption to the total local queue, rather than accumulating seconds
@@ -86,7 +152,7 @@ uint32_t usb_audio_pcm_render(usb_audio_pcm_t *p, int16_t *out,
     if(p->correction>desired)p->correction--;
     uint32_t done=0,step=(uint32_t)(65536+p->correction);
     while(done<frames&&p->count>USB_AUDIO_FIR_RIGHT){
-        int32_t value=fir_sample(p);
+        int32_t value=fir_sample(p,scalar);
         /* Leading zero packets must not consume the fade before the first
          * audible sample. Re-arm after 100 ms of EXACT digital zero only;
          * never gate quiet music or reset the gain at a zero crossing. */
@@ -109,3 +175,19 @@ uint32_t usb_audio_pcm_render(usb_audio_pcm_t *p, int16_t *out,
     p->output_frames+=done;
     return done;
 }
+
+
+uint32_t usb_audio_pcm_render(usb_audio_pcm_t *p, int16_t *out,
+                              uint32_t frames, uint32_t dma_queued)
+{
+    return render_pcm(p,out,frames,dma_queued,false);
+}
+
+#if defined(HUB_BENCH) || defined(USB_AUDIO_FIR_VECTOR_TEST)
+__attribute__((optimize("no-tree-vectorize")))
+uint32_t usb_audio_pcm_render_scalar(usb_audio_pcm_t *p, int16_t *out,
+                                     uint32_t frames, uint32_t dma_queued)
+{
+    return render_pcm(p,out,frames,dma_queued,true);
+}
+#endif

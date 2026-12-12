@@ -1,31 +1,59 @@
 # THE HUB / USB Display
 
-THE HUB 是 G32S107 上的 USB 显示、触摸和音频应用，也提供可独立构建的板载主题。SDK 应用目录为 `app/usb_display/`。公共绘制需要 `usb_display_font.h` 和 `ui/core/fonts/hub_font_cn.h`，各主题的其他外部资源按 `theme.json` 准备。目录映射见 [SDK 集成](../../sdk/README.md)。
+G32S107 上的 USB 副屏、触控和音频应用。HUB 2.19.0 可以把 **AETHER 4.0.0** 和 **Endfield 1.1.0** 编入同一固件，在设备的「副屏设置」里切换。设备默认进入 AETHER。没有主机校时时，两个主题都以 `UPTIME` 显示开机后的计时。
 
-## AETHER 3.0.1
+## 主题
 
-AETHER 的构建标识为 `steampunk`。钢色表盘、雕刻标题、齿轮、摆轮和遥测仪表由程序绘制。两套逻辑布局通过公共坐标变换支持四个旋转方向。收到时钟同步后显示同步时间，离线时显示自开机起的计时（`UPTIME`）。
+| 主题 | 构建标识 | 画面与交互 |
+| --- | --- | --- |
+| AETHER | `steampunk` | 象牙珐琅表盘、烤蓝钢指针和开放式摆轮。表针、齿轮与遥测分别更新。 |
+| Endfield | `endfield` | 带余辉的数字管、分区遥测和青黄配色。时钟与读数使用局部重绘。 |
+| 双主题 | `bundle` | AETHER 和 Endfield 共用显示及主题工作内存。可留在设置页切换，悬浮球和音乐空间也会更新配色。 |
+| 掌上光追 | `handheld_rt` | 独立的触屏光追场景与屏保。 |
+| 基础主题 | `template` | 供新主题参考的独立入口。 |
 
-首页缓存 480×854 的 RGB565 底图。三个显示缓冲区分别跟踪需要恢复的矩形，表针和仪表更新时只重绘变化区域。旋转、亮度改变或切页时重新铺底。设置页也缓存底图，控件静止时沿用已提交的画面。
+AETHER 的衬线数字由 Baskervville 生成。字体及其衍生字形适用 SIL Open Font License 1.1，版权声明随代码提供。[Baskervville 许可证](ui/themes/steampunk/Baskervville-OFL.txt)
 
-公共填充、合成、缩放和玻璃材质支持 128 位 AIE 向量路径。无 AIE 的构建使用标量实现。
+## 副屏与视频手势
+
+主机选择 `AUTO` 时，大范围变化走 MJPEG，稳定画面可以切到 RGB565。小范围更新可以发送带序号的 RGB565 矩形。设备核对底图序号后才应用矩形，主机定期用完整画面同步。固件把 USB 接收和媒体处理分开，让新到的完整帧可以替代队列中尚未处理的旧帧。
+
+| 投屏操作 | 手势 |
+| --- | --- |
+| 打开主页 | 从右边缘向左，或从底边缘向上 |
+| 下一首 | 从上边缘向右 |
+| 上一首 | 从上边缘向左 |
+
+边缘以当前显示旋转为准。手势从距边缘 18 像素以内开始，在 300 ms 内移动至少 48 像素。普通触摸继续发给主机。设置中的 `ORB ON / OFF` 控制悬浮球。音量、亮度和切歌提示在顶部短暂出现，叠加前后的 RGB565 或 NV12 底图按受影响区域保存和恢复。
+
+## 音乐空间
+
+固件从 USB 音频已提交的 PCM 取样，使用定点 FFT 绘制 32 段频谱。主机模块负责曲目信息、封面、歌词和可选频谱。支持 JPEG 解码时可以发送 JPEG 封面，兼容路径继续使用原格式。
+
+连接已有 Windows 控制台时，把 [host/](host/) 中的 Python 模块放到控制台入口旁。已有的 `g32_console.py` 可以通过目录中的 [AUTO 适配补丁](host/g32_console-auto.patch) 接入新版流协议。应用前可用 `git apply --check` 核对控制台版本是否适配。
 
 ## 板端构建
 
-在配套 SDK 根目录选择适合目标板的 PSRAM、面板和启动配置。以下命令选择 AETHER。其他主题可用 `endfield`、`handheld_rt` 或 `template`，名称与 [主题目录](ui/themes/) 一致。
+按 [SDK 集成说明](../../sdk/README.md) 将本项目放到 `app/usb_display/`。公共绘制需要 `usb_display_font.h` 和 `ui/core/fonts/hub_font_cn.h`。掌上光追还需要 `ui/themes/handheld_rt/rt_font_cn.h`。使用与目标板的 PSRAM、面板和启动介质匹配的板级配置。
+
+从 SDK 根目录选择双主题并构建。单主题固件可改用上表中的对应标识。
 
 ~~~sh
-tools/imde/bin/imde -D SDK_APP_DIR=app/usb_display -D HUB_THEME=steampunk configure
+tools/imde/bin/imde -D SDK_APP_DIR=app/usb_display -D HUB_THEME=bundle configure
 tools/imde/bin/imde build
 ~~~
 
 ## 主机回归
 
-将应用放入 SDK 的 `app/usb_display/` 后，在 SDK 根目录用 Linux、GCC 和 Python 3 运行以下命令。测试覆盖主题绘制、帧提交、帧队列、主题选择和音频。性能回归覆盖 USB 帧处理、计数和内存统计。
+将应用和配套字模放入 SDK 后，可在 Linux、GCC 和 Python 3 环境运行固件主机回归。
 
 ~~~sh
-python3 app/usb_display/hub_tests/run_firmware_tests.py --theme steampunk
+python3 app/usb_display/hub_tests/run_firmware_tests.py --theme bundle
 python3 app/usb_display/perf_tests/run_tests.py --sdk-root .
 ~~~
 
-[掌上光追](ui/themes/handheld_rt/)的算法测试也可以从本仓的[主机回归入口](../../README.md#快速开始)独立运行。
+只验证主机 AUTO 帧协议时，在本仓安装 NumPy 后可运行以下命令。
+
+~~~sh
+python -m unittest discover -s apps/usb_display/hub_tests -p test_auto_host.py
+~~~

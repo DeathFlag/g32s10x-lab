@@ -12,6 +12,7 @@
 #include "usb/gadget_display_uac1_hid.h"
 #include "usb_display_audio.h"
 #include "usb_display_audio_pcm.h"
+#include "usb_display_spectrum.h"
 #include "usb_display_audio_boot.h"
 
 #define DMA_PERIODS 6U
@@ -28,6 +29,7 @@ static int16_t dma_ring[USB_AUDIO_PERIOD*DMA_PERIODS] __attribute__((aligned(IM_
 static int16_t output[USB_AUDIO_PERIOD];
 static uint8_t usb_bytes[USB_READ_BYTES];
 static usb_audio_pcm_t pcm;
+static usb_audio_spectrum_window_t spectrum;
 static struct {
     bool requested, running, warming;
     int error;
@@ -59,13 +61,13 @@ static void publish(bool active, bool playing, int error, uint32_t queued)
 static int playback_start(u32 rate)
 {
     os_enter_critical();
-    request.wanted=(rate==USB_AUDIO_RATE);request.generation++;
+    request.wanted=(rate==USB_AUDIO_RATE);request.generation++;spectrum.count=0;
     os_exit_critical();
     return rate==USB_AUDIO_RATE?0:-EINVAL;
 }
 static void playback_stop(void)
 {
-    os_enter_critical();request.wanted=false;request.generation++;os_exit_critical();
+    os_enter_critical();request.wanted=false;request.generation++;spectrum.count=0;os_exit_critical();
 }
 static void audio_connect(int connected)
 {
@@ -124,7 +126,7 @@ static void audio_worker(void *unused)
 {
     (void)unused;
     uint32_t generation=UINT32_MAX,retry_at=0,pending=0,sent=0;
-    uint32_t boot_generated=0,boot_written=0;
+    uint32_t boot_generated=0,boot_written=0,valid_pending=0;
     int16_t last_queued=0;
     bool playing=false,feeding=false,warmed=false,gap=false;int error=0,last_error=0;
     for(;;){
@@ -152,6 +154,7 @@ static void audio_worker(void *unused)
             boot_generated=boot_written=0;
             os_enter_critical();status.boot_cycles++;status.boot_frames_queued=0;status.warming=true;os_exit_critical();
             pcm.last_output=0;usb_audio_pcm_reset(&pcm);
+            os_enter_critical();spectrum.count=0;os_exit_critical();
         }
 
         /* Bound each drain so a busy USB source cannot monopolize the CPU. */
@@ -198,7 +201,7 @@ static void audio_worker(void *unused)
             if(sent==pending){
                 uint32_t frames=USB_AUDIO_DMA_TARGET-delay.queued_frames;
                 if(frames>USB_AUDIO_PERIOD)frames=USB_AUDIO_PERIOD;
-                pending=0U;sent=0;
+                pending=0U;sent=0;valid_pending=0;
                 if(warming){
                     for(uint32_t j=0;j<frames;j++)output[j]=usb_audio_boot_sample(boot_generated+j);
                     if(boot_generated<USB_AUDIO_BOOT_FRAMES){
@@ -211,6 +214,7 @@ static void audio_worker(void *unused)
                     uint64_t started=sys_time_get_us();
                     pending=usb_audio_pcm_render(&pcm,output,frames,delay.queued_frames);
                     uint32_t cost=(uint32_t)(sys_time_get_us()-started);
+                    valid_pending=pending;
                     os_enter_critical();status.render_calls++;status.render_us+=cost;
                     if(cost>status.render_max_us)status.render_max_us=cost;
                     os_exit_critical();
@@ -237,7 +241,18 @@ static void audio_worker(void *unused)
             uint32_t written=0;
             error=audio_stream_write(stream,output+sent,pending-sent,&written);
             if(error)break;
-            if(written)last_queued=output[sent+written-1U];
+            if(written){
+                last_queued=output[sent+written-1U];
+                if(sent<valid_pending){
+                    unsigned valid=valid_pending-sent;
+                    if(valid>written)valid=written;
+                    uint32_t queued_at=sys_time_get_ms();
+                    os_enter_critical();
+                    if(request.wanted&&request.generation==generation&&!request.exit)
+                        usb_audio_spectrum_append(&spectrum,output+sent,valid,queued_at);
+                    os_exit_critical();
+                }
+            }
             sent+=written;delay.queued_frames+=written;
             if(warming){
                 boot_written+=written;
@@ -267,7 +282,7 @@ static void audio_worker(void *unused)
 error_code_t usb_display_audio_start(void)
 {
     if(worker)return IM_OK;
-    os_enter_critical();memset(&request,0,sizeof(request));memset(&status,0,sizeof(status));os_exit_critical();
+    os_enter_critical();memset(&request,0,sizeof(request));memset(&status,0,sizeof(status));spectrum.count=0;os_exit_critical();
     memset(&pcm,0,sizeof(pcm));
     status.warming=true;
     worker=os_thread_create("usb_speaker",4096U,audio_worker,NULL);
@@ -313,4 +328,19 @@ void usb_display_audio_print_status(void)
     im_shell_printf("AUDIO render_calls=%lu avg_us=%llu max_us=%lu us_per_256=%llu (wall time, includes preemption)\r\n",
         (unsigned long)s.render_calls,(unsigned long long)(s.render_calls?s.render_us/s.render_calls:0),
         (unsigned long)s.render_max_us,(unsigned long long)(s.output_frames?s.render_us*256U/s.output_frames:0));
+}
+
+bool usb_display_audio_spectrum(uint8_t *levels)
+{
+    int16_t window[USB_AUDIO_SPECTRUM_SAMPLES];
+    os_enter_critical();
+    uint32_t generation=request.generation;
+    bool active=request.wanted&&!request.exit&&usb_audio_spectrum_copy(&spectrum,window,sys_time_get_ms());
+    os_exit_critical();
+    if(!active)return false;
+    usb_audio_spectrum_compute(window,levels);
+    os_enter_critical();
+    bool same=request.generation==generation&&!request.exit;
+    os_exit_critical();
+    return same;
 }

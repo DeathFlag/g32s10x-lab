@@ -1,48 +1,39 @@
+#define HUB_THEME_PROVIDER endfield_
 #include "ui/hub_theme.h"
-#include "ui/widgets/hub_nixie.h"
 #include "style.h"
 #include <stdio.h>
 #include <string.h>
-const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,BG,320,true,true};
+#if HUB_THEME_BUNDLE
+#include "hub_theme_ball.h"
+const hub_theme_info_t hub_theme={"endfield",HUB_ENDFIELD_VERSION,BG,320,true,true,false,false};
+const hub_theme_ops_t endfield_ops={
+    .info=&hub_theme,.settings_rect=hub_theme_settings_rect,.slider_rect=hub_theme_slider_rect,
+    .buttons=hub_theme_buttons,.render=hub_theme_render,.render_retained=hub_theme_render_retained,
+    .frame_period=hub_theme_frame_period,.prepare_glass=hub_theme_prepare_glass,.ball_color=hub_theme_ball_color,
+    .start=hub_theme_start,.stop=hub_theme_stop,.is_opaque=hub_theme_is_opaque,
+    .can_skip_idle=hub_theme_can_skip_idle,.has_live_motion=hub_theme_has_live_motion,
+};
+#else
+const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,BG,320,true,true,false,false};
+#endif
 const hub_glass_style_t endfield_glass={BG,INK,0x36423c,216,80,144,14};
-bool hub_theme_prepare_glass(const hub_ui_t *s,const uint16_t *small,uint16_t *out)
-{return hub_glass_prepare_home(s,small,out,&endfield_glass);}
-static const char *cn_label(uint8_t action)
-{
-    switch(action){
-    case HUB_SETTINGS:return "副屏设置";case HUB_RETURN:return "返回投屏";
-    case HUB_PLAY:return "播放暂停";case HUB_PREV:return "上一首";case HUB_NEXT:return "下一首";
-    case HUB_FILES:return "文件管理";case HUB_CUSTOM:return "自定应用";
-    case HUB_NOTES:return "记事本";case HUB_CALC:return "计算器";
-    case HUB_MUTE:return "静音切换";default:return "";
-    }
-}
-static void card(hub_canvas_t *c,hub_button_t b,uint32_t now)
-{
-    bool active=c->s->pressed==b.action||(c->s->flash==b.action&&(uint32_t)(now-c->s->flash_ms)<230);
-    bool light=b.action==HUB_SETTINGS||(b.action==HUB_RETURN&&c->s->video_valid);
-    uint32_t bg=active?YELLOW:(light?0xbfc8ad:PANEL),fg=(active||light)?INK:WHITE;
-    if(b.action==HUB_RETURN&&light)bg=YELLOW;
-    for(int y=0;y<b.h;y++){
-        int inset=(b.h-y)*10/b.h;
-        hub_rect_alpha(c,b.x+inset,b.y+y,b.w-inset-4,1,bg,light?232:208);
-    }
-    hub_line(c,b.x+10,b.y,b.x+b.w-4,b.y,active?YELLOW:MUTED);
-    if(b.action==HUB_MUSIC)hub_chinese(c,b.x+16,b.y+7,"音乐空间",fg);
-    else hub_chinese(c,b.x+16,b.y+7,cn_label(b.action),fg);
-    hub_text(c,b.x+16,b.y+34,b.action==HUB_RETURN&&!c->s->video_valid?"WAIT FOR STREAM":b.label,1,fg);
-    hub_rect(c,b.x+b.w-13,b.y+10,3,14,active?WHITE:YELLOW);
-}
 static void slider(hub_canvas_t *c,bool volume)
 {
     hub_rect_t r;hub_ui_slider_rect(c->s,volume,&r);
     int level=volume?c->s->volume:c->s->brightness;
     bool valid=!volume||c->s->volume_valid;
-    int filled=valid?(level-(volume?0:20))*r.h/(volume?100:80):0;
-    for(int y=0;y<r.h;y++){
-        int cut=y<14?14-y:(y>=r.h-14?y-(r.h-14):0);
-        hub_rect_alpha(c,r.x+cut,r.y+y,r.w-cut*2,1,0x13201e,228);
-        if(y>=r.h-filled)hub_rect_alpha(c,r.x+cut,r.y+y,r.w-cut*2,1,volume?0xd7ddcb:YELLOW,240);
+    int filled=valid?hub_clampi(level-(volume?0:20),0,volume?100:80)*r.h/(volume?100:80):0;
+    int x0=r.x*256,y0=r.y*256,x1=(r.x+r.w)*256,y1=(r.y+r.h)*256,cut=14*256;
+    /* Sample the 45-degree chamfers halfway down each row. */
+    hub_point_q8_t outline[]={{x0+cut-128,y0},{x1-cut+128,y0},{x1,y0+cut-128},{x1,y1-cut+128},
+                              {x1-cut+128,y1},{x0+cut-128,y1},{x0,y1-cut+128},{x0,y0+cut-128}};
+    hub_canvas_t fill=*c;
+    fill.opacity=c->opacity*228/256;
+    hub_polygon_aa(&fill,outline,8,0x13201e);
+    if(filled){
+        fill.y0=hub_clampi(r.y+r.h-filled,c->y0,c->y1);
+        fill.opacity=c->opacity*240/256;
+        hub_polygon_aa(&fill,outline,8,volume?0xd7ddcb:YELLOW);
     }
     hub_line(c,r.x+14,r.y,r.x+r.w-14,r.y,MUTED);
     hub_line(c,r.x,r.y+14,r.x,r.y+r.h-14,MUTED);
@@ -58,7 +49,7 @@ static void settings_controls(hub_canvas_t *glass,hub_rect_t p)
 {
     hub_line(glass,p.x+14,p.y,p.x+p.w-1,p.y,0xc6cfad);
     hub_line(glass,p.x,p.y+14,p.x,p.y+p.h-1,0x8b967b);
-    hub_line(glass,p.x,p.y+p.h-1,p.x+p.w-14,p.y+p.h-1,0x8b967b);
+    hub_line(glass,p.x,p.y+p.h-1,p.x+p.w-15,p.y+p.h-1,0x8b967b);
     hub_rect(glass,p.x+24,p.y+23,4,44,YELLOW);
     hub_chinese(glass,p.x+40,p.y+23,"副屏设置",WHITE);
     hub_text(glass,p.x+40,p.y+49,"DISPLAY / CONTROL",1,YELLOW);
@@ -66,6 +57,18 @@ static void settings_controls(hub_canvas_t *glass,hub_rect_t p)
     slider(glass,true);slider(glass,false);
     hub_text(glass,p.x+32,p.y+p.h-43,glass->s->muted?"MUTE / ON":"MUTE / OFF",1,YELLOW);
     hub_chinese(glass,p.x+p.w-120,p.y+p.h-46,"静音切换",WHITE);
+    hub_button_t options[2];
+    int count=endfield_settings_options(glass->s,options);
+    for(int i=0;i<count;i++){
+        hub_button_t b=options[i];
+        int l=b.x*256,t=b.y*256,r=(b.x+b.w)*256,d=(b.y+b.h)*256,cut=6*256;
+        hub_point_q8_t face[]={{l+cut,t},{r,t},{r,d-cut},{r-cut,d},{l,d},{l,t+cut}};
+        bool pressed=glass->s->pressed==b.action;
+        hub_polygon_aa(glass,face,6,pressed?YELLOW:INK);
+        if(!pressed)hub_line(glass,b.x+6,b.y,b.x+b.w-1,b.y,YELLOW);
+        int x=b.x+(b.w-(int)strlen(b.label)*8)/2;
+        hub_text(glass,x,b.y+6,b.label,1,pressed?INK:WHITE);
+    }
 }
 static void settings(hub_canvas_t *c,uint32_t now,hub_settings_cache_t *cache)
 {
@@ -108,35 +111,6 @@ void hub_theme_render(const hub_ui_t *s,uint16_t *pixels,uint32_t now,const uint
                                s->brightness,settings_cache->brightness);
         settings_cache->reuses++;hub_rect_t p;hub_ui_settings_rect(s,&p);settings_controls(&c,p);return;
     }
-    bool land=c.w>c.h;char str[80];
-    hub_cached_background(&c,material,BG,216);
-    int drift=(int)((now/180)%52);
-    for(int k=-c.h;k<c.w;k+=52)hub_line(&c,k+drift,0,k+c.h+drift,c.h,0x344137);
-    int cx=land?168:240,cy=land?247:244,r=land?119:112;
-    for(int i=0;i<4;i++)hub_circle(&c,cx,cy,r+i*5,0x65704d);
-    hub_circle(&c,cx,cy,r-13,0x465239);
-    int phase=(int)((now/90)%80),sx=cx-r+phase*2*r/79;
-    hub_line(&c,sx,cy-r/2,sx,cy+r/2,0x7c853a);
-    hub_rect(&c,28,28,4,60,YELLOW);hub_text(&c,42,25,"ENDFIELD / G32",1,MUTED);
-    hub_text(&c,40,46,"THE HUB",3,WHITE);
-    hub_text(&c,40,100,s->host_alive?"PC CONTROL LINK / ONLINE":"LOCAL TERMINAL / THE HUB",1,YELLOW);
-    hub_nixie_draw(&c,cx,cy,now,MUTED,YELLOW);
-    /* Render underlying home regardless of whether the modal is open. */
-    hub_ui_t page=*s;page.settings=false;hub_button_t b[16];int n=hub_ui_buttons(&page,b);
-    for(int i=0;i<n;i++)card(&c,b[i],now);
-    int info_y=land?391:746;
-    if(s->cpu_valid)snprintf(str,sizeof(str),"V1 BUSY %lu.%lu%%",(unsigned long)(s->cpu_x10/10),(unsigned long)(s->cpu_x10%10));
-    else snprintf(str,sizeof(str),"V1 BUSY --");
-    hub_text(&c,28,info_y,str,1,WHITE);
-    if(s->heap_valid)snprintf(str,sizeof(str),"HEAP %lu KiB",(unsigned long)(s->heap_free/1024));
-    else snprintf(str,sizeof(str),"HEAP --");
-    hub_text(&c,28,info_y+20,str,1,MUTED);
-    if(s->rates_valid)snprintf(str,sizeof(str),"VIDEO SUB %lu.%lu/s",(unsigned long)(s->submit_x10/10),(unsigned long)(s->submit_x10%10));
-    else snprintf(str,sizeof(str),"VIDEO SUB --");
-    hub_text(&c,land?350:260,info_y,str,1,MUTED);
-    snprintf(str,sizeof(str),"DIM %u%% / %s",s->brightness,s->stream_alive?"STREAM LIVE":"STANDBY");
-    hub_text(&c,28,c.h-24,str,1,YELLOW);
-    if(s->flash>=HUB_VOL_DOWN&&s->flash<=HUB_CUSTOM&&(uint32_t)(now-s->flash_ms)<1500)
-        hub_text(&c,land?355:260,c.h-24,s->host_result==1?"REQUEST SENT":"USB UNAVAILABLE",1,YELLOW);
+    endfield_render_home(&c,now,material,NULL);
     settings(&c,now,settings_cache);
 }

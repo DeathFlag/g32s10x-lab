@@ -11,10 +11,14 @@
  * 相对 414720 字节的整帧可以忽略。
  */
 #include <stddef.h>
+#include <string.h>
+#include <stdio.h>
 
 #include "usb_display_osd.h"
+#include "usb_display_video_overlay.h"
 
 #include "usb_display_font.h"
+#include "ui/core/hub_draw.h"
 
 #define OSD_PAD_X       6U
 #define OSD_PAD_Y       4U
@@ -29,63 +33,18 @@
 #define OSD_ACCENT_Y    235U    /* 左侧竖条 */
 #define OSD_BG_Y        22U     /* 底色目标亮度 */
 
-/* ---------- 基础绘制 ---------- */
+#define OSD_MASK_W      (OSD_COLS * USB_DISPLAY_FONT_W + OSD_PAD_X * 2U + OSD_ACCENT_W)
+#define OSD_MASK_H      (OSD_LINES * OSD_LINE_H + OSD_PAD_Y * 2U)
 
-/** 把 [x0,x1) x [y0,y1) 直接置成固定亮度。 */
-static void osd_set_rect(uint8_t *y, uint32_t stride, uint32_t w, uint32_t h,
-                         uint32_t x0, uint32_t y0, uint32_t rw, uint32_t rh,
-                         uint8_t val)
-{
-    uint32_t x;
-    uint32_t yy;
-
-    if (x0 >= w || y0 >= h) {
-        return;
-    }
-    if ((x0 + rw) > w) {
-        rw = w - x0;
-    }
-    if ((y0 + rh) > h) {
-        rh = h - y0;
-    }
-
-    for (yy = 0U; yy < rh; yy++) {
-        uint8_t *row = y + (y0 + yy) * stride + x0;
-        for (x = 0U; x < rw; x++) {
-            row[x] = val;
-        }
-    }
-}
-
-/** 把一块区域向目标亮度压暗（不透明度 70%），做出半透明底板的效果。 */
-static void osd_dim_rect(uint8_t *y, uint32_t stride, uint32_t w, uint32_t h,
-                         uint32_t x0, uint32_t y0, uint32_t rw, uint32_t rh)
-{
-    uint32_t x;
-    uint32_t yy;
-
-    if (x0 >= w || y0 >= h) {
-        return;
-    }
-    if ((x0 + rw) > w) {
-        rw = w - x0;
-    }
-    if ((y0 + rh) > h) {
-        rh = h - y0;
-    }
-
-    for (yy = 0U; yy < rh; yy++) {
-        uint8_t *row = y + (y0 + yy) * stride + x0;
-        for (x = 0U; x < rw; x++) {
-            /* (3*src + 7*BG) / 10，纯整数，无浮点。 */
-            row[x] = (uint8_t)(((uint32_t)row[x] * 3U + OSD_BG_Y * 7U) / 10U);
-        }
-    }
-}
+_Static_assert(USB_DISPLAY_FONT_H <= OSD_LINE_H, "OSD glyph height must fit its line");
+/* Only the media worker draws OSD. Reuse the glyph mask across JPEG frames
+ * with identical text; each video byte in the box is written at most once. */
+static char cached_lines[OSD_LINES][OSD_LINE_MAX];
+static uint8_t mask[OSD_MASK_H][OSD_MASK_W];
+static uint8_t dimmed[256];
 
 /** 在 (px,py) 处画一个字符。 */
-static void osd_char(uint8_t *y, uint32_t stride, uint32_t w, uint32_t h,
-                     uint32_t px, uint32_t py, char ch)
+static void osd_char(uint32_t px, uint32_t py, char ch)
 {
     const uint8_t *glyph;
     uint32_t code = (uint32_t)(uint8_t)ch;
@@ -99,34 +58,23 @@ static void osd_char(uint8_t *y, uint32_t stride, uint32_t w, uint32_t h,
     for (ry = 0U; ry < USB_DISPLAY_FONT_H; ry++) {
         uint8_t bits = glyph[ry];
         uint32_t rx;
-        uint32_t yy = py + ry;
-        uint8_t *row;
-
-        if (yy >= h) {
-            break;
-        }
         if (bits == 0U) {
             continue;
         }
-        row = y + yy * stride;
+        uint8_t *row = mask[py + ry] + px;
         for (rx = 0U; rx < USB_DISPLAY_FONT_W; rx++) {
-            uint32_t xx = px + rx;
-            if (xx >= w) {
-                break;
-            }
             if ((bits & (uint8_t)(0x80U >> rx)) != 0U) {
-                row[xx] = OSD_FG_Y;
+                row[rx] = 0xffU;
             }
         }
     }
 }
 
 /** 画一串字符。 */
-static void osd_text(uint8_t *y, uint32_t stride, uint32_t w, uint32_t h,
-                     uint32_t px, uint32_t py, const char *s)
+static void osd_text(uint32_t px, uint32_t py, const char *s)
 {
-    while ((*s != '\0') && (px + USB_DISPLAY_FONT_W <= w)) {
-        osd_char(y, stride, w, h, px, py, *s);
+    while (*s != '\0') {
+        osd_char(px, py, *s);
         px += USB_DISPLAY_FONT_W;
         s++;
     }
@@ -204,7 +152,7 @@ void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
                           uint32_t w, uint32_t h,
                           const usb_display_osd_info_t *info)
 {
-    char lines[OSD_LINES][OSD_LINE_MAX];
+    char lines[OSD_LINES][OSD_LINE_MAX] = {{0}};
     uint32_t max_cols = 0U;
     uint32_t box_w;
     uint32_t box_h;
@@ -297,13 +245,274 @@ void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
         break;
     }
 
-    /* 底板压暗，左侧一条白色竖线做视觉锚点。 */
-    osd_dim_rect(y_plane, stride, w, h, x0, y0, box_w, box_h);
-    osd_set_rect(y_plane, stride, w, h, x0, y0, OSD_ACCENT_W, box_h, OSD_ACCENT_Y);
+    if (memcmp(cached_lines, lines, sizeof(lines)) != 0) {
+        for (i = 0U; i < 256U; i++) {
+            dimmed[i] = (uint8_t)((i * 3U + OSD_BG_Y * 7U) / 10U);
+        }
+        memcpy(cached_lines, lines, sizeof(lines));
+        memset(mask, 0, sizeof(mask));
+        /* Preserve the legacy text clipping on narrow planes. */
+        for (i = 0U; i < OSD_LINES; i++) {
+            osd_text(OSD_ACCENT_W + OSD_PAD_X, OSD_PAD_Y + i * OSD_LINE_H, lines[i]);
+        }
+    }
+    if (box_w > w - x0) box_w = w - x0;
+    if (box_h > h - y0) box_h = h - y0;
+    uint32_t glyph_end = box_w;
+    if (box_w < OSD_MASK_W && box_w > OSD_ACCENT_W + OSD_PAD_X) {
+        uint32_t text_end = OSD_ACCENT_W + OSD_PAD_X + max_cols * USB_DISPLAY_FONT_W;
+        if (box_w < text_end) {
+            glyph_end = OSD_ACCENT_W + OSD_PAD_X +
+                ((box_w - OSD_ACCENT_W - OSD_PAD_X) / USB_DISPLAY_FONT_W) * USB_DISPLAY_FONT_W;
+        }
+    }
+    for (uint32_t row = 0; row < box_h; row++) {
+        uint8_t *dst = y_plane + (y0 + row) * stride + x0;
+        for (uint32_t x = 0; x < box_w; x++) {
+            if (x < OSD_ACCENT_W) dst[x] = OSD_ACCENT_Y;
+            else if (x < glyph_end && mask[row][x]) dst[x] = OSD_FG_Y;
+            else dst[x] = dimmed[dst[x]];
+        }
+    }
+}
 
-    for (i = 0U; i < OSD_LINES; i++) {
-        uint32_t ty = y0 + OSD_PAD_Y + i * OSD_LINE_H;
-        uint32_t tx = x0 + OSD_ACCENT_W + OSD_PAD_X;
-        osd_text(y_plane, stride, w, h, tx, ty, lines[i]);
+static unsigned packed_bytes(fb_pixel_format_t format)
+{
+    return format==FB_PIXEL_FORMAT_RGB565?2U:4U;
+}
+
+fb_layer_config_t usb_video_patch_view(const fb_layer_config_t *frame,usb_display_rect_t r,const void *data)
+{
+    fb_layer_config_t patch={.format=frame->format,.width=r.width,.height=r.height};
+    uint8_t *bytes=(uint8_t *)data;
+    if(frame->format==FB_PIXEL_FORMAT_NV12){
+        patch.y.addr=bytes;
+        patch.uv.addr=bytes+(unsigned)r.width*r.height;
+        patch.y.stride_bytes=patch.uv.stride_bytes=r.width;
+    }else{
+        patch.rgb.addr=bytes;
+        patch.rgb.stride_bytes=r.width*packed_bytes(frame->format);
+    }
+    return patch;
+}
+
+static void patch_rows(uint8_t *plane,unsigned stride,uint8_t *data,unsigned bytes,unsigned rows,bool restore)
+{
+    for(unsigned row=0;row<rows;row++){
+        if(restore)memcpy(plane,data,bytes);
+        else memcpy(data,plane,bytes);
+        plane+=stride;
+        data+=bytes;
+    }
+}
+
+static void transfer_patch(const fb_layer_config_t *frame,usb_display_rect_t r,void *data,bool restore)
+{
+    if(!r.width||!r.height)return;
+    fb_layer_config_t patch=usb_video_patch_view(frame,r,data);
+    if(frame->format==FB_PIXEL_FORMAT_NV12){
+        uint8_t *y=(uint8_t *)frame->y.addr+(unsigned)r.y*frame->y.stride_bytes+r.x;
+        uint8_t *uv=(uint8_t *)frame->uv.addr+(unsigned)(r.y/2)*frame->uv.stride_bytes+r.x;
+        patch_rows(y,frame->y.stride_bytes,patch.y.addr,r.width,r.height,restore);
+        patch_rows(uv,frame->uv.stride_bytes,patch.uv.addr,r.width,r.height/2,restore);
+    }else{
+        uint8_t *rgb=(uint8_t *)frame->rgb.addr+(unsigned)r.y*frame->rgb.stride_bytes+r.x*packed_bytes(frame->format);
+        patch_rows(rgb,frame->rgb.stride_bytes,patch.rgb.addr,patch.rgb.stride_bytes,r.height,restore);
+    }
+}
+
+void usb_video_patch_save(const fb_layer_config_t *frame,usb_display_rect_t r,void *data)
+{
+    transfer_patch(frame,r,data,false);
+}
+
+void usb_video_patch_restore(const fb_layer_config_t *frame,usb_display_rect_t r,const void *data)
+{
+    transfer_patch(frame,r,(void *)data,true);
+}
+
+enum { TOAST_CLEAR,TOAST_FILL,TOAST_RIM,TOAST_INK,TOAST_ACCENT,TOAST_TRACK,TOAST_COLORS };
+typedef struct {
+    uint32_t rgb;
+    uint16_t rgb565,opacity;
+    uint8_t y,u,v;
+} toast_color_t;
+static struct {
+    usb_display_rect_t rect;
+    uint32_t revision;
+    uint8_t action,value,rotation;
+    bool brass;
+    unsigned opacity;
+    uint8_t pixels[USB_TOAST_WIDTH*USB_TOAST_HEIGHT];
+    toast_color_t colors[TOAST_COLORS];
+} toast;
+
+static int toast_inset(int y,int radius,bool brass)
+{
+    int near=y<USB_TOAST_HEIGHT/2?y:USB_TOAST_HEIGHT-1-y;
+    int dy=radius-1-near;
+    if(dy<=0)return 0;
+    if(!brass)return dy;
+    return radius-(int)hub_isqrt((uint32_t)(radius*radius-dy*dy));
+}
+
+static void draw_toast_mask(const hub_ui_t *s)
+{
+    static uint8_t logical[USB_TOAST_HEIGHT][USB_TOAST_WIDTH];
+    memset(logical,0,sizeof(logical));
+    int radius=toast.brass?16:13;
+    for(int y=0;y<USB_TOAST_HEIGHT;y++){
+        int inset=toast_inset(y,radius,toast.brass);
+        int above=toast_inset(y>0?y-1:y,radius,toast.brass);
+        int below=toast_inset(y<USB_TOAST_HEIGHT-1?y+1:y,radius,toast.brass);
+        int inner=(above>below?above:below)+1;
+        for(int x=inset;x<USB_TOAST_WIDTH-inset;x++){
+            bool rim=y<=1||y>=USB_TOAST_HEIGHT-2||x<=inner||x>=USB_TOAST_WIDTH-1-inner;
+            logical[y][x]=rim?TOAST_RIM:TOAST_FILL;
+        }
+    }
+
+    char label[16];
+    bool level=toast.action==HUB_VOL_UP||toast.action==HUB_VOL_DOWN||
+               toast.action==HUB_DIM_UP||toast.action==HUB_DIM_DOWN;
+    if(level){
+        bool vol=toast.action==HUB_VOL_UP||toast.action==HUB_VOL_DOWN;
+        snprintf(label,sizeof(label),"%s %u%%",vol?"VOL":"DIM",toast.value);
+    }else{
+        const char *text=toast.action==HUB_MUTE?(toast.value?"MUTE ON":"MUTE OFF"):
+                         toast.action==HUB_NEXT?"NEXT TRACK":toast.action==HUB_PREV?"PREV TRACK":
+                         toast.value?"ORB OFF":"ORB ON";
+        snprintf(label,sizeof(label),"%s",text);
+    }
+    int left=30,top=level?7:13;
+    for(unsigned i=0;label[i];i++){
+        const uint8_t *glyph=s_osd_font[(unsigned char)label[i]-USB_DISPLAY_FONT_FIRST];
+        for(unsigned y=0;y<USB_DISPLAY_FONT_H;y++)
+            for(unsigned x=0;x<USB_DISPLAY_FONT_W;x++)
+                if(glyph[y]&(0x80U>>x))logical[top+y][left+i*USB_DISPLAY_FONT_W+x]=TOAST_INK;
+    }
+    for(int y=15;y<26;y++)for(int x=15;x<22;x++)
+        if(toast.brass?(x-18)*(x-18)+(y-20)*(y-20)<=13:(x-15)+(y-15)>=4)
+            logical[y][x]=TOAST_ACCENT;
+    if(level){
+        int filled=(USB_TOAST_WIDTH-48)*toast.value/100;
+        for(int y=31;y<35;y++)
+            for(int x=0;x<USB_TOAST_WIDTH-48;x++)
+                logical[y][24+x]=x<filled?TOAST_ACCENT:TOAST_TRACK;
+    }
+
+    int w,h;
+    hub_ui_size(s,&w,&h);
+    (void)h;
+    int ox=((w-USB_TOAST_WIDTH)/2)&~1,oy=14;
+    int x0,y0,x1,y1;
+    hub_ui_to_panel(s,ox,oy,&x0,&y0);
+    hub_ui_to_panel(s,ox+USB_TOAST_WIDTH-1,oy+USB_TOAST_HEIGHT-1,&x1,&y1);
+    toast.rect=(usb_display_rect_t){x0<x1?x0:x1,y0<y1?y0:y1,
+                                   s->rotation&1?USB_TOAST_HEIGHT:USB_TOAST_WIDTH,
+                                   s->rotation&1?USB_TOAST_WIDTH:USB_TOAST_HEIGHT};
+    for(int y=0;y<USB_TOAST_HEIGHT;y++)for(int x=0;x<USB_TOAST_WIDTH;x++){
+        int px,py;
+        hub_ui_to_panel(s,ox+x,oy+y,&px,&py);
+        toast.pixels[(py-toast.rect.y)*toast.rect.width+px-toast.rect.x]=logical[y][x];
+    }
+}
+
+uint32_t usb_display_toast_prepare(const hub_ui_t *s,uint8_t action,uint8_t value,unsigned opacity,bool brass)
+{
+    if(!action||!opacity)return 0;
+    /* Firmware scanout is fixed at the native panel size. Keep the patch
+     * even after a 90 degree transform, including its UV origin. */
+    if(s->panel_w!=480||s->panel_h!=854)return 0;
+    if(value>100)value=100;
+    bool shape=toast.action!=action||toast.value!=value||toast.rotation!=s->rotation||toast.brass!=brass;
+    if(shape){
+        toast.action=action;
+        toast.value=value;
+        toast.rotation=s->rotation;
+        toast.brass=brass;
+        draw_toast_mask(s);
+    }
+    if(shape||toast.opacity!=opacity){
+        static const uint32_t colors[2][TOAST_COLORS]={
+            {0,0x101e1b,0x97a460,0xe5e8d9,0xe2ea36,0x38483d},
+            {0,0x211711,0xbc935d,0xf2ddaf,0xeab46b,0x554333},
+        };
+        static const unsigned alpha[TOAST_COLORS]={0,218,240,256,256,224};
+        for(unsigned i=0;i<TOAST_COLORS;i++){
+            uint32_t rgb=colors[brass][i];
+            int r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;
+            toast.colors[i]=(toast_color_t){.rgb=rgb,.rgb565=(uint16_t)((r>>3)<<11|(g>>2)<<5|(b>>3)),
+                .opacity=(uint16_t)(opacity*alpha[i]/256),
+                .y=(uint8_t)(16+((66*r+129*g+25*b+128)>>8)),
+                .u=(uint8_t)(128+((-38*r-74*g+112*b+128)>>8)),
+                .v=(uint8_t)(128+((112*r-94*g-18*b+128)>>8))};
+        }
+        toast.opacity=opacity;
+        if(!++toast.revision)toast.revision++;
+    }
+    return toast.revision;
+}
+
+usb_display_rect_t usb_display_toast_bounds(void)
+{
+    return toast.rect;
+}
+
+static uint8_t toast_blend8(uint8_t back,uint8_t ink,unsigned opacity)
+{
+    return (uint8_t)(((256-opacity)*back+opacity*ink+128)>>8);
+}
+
+static void toast_nv12(const fb_layer_config_t *frame,usb_display_rect_t r)
+{
+    for(unsigned row=0;row<r.height;row+=2){
+        uint8_t *a=(uint8_t *)frame->y.addr+(r.y+row)*frame->y.stride_bytes+r.x;
+        uint8_t *b=a+frame->y.stride_bytes;
+        uint8_t *uv=(uint8_t *)frame->uv.addr+((r.y+row)/2)*frame->uv.stride_bytes+r.x;
+        const uint8_t *m=toast.pixels+row*r.width,*n=m+r.width;
+        for(unsigned x=0;x<r.width;x+=2){
+            if(!(m[x]|m[x+1]|n[x]|n[x+1]))continue;
+            const toast_color_t p=toast.colors[m[x]],q=toast.colors[m[x+1]];
+            if(m[x])a[x]=toast_blend8(a[x],p.y,p.opacity);
+            if(m[x+1])a[x+1]=toast_blend8(a[x+1],q.y,q.opacity);
+            if(n[x])b[x]=toast_blend8(b[x],toast.colors[n[x]].y,toast.colors[n[x]].opacity);
+            if(n[x+1])b[x+1]=toast_blend8(b[x+1],toast.colors[n[x+1]].y,toast.colors[n[x+1]].opacity);
+            /* A UV sample covers all four luma pixels. Average the four
+             * premultiplied chroma contributions, including clear corners. */
+            const toast_color_t t=toast.colors[n[x]],v=toast.colors[n[x+1]];
+            unsigned alpha=p.opacity+q.opacity+t.opacity+v.opacity;
+            uv[x]=(uint8_t)(((1024-alpha)*uv[x]+p.opacity*p.u+q.opacity*q.u+t.opacity*t.u+v.opacity*v.u+512)>>10);
+            uv[x+1]=(uint8_t)(((1024-alpha)*uv[x+1]+p.opacity*p.v+q.opacity*q.v+t.opacity*t.v+v.opacity*v.v+512)>>10);
+        }
+    }
+}
+
+void usb_display_toast_draw(const fb_layer_config_t *frame)
+{
+    usb_display_rect_t r=toast.rect;
+    if(!usb_display_rect_valid(&r,frame->width,frame->height,100))return;
+    if(frame->format==FB_PIXEL_FORMAT_NV12){
+        toast_nv12(frame,r);
+        return;
+    }
+    for(unsigned y=0;y<r.height;y++){
+        uint8_t *row=(uint8_t *)frame->rgb.addr+(r.y+y)*frame->rgb.stride_bytes;
+        for(unsigned x=0;x<r.width;x++){
+            unsigned index=toast.pixels[y*r.width+x];
+            if(!index)continue;
+            const toast_color_t *color=&toast.colors[index];
+            unsigned px=r.x+x;
+            if(frame->format==FB_PIXEL_FORMAT_RGB565){
+                uint16_t *p=(uint16_t *)row+px;
+                *p=hub_blend(*p,color->rgb565,color->opacity);
+            }else{
+                uint32_t *p=(uint32_t *)row+px,v=*p,rgb=color->rgb;
+                uint32_t red=toast_blend8((uint8_t)(v>>16),(uint8_t)(rgb>>16),color->opacity);
+                uint32_t green=toast_blend8((uint8_t)(v>>8),(uint8_t)(rgb>>8),color->opacity);
+                uint32_t blue=toast_blend8((uint8_t)v,(uint8_t)rgb,color->opacity);
+                *p=(v&0xff000000U)|(red<<16)|(green<<8)|blue;
+            }
+        }
     }
 }

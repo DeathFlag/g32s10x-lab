@@ -1,4 +1,6 @@
+#define HUB_THEME_PROVIDER endfield_
 #include "ui/hub_theme.h"
+#include "style.h"
 void hub_theme_settings_rect(const hub_ui_t *s,hub_rect_t *r)
 {
     int w,h;hub_ui_size(s,&w,&h);
@@ -11,6 +13,19 @@ void hub_theme_slider_rect(const hub_ui_t *s,bool volume,hub_rect_t *r)
     int x=p.x+(p.w-2*bw-gap)/2+(volume?0:bw+gap);
     *r=(hub_rect_t){x,p.y+98,bw,p.h-194};
 }
+
+int endfield_settings_options(const hub_ui_t *s,hub_button_t out[2])
+{
+    hub_rect_t p;
+    hub_theme_settings_rect(s,&p);
+    int n=0,x=p.x+p.w/2;
+#if HUB_THEME_BUNDLE
+    out[n++]=(hub_button_t){x-161,p.y+72,154,22,HUB_THEME_SWITCH,"THEME / AETHER"};
+#endif
+    out[n++]=(hub_button_t){x+7,p.y+72,154,22,HUB_ORB_TOGGLE,
+                            s->orb_hidden?"ORB / OFF":"ORB / ON"};
+    return n;
+}
 int hub_theme_buttons(const hub_ui_t *s,hub_button_t out[16])
 {
     int w,h,n=0;hub_ui_size(s,&w,&h);
@@ -18,7 +33,7 @@ int hub_theme_buttons(const hub_ui_t *s,hub_button_t out[16])
         hub_rect_t p;hub_ui_settings_rect(s,&p);
         out[n++]=(hub_button_t){p.x+p.w-66,p.y+16,44,40,HUB_SETTINGS_CLOSE,"X"};
         out[n++]=(hub_button_t){p.x+28,p.y+p.h-56,p.w-56,36,HUB_MUTE,"MUTE"};
-        return n;
+        return n+endfield_settings_options(s,out+n);
     }
     bool land=w>h;int left=land?350:30,top=land?144:386;
     int gap=land?8:12,bw=(w-left-30-gap)/2,bh=land?52:64;
