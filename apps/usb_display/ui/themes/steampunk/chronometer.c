@@ -19,7 +19,7 @@ static steam_clock_time_t clock_angles(uint32_t seconds,uint32_t elapsed)
 
 steam_clock_time_t steam_clock_time(const hub_ui_t *s,uint32_t now)
 {
-    return s->clock_valid?clock_angles(s->clock_seconds,now-s->clock_at_ms):(steam_clock_time_t){0};
+    return s->clock_valid?clock_angles(s->clock_seconds,(uint32_t)(hub_clock_elapsed(s,now)%86400000U)):(steam_clock_time_t){0};
 }
 
 steam_clock_time_t steam_clock_display_time(const hub_ui_t *s,uint32_t now)
@@ -116,7 +116,19 @@ static void enamel_and_bezel(hub_canvas_t *canvas,const steam_layout_t *l,int ri
             unsigned coverage=256;
             if(d2<body2){
                 int warmth=hub_clampi(d2*glow_rate/128+dy/2,0,175);
-                color=steam_mix(0xf3eddc,0xd8c8a6,(unsigned)warmth);
+                color=steam_mix(0xf6efdc,0xd9c39d,(unsigned)warmth);
+                /* Soft dial well and a curved highlight below the crystal.
+                 * Only evaluate the outer crescent when building the dial. */
+                int depth=(body2-d2)/porcelain;
+                if(depth<28){
+                    int shade=hub_clampi(95-depth*4-(dx+dy)/6,0,120);
+                    color=steam_mix(color,0x644a31,(unsigned)shade);
+                }
+                if(dx+dy< -porcelain){
+                    int arc=abs(depth-14);
+                    unsigned shine=(unsigned)hub_clampi(146-arc*12,0,146);
+                    color=steam_mix(color,0xfffefa,shine);
+                }
                 color=steam_mix(color,steam_grain(x,y)&128U?0xfff9ed:0x9d8466,steam_grain(x,y)>>4);
             }else if(d2<=outside2){
                 int length=(int)hub_isqrt((uint32_t)d2*256U);
@@ -161,14 +173,20 @@ void steam_clock_face(hub_canvas_t *c)
     static const char *const hours[]={"XII","I","II","III","IV","V","VI","VII","VIII","IX","X","XI"};
     const steam_layout_t *l=steam_layout(c->s);
     int x=l->clock_x,y=l->clock_y,r=l->clock_r, rim=r*14/100;
-    int track=r-rim-8, major=r/15, numeral=track-major-r/11;
+    int track=r-rim-8, major=r/17, numeral=track-major-r/9;
     enamel_and_bezel(c,l,rim);
-    hub_ring_aa(c,x,y,(unsigned)track*256U,170,0x392e24);
-    hub_ring_aa(c,x,y,(unsigned)(track-major)*256U,122,0x615243);
+    hub_canvas_t engine=*c;
+    engine.opacity=c->opacity*64/256;
+    for(int i=0;i<6;i++){
+        unsigned radius=(unsigned)(r*48/100-i*2);
+        hub_ring_aa(&engine,x,y,radius*256U+96,160,0xaf8853);
+    }
+    hub_ring_aa(c,x,y,(unsigned)track*256U+128,218,0x392e24);
+    hub_ring_aa(c,x,y,(unsigned)(track-major)*256U+96,174,0x615243);
     for(unsigned i=0;i<60;i++){
         bool hour=i%5==0;
         unsigned angle=i*65536U/60U;
-        tick(c,x,y,track-major,track,angle,hour?505:225,hour?0x241a13:0x524438);
+        tick(c,x,y,track-major,track,angle,hour?564:230,hour?0x26180e:0x665137);
         if(hour){
             bool six=i==30;
             /* Give the two neighbors of the opening their own engraving
@@ -176,13 +194,14 @@ void steam_clock_face(hub_canvas_t *c)
             unsigned inscription=angle;
             if(i==25)inscription-=780U;
             if(i==35)inscription+=1140U;
-            hub_point_q8_t p=steam_polar(x,y,numeral+(six?r/28:0),inscription);
+            hub_point_q8_t p=steam_polar(x,y,six?track-major-r/15:numeral,inscription);
             unsigned tangent=inscription>16384U&&inscription<49152U?inscription+32768U:inscription;
-            steam_roman(c,(p.x+128)/256,(p.y+128)/256,hours[i/5],six?r*9/100:r*15/100,tangent);
+            steam_roman(c,(p.x+128)/256,(p.y+128)/256,hours[i/5],six?r*8/100:r*13/100,tangent);
         }
     }
-    steam_engrave(c,x,y-r*47/100,"AETHER",r/15,3,0,0x3e2b20);
-    steam_engrave(c,x,y-r*47/100+r/15,"CHRONOMETER",r/22,1,0,0x48372b);
+    int name_y=y-r*39/100;
+    steam_engrave(c,x,name_y,"AETHER",r>150?15:12,3,0,0x291a11);
+    steam_engrave(c,x,name_y+(r>150?16:14),"CHRONOMETER",r>150?11:10,r>150?1:0,0,0x38261b);
     for(unsigned i=0;i<4;i++){
         hub_point_q8_t p=steam_polar(x,y,r-rim/2-1,i*16384U);
         steam_screw(c,(p.x+128)/256,(p.y+128)/256,r/31,2900U+i*3400U,false);
@@ -329,6 +348,8 @@ void steam_clock_hands(hub_canvas_t *c,uint32_t now)
     hub_ring_aa(c,x,y,7*256,220,0xe6bf73);
     hub_disk_aa(c,x,y,5*256,0x213343);
     hub_ring_aa(c,x,y,3*256,230,0xe0a863);
+    hub_disk_aa(c,x,y,420,0xe2b36b);
+    hub_line_aa(c,x-3,y-5,x-5,y-3,300,0xffefb6);
     hub_pixel(c,x-2,y-3,0xffe7b5);
 }
 

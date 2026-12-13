@@ -10,12 +10,12 @@ static const steam_layout_t layouts[2] = {
     {
         .clock_x=240, .clock_y=237, .clock_r=191,
         .aperture={190,299,101,63}, .mechanism={13,34,63,75},
-        .gauges={28,454,424,34}, .footer_y=778,
+        .gauges={28,454,424,34}, .footer_y=HUB_THEME_BUNDLE?744:778,
         .gauge_x={101,240,379}
     },{
         .clock_x=211, .clock_y=153, .clock_r=141,
         .aperture={174,195,75,48}, .mechanism={10,27,60,72},
-        .gauges={423,143,400,34}, .title_x=623, .title_y=67, .footer_y=420,
+        .gauges={423,HUB_THEME_BUNDLE?125:158,400,34}, .title_x=623, .title_y=54, .footer_y=420,
         .gauge_x={478,620,752}
     }
 };
@@ -25,53 +25,70 @@ static const hub_button_t buttons[2][STEAM_BUTTONS] = {
         {24,516,92,54,HUB_PREV,"上一首"},{125,516,230,54,HUB_PLAY,"播放暂停"},{364,516,92,54,HUB_NEXT,"下一首"},
         {24,583,101,56,HUB_FILES,"文件管理"},{134,583,101,56,HUB_NOTES,"记事本"},
         {244,583,101,56,HUB_CALC,"计算器"},{354,583,102,56,HUB_MUSIC,"音乐空间"},
-        {24,654,234,58,HUB_SETTINGS,"副屏设置"},{270,654,186,58,HUB_RETURN,"返回投屏"}
+        {24,654,234,58,HUB_SETTINGS,"副屏设置"},{270,654,186,58,HUB_RETURN,"返回投屏"},
+#if HUB_THEME_BUNDLE
+        {112,772,256,56,HUB_THEME_SWITCH,"ENDFIELD"}
+#endif
     },{
         {421,243,91,52,HUB_PREV,"上一首"},{520,243,202,52,HUB_PLAY,"播放暂停"},{730,243,100,52,HUB_NEXT,"下一首"},
         {421,313,96,62,HUB_FILES,"文件管理"},{525,313,95,62,HUB_NOTES,"记事本"},
         {628,313,96,62,HUB_CALC,"计算器"},{732,313,98,62,HUB_MUSIC,"音乐空间"},
-        {30,313,194,62,HUB_SETTINGS,"副屏设置"},{236,313,167,62,HUB_RETURN,"返回投屏"}
+        {30,313,194,62,HUB_SETTINGS,"副屏设置"},{236,313,167,62,HUB_RETURN,"返回投屏"},
+#if HUB_THEME_BUNDLE
+        {506,172,234,54,HUB_THEME_SWITCH,"ENDFIELD"}
+#endif
     }
 };
 
-static const hub_rect_t modals[2] = {{33,166,414,525},{144,41,566,398}};
-static const hub_rect_t mutes[2] = {{76,613,328,51},{249,365,356,48}};
-static const hub_rect_t sliders[2][2] = {
-    {{120,268,95,268},{264,268,95,268}}, {{290,125,90,192},{474,125,90,192}}
-};
+/* Both settings rows have a full-height hit area. A single-theme
+ * regulator closes up around the same scale and switches. */
+#if HUB_THEME_BUNDLE
+static const hub_rect_t modals[2] = {{33,150,414,554},{144,12,566,456}};
+#else
+static const hub_rect_t modals[2] = {{33,182,414,490},{144,44,566,392}};
+#endif
 
 const steam_layout_t *steam_layout(const hub_ui_t *s){return &layouts[s->rotation & 1];}
 const hub_button_t *steam_home_buttons(const hub_ui_t *s){return buttons[s->rotation & 1];}
-hub_rect_t steam_mute_rect(const hub_ui_t *s){return mutes[s->rotation & 1];}
 void hub_theme_settings_rect(const hub_ui_t *s,hub_rect_t *r){*r=modals[s->rotation & 1];}
-void hub_theme_slider_rect(const hub_ui_t *s,bool volume,hub_rect_t *r){*r=sliders[s->rotation & 1][volume?0:1];}
+
+void hub_theme_slider_rect(const hub_ui_t *s,bool volume,hub_rect_t *r)
+{
+    bool land=s->rotation&1;
+    int y=modals[land].y+85+64*HUB_THEME_BUNDLE;
+    *r=land?(hub_rect_t){volume?287:473,y,94,172}:(hub_rect_t){volume?120:265,y,95,268};
+}
 
 hub_rect_t steam_close_rect(const hub_ui_t *s)
 {
     hub_rect_t p=modals[s->rotation & 1];
-    return (hub_rect_t){p.x+p.w-67,p.y+15,41,41};
+    return (hub_rect_t){p.x+p.w-75,p.y+16,48,48};
 }
 
-int steam_settings_options(const hub_ui_t *s,hub_button_t out[2])
+hub_rect_t steam_segment(const hub_ui_t *s,bool current)
 {
-    bool land=(s->rotation&1)!=0;
-    int n=0;
-#if HUB_THEME_BUNDLE
-    out[n++]=land?(hub_button_t){172,204,62,36,HUB_THEME_SWITCH,"ENDFIELD"}:
-                   (hub_button_t){102,580,128,26,HUB_THEME_SWITCH,"ENDFIELD"};
-#endif
-    out[n++]=land?(hub_button_t){621,204,62,36,HUB_ORB_TOGGLE,s->orb_hidden?"ORB OFF":"ORB ON"}:
-                   (hub_button_t){250,580,128,26,HUB_ORB_TOGGLE,s->orb_hidden?"ORB OFF":"ORB ON"};
-    return n;
+    hub_rect_t p=modals[s->rotation & 1];
+    return (hub_rect_t){p.x+p.w/2+(current?-179:3),p.y+79,176,52};
+}
+
+hub_rect_t steam_mute_rect(const hub_ui_t *s)
+{
+    hub_rect_t p=modals[s->rotation & 1];
+    return (hub_rect_t){p.x+p.w/2-179,p.y+p.h-78,175,54};
 }
 
 int hub_theme_buttons(const hub_ui_t *s,hub_button_t out[16])
 {
     if(s->settings){
-        hub_rect_t close=steam_close_rect(s), mute=steam_mute_rect(s);
+        hub_rect_t close=steam_close_rect(s),mute=steam_mute_rect(s);
         out[0]=(hub_button_t){close.x,close.y,close.w,close.h,HUB_SETTINGS_CLOSE,"关闭"};
-        out[1]=(hub_button_t){mute.x,mute.y,mute.w,mute.h,HUB_MUTE,"静音切换"};
-        return 2+steam_settings_options(s,out+2);
+        out[1]=(hub_button_t){mute.x,mute.y,mute.w,mute.h,HUB_MUTE,"静音"};
+        out[2]=(hub_button_t){mute.x+183,mute.y,mute.w,mute.h,HUB_ORB_TOGGLE,"浮球"};
+#if HUB_THEME_BUNDLE
+        hub_rect_t b=steam_segment(s,false);
+        out[3]=(hub_button_t){b.x,b.y,b.w,b.h,HUB_THEME_SWITCH,"ENDFIELD"};
+#endif
+        return 3+HUB_THEME_BUNDLE;
     }
     memcpy(out,steam_home_buttons(s),sizeof(buttons[0]));
     return STEAM_BUTTONS;

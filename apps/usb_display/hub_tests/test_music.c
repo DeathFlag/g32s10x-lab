@@ -121,8 +121,56 @@ static void state(uint32_t seq,uint32_t pos,uint32_t now,unsigned flags)
     uint8_t p[49]={0xaf,0x70,4,1};put32(p+4,seq);put32(p+8,pos);put32(p+12,150000);p[16]=(uint8_t)flags;
     for(unsigned i=0;i<32;i++)p[17+i]=(uint8_t)(40+i*6);assert(hub_music_receive(p,49,now,NULL,NULL));
 }
+static void expiry_contract(void)
+{
+    hub_ui_t s;hub_ui_init(&s,480,854);hub_ui_action(&s,HUB_MUSIC,0);
+    uint32_t bytes;
+    uint8_t *blob=make_asset(0,&bytes);
+    hub_music_frame_t a,b;
+    hub_music_reset();
+    s.spectrum_local=true;s.spectrum[7]=240;
+    hub_music_prepare(&s,20,&a);
+    assert(a.message==4&&a.status==5&&!a.playing&&a.line<0&&a.bars[7]>8);
+    assert(upload(blob,bytes,10,false));
+    state(10,5100,300,15);hub_music_prepare(&s,300,&a);
+    assert(a.backdrop&&a.playing&&a.line==1&&a.duration_sec==150);
+    hub_music_prepare(&s,2301,&b);
+    assert(!b.backdrop&&!b.playing&&b.line<0&&!b.elapsed_sec&&!b.duration_sec&&!b.progress);
+    assert(hub_music_changed(&a,&b)&&b.bars[7]>8&&hub_music_memory()==bytes);
+    hub_music_prepare(&s,4400,&b);assert(!b.backdrop&&b.status==5);
+    state(10,5100,4400,15);hub_music_prepare(&s,4401,&b);
+    assert(!b.backdrop&&b.line<0); /* reused number without re-upload */
+    hub_music_reset();assert(upload(blob,bytes,10,false));
+    state(10,5100,300,15);hub_music_prepare(&s,301,&a);
+    state(11,0,302,15);hub_music_prepare(&s,303,&b);
+    assert(a.backdrop&&!b.backdrop&&b.line<0&&hub_music_changed(&a,&b));
+    uint8_t old[49]={0xaf,0x70,4,1,10};
+    assert(!hub_music_receive(old,sizeof(old),304,NULL,NULL));
+    hub_music_invalidate();state(10,8000,330,15);hub_music_prepare(&s,331,&b);
+    assert(!b.backdrop&&!b.local);
+    hub_music_invalidate();
+    hub_verse_t rows[]={{50,"one"},{1000,"two"}};
+    hub_local_song_t cue={.id=3,.pos_ms=710,.length_ms=2000,.offset_ms=300,.count=2,.verses=rows};
+    hub_music_local(&cue);hub_music_prepare(&s,400,&a);
+    assert(a.local&&a.line==1&&!a.playing&&!a.backdrop&&a.duration_sec==2);
+    state(11,5000,410,14);hub_music_prepare(&s,420,&b);
+    assert(!b.local&&!b.backdrop&&b.line<0&&!b.playing);
+    hub_music_prepare(&s,2411,&b);assert(b.local&&b.line==1);
+    cue.synced=true;cue.playing=true;cue.clock_valid=true;cue.revision++;
+    hub_music_local(&cue);hub_music_prepare(&s,2412,&b);
+    assert(b.local&&b.synced&&b.playing&&b.line==1&&b.progress);
+    cue.playing=false;cue.pos_ms=0;cue.length_ms=0;
+    hub_music_local(&cue);hub_music_prepare(&s,2413,&b);
+    assert(b.synced&&!b.playing&&!b.progress&&!b.duration_sec);
+    cue.clock_valid=false;hub_music_local(&cue);hub_music_prepare(&s,2414,&b);
+    assert(b.line<0&&!b.progress);
+    hub_music_local(NULL);hub_music_prepare(&s,2420,&b);assert(!b.local&&b.line<0);
+    hub_music_reset();free(blob);
+    puts("Source PASS: local, timeout 2001/4100, cache lifetime, cut, reorder, reuse and independent estimate");
+}
 int main(int argc,char **argv)
 {
+    expiry_contract();
     unsigned pixels=480*854;
     uint16_t (*ring)[480*854]=malloc(3*480*854*2);
     uint16_t *mem=malloc((pixels+2)*2);assert(mem&&ring);mem[0]=0xabc1;mem[pixels+1]=0xdef2;
@@ -137,6 +185,7 @@ int main(int argc,char **argv)
         hub_ui_t s;hub_ui_init(&s,480,854);s.rotation=(uint8_t)rotation;hub_ui_action(&s,HUB_MUSIC,500);
         assert(s.music&&s.home&&s.user_home&&!s.settings);
         hub_button_t buttons[16];int n=hub_ui_buttons(&s,buttons);assert(n==5);
+        for(int i=0;i<n;i++)assert(buttons[i].h>=44);
         for(int i=0;i<n;i++)assert(hub_ui_hit(&s,buttons[i].x+buttons[i].w/2,buttons[i].y+buttons[i].h/2)==buttons[i].action);
         sprite_contract(&s,blob+16+pixels*2);
         hub_music_frame_t previous[3]={0};
@@ -173,7 +222,7 @@ int main(int argc,char **argv)
     }
     hub_music_reset();assert(!hub_music_memory());
     if(argc==3){
-        FILE *f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);assert(n>0&&n<=HUB_MUSIC_LIMIT);
+        FILE *f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);assert(n>0&&(unsigned long)n<=HUB_MUSIC_LIMIT);
         uint8_t *blob=malloc((size_t)n);assert(blob&&fread(blob,1,(size_t)n,f)==(size_t)n);fclose(f);assert(upload(blob,(uint32_t)n,123,false));
         hub_ui_t s;hub_ui_init(&s,480,854);s.rotation=blob[4];hub_ui_action(&s,HUB_MUSIC,1000);state(123,12000,1000,15);hub_ui_render(&s,mem+1,1400);
         f=fopen(argv[2],"wb");assert(f);assert(fwrite(mem+1,2,pixels,f)==pixels);fclose(f);free(blob);hub_music_reset();

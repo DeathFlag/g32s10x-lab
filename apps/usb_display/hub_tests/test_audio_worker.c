@@ -114,7 +114,16 @@ static void reset(unsigned scenario)
 int main(void)
 {
     const struct uac1_params *p=usb_display_audio_params();
-    assert(p->p_chmask==3&&p->p_ssize==2&&p->p_srate_num==1&&p->p_srates[0]==48000&&!p->c_chmask&&!p->p_feature);
+    assert(p->p_chmask==3&&p->p_ssize==2&&p->p_srate_num==1&&p->p_srates[0]==48000&&!p->c_chmask&&p->p_feature==3&&p->p_feature_callback);
+    uint8_t pair[2]={0,0};
+    assert(master_control(2,0x82,pair,2)==2&&pair[1]==206);
+    assert(master_control(2,0x84,pair,2)==2&&pair[0]==128&&!pair[1]);
+    pair[0]=128;pair[1]=250;
+    assert(master_control(2,1,pair,2)==2&&master_db==-1408);
+    assert(master_control(1,1,pair,1)<0);
+    pair[0]=1;assert(master_control(1,1,pair,1)==1&&gain_target(master_db,master_muted)==0);
+    pair[0]=0;assert(master_control(1,1,pair,1)==1&&master_db==-1408);
+    usb_display_gain_set(100);assert(gain_target(master_db,false)==32768);
     assert(p->start_playback_callback(44100)<0&&!request.wanted);
     reset(0);task_fail=1;assert(usb_display_audio_start()==IM_ERR_NO_MEMORY&&!worker);task_fail=0;
     reset(99);worker=(void*)1;status.running=true;status.warming=true;status.error=0;request.exit=false;

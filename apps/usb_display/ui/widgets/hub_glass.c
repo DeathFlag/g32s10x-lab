@@ -8,7 +8,6 @@
 #define FROST_PAD 12
 #define FROST_RADIUS 4
 #define FROST_W 168
-#define FROST_H 152
 /* Settings and the native video thumbnail reuse the same scratch sequentially. */
 #define FROST_PIXELS (HUB_BACK_W*HUB_BACK_H)
 #define FROST_ROW_W 560
@@ -109,7 +108,7 @@ static void expand_frost_row(uint32_t *out,int width,int sy,int stride)
 static int frost_filter(hub_canvas_t *c,hub_rect_t p,unsigned shade,int passes,int radius,const hub_glass_style_t *style)
 {
     int gw=(p.w+3)/4+2*FROST_PAD,gh=(p.h+3)/4+2*FROST_PAD;
-    if(gw>FROST_W||gh>FROST_H||p.w>FROST_ROW_W)return 0;
+    if(gw>FROST_W||gw*gh>FROST_PIXELS||p.w>FROST_ROW_W)return 0;
     uint32_t shade_color=unpack565(hub_color(c->s,style->shade));
     for(int y=0;y<gh;y++)for(int x=0;x<gw;x++){
         unsigned r=0,g=0,b=0;

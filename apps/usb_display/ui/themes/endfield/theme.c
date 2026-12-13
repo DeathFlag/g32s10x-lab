@@ -12,11 +12,12 @@ const hub_theme_ops_t endfield_ops={
     .frame_period=hub_theme_frame_period,.prepare_glass=hub_theme_prepare_glass,.ball_color=hub_theme_ball_color,
     .start=hub_theme_start,.stop=hub_theme_stop,.is_opaque=hub_theme_is_opaque,
     .can_skip_idle=hub_theme_can_skip_idle,.has_live_motion=hub_theme_has_live_motion,
+    .print_status=hub_theme_print_status,
 };
 #else
 const hub_theme_info_t hub_theme={HUB_THEME_ID,HUB_THEME_VERSION,BG,320,true,true,false,false};
 #endif
-const hub_glass_style_t endfield_glass={BG,INK,0x36423c,216,80,144,14};
+const hub_glass_style_t endfield_glass={BG,INK,0x36423c,216,HUB_THEME_BUNDLE?148:80,144,14};
 static void slider(hub_canvas_t *c,bool volume)
 {
     hub_rect_t r;hub_ui_slider_rect(c->s,volume,&r);
@@ -39,35 +40,65 @@ static void slider(hub_canvas_t *c,bool volume)
     hub_line(c,r.x,r.y+14,r.x,r.y+r.h-14,MUTED);
     if(valid){
         int yy=hub_clampi(r.y+r.h-filled,r.y+12,r.y+r.h-12);
-        hub_rect(c,r.x+r.w/2-15,yy,30,3,INK);
+        hub_rect(c,r.x+7,yy,9,3,MUTED);
+        hub_rect(c,r.x+r.w-16,yy,9,3,MUTED);
     }
-    char value[12];if(valid)snprintf(value,sizeof(value),"%u%%",level);else snprintf(value,sizeof(value),"--");
-    hub_text(c,r.x+(r.w-(int)strlen(value)*16)/2,r.y+r.h/2-15,value,2,filled>r.h/2?INK:WHITE);
+    char value[12];
+    if(volume&&!c->s->bridge_volume){
+        unsigned half=100u-(unsigned)hub_clampi(level,0,100);
+        snprintf(value,sizeof(value),"%s%u%s",half?"-":"",half/2,half&1?".5":"");
+    }
+    else if(valid)snprintf(value,sizeof(value),"%u%%",level);else snprintf(value,sizeof(value),"--");
+    hub_rect(c,r.x+r.w/2-42,r.y+r.h/2-19,84,38,INK);
+    hub_text(c,r.x+(r.w-(int)strlen(value)*16)/2,r.y+r.h/2-16,value,2,volume?WHITE:YELLOW);
+    if(volume)hub_text(c,r.x+r.w/2-24,r.y+r.h/2+21,c->s->bridge_volume?"PC":"HUB DB",1,WHITE);
     hub_chinese(c,r.x+(r.w-(volume?44:88))/2,r.y+r.h+12,volume?"音量":"屏幕亮度",WHITE);
 }
+static void switch_plate(hub_canvas_t *c,hub_rect_t b,bool bright)
+{
+    int l=b.x*256,t=b.y*256,r=(b.x+b.w)*256,d=(b.y+b.h)*256,cut=9*256;
+    hub_point_q8_t face[]={{l+cut,t},{r,t},{r,d-cut},{r-cut,d},{l,d},{l,t+cut}};
+    hub_polygon_aa(c,face,6,bright?YELLOW:INK);
+    hub_line(c,b.x+9,b.y,b.x+b.w-1,b.y,bright?0xf7faab:MUTED);
+}
+
 static void settings_controls(hub_canvas_t *glass,hub_rect_t p)
 {
+    const hub_ui_t *s=glass->s;
+    hub_ui_t modal=*s;
+    modal.settings=true;
+    hub_button_t keys[16];
+    int count=hub_theme_buttons(&modal,keys);
     hub_line(glass,p.x+14,p.y,p.x+p.w-1,p.y,0xc6cfad);
     hub_line(glass,p.x,p.y+14,p.x,p.y+p.h-1,0x8b967b);
     hub_line(glass,p.x,p.y+p.h-1,p.x+p.w-15,p.y+p.h-1,0x8b967b);
-    hub_rect(glass,p.x+24,p.y+23,4,44,YELLOW);
-    hub_chinese(glass,p.x+40,p.y+23,"副屏设置",WHITE);
-    hub_text(glass,p.x+40,p.y+49,"DISPLAY / CONTROL",1,YELLOW);
-    hub_text(glass,p.x+p.w-54,p.y+22,"X",2,WHITE);
+    hub_rect(glass,p.x+24,p.y+17,4,44,YELLOW);
+    hub_chinese(glass,p.x+40,p.y+17,"副屏设置",WHITE);
+    hub_text(glass,p.x+40,p.y+43,HUB_THEME_BUNDLE?"DESKTOP  >":"DISPLAY / CONTROL",1,YELLOW);
+    int x=keys[0].x+24,y=keys[0].y+24;
+    uint32_t color=s->pressed==HUB_SETTINGS_CLOSE?YELLOW:WHITE;
+    hub_line_aa(glass,x-8,y-8,x+8,y+8,550,color);
+    hub_line_aa(glass,x-8,y+8,x+8,y-8,550,color);
+#if HUB_THEME_BUNDLE
+    hub_rect_t current=endfield_segment(s,true);
+    switch_plate(glass,current,true);
+    endfield_mark(glass,current.x+88,current.y+26,"ENDFIELD",15,INK);
+#endif
     slider(glass,true);slider(glass,false);
-    hub_text(glass,p.x+32,p.y+p.h-43,glass->s->muted?"MUTE / ON":"MUTE / OFF",1,YELLOW);
-    hub_chinese(glass,p.x+p.w-120,p.y+p.h-46,"静音切换",WHITE);
-    hub_button_t options[2];
-    int count=endfield_settings_options(glass->s,options);
-    for(int i=0;i<count;i++){
-        hub_button_t b=options[i];
-        int l=b.x*256,t=b.y*256,r=(b.x+b.w)*256,d=(b.y+b.h)*256,cut=6*256;
-        hub_point_q8_t face[]={{l+cut,t},{r,t},{r,d-cut},{r-cut,d},{l,d},{l,t+cut}};
-        bool pressed=glass->s->pressed==b.action;
-        hub_polygon_aa(glass,face,6,pressed?YELLOW:INK);
-        if(!pressed)hub_line(glass,b.x+6,b.y,b.x+b.w-1,b.y,YELLOW);
-        int x=b.x+(b.w-(int)strlen(b.label)*8)/2;
-        hub_text(glass,x,b.y+6,b.label,1,pressed?INK:WHITE);
+    for(int i=1;i<count;i++){
+        hub_button_t b=keys[i];
+        bool down=s->pressed==b.action;
+        switch_plate(glass,(hub_rect_t){b.x,b.y,b.w,b.h},down);
+        int cy=b.y+b.h/2+(down?1:0);
+        if(b.action==HUB_THEME_SWITCH){
+            endfield_mark(glass,b.x+b.w/2,cy,b.label,15,down?INK:WHITE);
+        }else{
+            bool on=b.action==HUB_MUTE?s->muted:!s->orb_hidden;
+            hub_chinese(glass,b.x+20,cy-11,b.label,down?INK:WHITE);
+            hub_text(glass,b.x+79,cy-8,on?"ON":"OFF",1,down?INK:on?YELLOW:MUTED);
+            hub_rect(glass,b.x+115,cy-9,40,18,down?INK:on?YELLOW:0x43554e);
+            hub_rect(glass,b.x+(on?138:118),cy-6,14,12,on&&!down?INK:WHITE);
+        }
     }
 }
 static void settings(hub_canvas_t *c,uint32_t now,hub_settings_cache_t *cache)
@@ -83,7 +114,7 @@ static void settings(hub_canvas_t *c,uint32_t now,hub_settings_cache_t *cache)
     bool complete=cache&&cache->pixels&&cache->valid&&amount==256&&c->opacity==256;
     if(complete)hub_ui_copy_brightness(c->p,cache->pixels,(uint32_t)c->s->panel_w*c->s->panel_h,
                                        c->s->brightness,cache->brightness);
-    else hub_rect_alpha(c,0,0,c->w,c->h,INK,amount*80/256);
+    else hub_rect_alpha(c,0,0,c->w,c->h,INK,amount*endfield_glass.shade_alpha/256);
     hub_canvas_t glass=*c;glass.opacity=c->opacity*amount/256;
     int inset=(int)((256-amount)*p.w/512);
     glass.x0=p.x+inset;glass.x1=p.x+p.w-inset;

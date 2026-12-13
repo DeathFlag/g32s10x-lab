@@ -66,6 +66,20 @@ int main(void)
     for(unsigned i=1;i<480;i++)assert(out[i]>=out[i-1]);
 
 
+    /* UAC1 ramps live audio in both directions, even at full scale.
+     * An actual mute must reach digital zero and leave the target intact. */
+    memset(&p,0,sizeof(p));
+    p.master_enabled=1;p.master_gain=32768;p.gain=32768;
+    usb_audio_pcm_push(&p,data,2400);
+    assert(usb_audio_pcm_render(&p,out,500,USB_AUDIO_QUEUE_TARGET-600)==500);
+    for(unsigned i=1;i<500;i++)assert(out[i]<=out[i-1]&&out[i-1]-out[i]<=69);
+    assert(out[499]==0&&p.master_gain==0);
+    p.master_target=16384;usb_audio_pcm_push(&p,data,2400);
+    assert(usb_audio_pcm_render(&p,out,500,USB_AUDIO_QUEUE_TARGET-p.count)==500);
+    for(unsigned i=1;i<500;i++)assert(out[i]>=out[i-1]&&out[i]-out[i-1]<=69);
+    assert(out[499]==16383&&p.master_gain==p.master_target);
+    puts("UAC1 PCM PASS: full scale, mute ramp, silence, half gain and bounded slope");
+
     /* Long leading digital silence cannot consume the first-sound fade. */
     memset(&p,0,sizeof(p));memset(data,0,sizeof(data));
     for(unsigned period=0;period<24;period++){

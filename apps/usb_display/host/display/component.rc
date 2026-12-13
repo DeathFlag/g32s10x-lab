@@ -1,0 +1,40 @@
+#include <windows.h>
+#ifdef MUSIC
+#define VER 2,26,0,0
+#define VER_STRING "2.26.0.0"
+#define PRODUCT "HubMusic"
+#else
+#define VER 1,0,10,0
+#define VER_STRING "1.0.10.0"
+#define PRODUCT "THE HUB Display Lab"
+#endif
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION VER
+ PRODUCTVERSION VER
+ FILEFLAGSMASK 0x3f
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+#ifdef IDD
+ FILETYPE VFT_DRV
+ FILESUBTYPE VFT2_DRV_DISPLAY
+#else
+ FILETYPE VFT_APP
+ FILESUBTYPE 0
+#endif
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "CompanyName", "THE HUB Lab"
+   VALUE "ProductName", PRODUCT
+   VALUE "FileDescription", PRODUCT
+   VALUE "FileVersion", VER_STRING
+   VALUE "ProductVersion", VER_STRING
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END

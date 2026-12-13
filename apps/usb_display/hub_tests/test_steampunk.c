@@ -43,6 +43,13 @@ static void clock_contract(void)
     assert(t.valid&&!t.pm&&t.hour==17794&&t.minute==16930&&t.second==32768);
     assert(steam_clock_time(&s,1020).second==32789);
     assert(steam_clock_time(&s,1099).second>steam_clock_time(&s,1020).second);
+    hub_clock_set(&s,0,0);
+    hub_ui_advance(&s,UINT32_MAX);hub_ui_advance(&s,704);
+    t=steam_clock_time(&s,704);
+    assert(t.valid&&t.pm&&t.second==48*65536/60);
+    hub_clock_set(&s,86399,705);
+    assert(steam_clock_time(&s,1705).hour==0);
+    hub_ui_init(&s,480,854);s.clock_valid=true;
     s.clock_seconds=86399;
     s.clock_at_ms=0xfffffff0U;
     t=steam_clock_time(&s,983U);

@@ -33,7 +33,7 @@ static struct {
 static void nixie_digits(const hub_ui_t *s,uint32_t now,uint8_t digits[6],uint8_t previous[6],unsigned *phase)
 {
     static const uint16_t fade[]={0,16,48,104,152,208,240,256};
-    uint64_t elapsed=s->clock_valid?(uint32_t)(now-s->clock_at_ms):hub_ui_uptime_ms(s,now);
+    uint64_t elapsed=hub_clock_elapsed(s,now);
     uint32_t base=s->clock_valid?s->clock_seconds:0;
     uint32_t seconds=(base+(uint32_t)(elapsed/1000U%86400U))%86400U;
     uint32_t before=(seconds+86399U)%86400U;

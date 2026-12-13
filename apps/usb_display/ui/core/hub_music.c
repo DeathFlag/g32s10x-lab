@@ -9,7 +9,7 @@
 #define BG_BYTES (480U*854U*2U)
 
 enum { MUSIC_PLAYING=1, MUSIC_TRACK=2, MUSIC_LEVELS=4, MUSIC_CLOCK=8 };
-enum { MUSIC_CONNECTED, MUSIC_LOADING, MUSIC_WAITING, MUSIC_LYRICS };
+enum { MUSIC_CONNECTED, MUSIC_LOADING, MUSIC_WAITING, MUSIC_LYRICS, MUSIC_LOCAL, MUSIC_PRESET };
 enum { STATUS_OFFLINE, STATUS_SYNC, STATUS_PAUSED, STATUS_NO_AUDIO, STATUS_PLAYING, STATUS_LOCAL };
 
 typedef struct { uint32_t time,offset,size;uint16_t w,h; } sprite_t;
@@ -18,7 +18,16 @@ static uint16_t *decoded_bg;
 static uint32_t asset_bytes,revision,sequence,pending_id,pending_bytes,pending_used,pending_crc,expected_crc;
 static uint32_t failures,transfer_at,state_id,position,duration,state_at;
 static uint8_t layout,flags,levels[HUB_SPECTRUM_BANDS];
-static bool state_received;
+static bool state_received,asset_bound;
+static hub_local_song_t offline;
+static uint32_t session,asset_session,pending_session;
+static bool state_fresh(uint32_t now);
+void hub_music_local(const hub_local_song_t *track)
+{
+    if(!track){if(offline.id)revision++;offline.id=0;return;}
+    if(offline.id!=track->id||offline.revision!=track->revision)revision++;
+    offline=*track;
+}
 static uint16_t line_count;
 static sprite_t sprites[HUB_MUSIC_LINES+1U];
 static int current_line=-1,scroll_from,scroll_to;
@@ -36,8 +45,16 @@ static void expire_pending(uint32_t now)
 {
     if(pending&&(uint32_t)(now-transfer_at)>5000U)drop_pending();
 }
+void hub_music_invalidate(void)
+{
+    session++;revision++;drop_pending();asset_bound=false;
+    state_received=false;state_id=flags=position=duration=0;
+    current_line=-1;scroll_from=scroll_to=0;
+    memset(levels,0,sizeof(levels));
+}
 void hub_music_reset(void)
 {
+    hub_music_invalidate();offline.id=0;
     free(decoded_bg);decoded_bg=NULL;
     free(asset);asset=NULL;asset_bytes=sequence=0;drop_pending();revision++;
     state_id=position=duration=state_at=0;state_received=false;flags=0;line_count=0;
@@ -114,6 +131,7 @@ static bool validate(bool *jpeg)
 static bool publish(hub_music_decode_t decode,void *scratch)
 {
     bool jpeg;
+    if(pending_session!=session||(state_received&&pending_id!=state_id))return false;
     if((pending_crc^0xffffffffU)!=expected_crc||!validate(&jpeg))return false;
     uint16_t *new_bg=jpeg?decoded_bg:NULL;
     if(jpeg){
@@ -128,6 +146,7 @@ static bool publish(hub_music_decode_t decode,void *scratch)
 
     if(new_bg!=decoded_bg)free(decoded_bg);
     decoded_bg=new_bg;
+    asset_bound=true;asset_session=session;
     free(asset);asset=pending;asset_bytes=pending_bytes;sequence=pending_id;revision++;
     pending=NULL;pending_bytes=pending_used=0;layout=asset[4];line_count=(uint16_t)le16(asset+6);
     uint32_t off=16U+le32(asset+12);
@@ -143,10 +162,12 @@ bool hub_music_receive(const uint8_t *p,uint32_t n,uint32_t now,hub_music_decode
 {
     if(n<8||p[0]!=0xaf||p[1]!=HUB_MUSIC_TYPE||p[3]!=1){failures++;return false;}
     expire_pending(now);
+    if(state_received&&!state_fresh(now))hub_music_invalidate();
     uint32_t id=le32(p+4);bool ok=false;
     switch(p[2]){
     case 1:
         if(n!=16||!id)break;
+        pending_session=session;
         drop_pending();pending_bytes=le32(p+8);
         if(pending_bytes<30U||pending_bytes>HUB_MUSIC_LIMIT){pending_bytes=0;break;}
         pending=malloc(pending_bytes);if(!pending){pending_bytes=0;break;}
@@ -162,6 +183,15 @@ bool hub_music_receive(const uint8_t *p,uint32_t n,uint32_t now,hub_music_decode
         break;
     case 4:
         if(n!=49||le32(p+8)>86400000U||le32(p+12)>86400000U||(p[16]&~15U))break;
+        /* MUS1/2 carry only a wrapping sequence. Never rebind a cached
+         * image to a new stream, including a sender restarting at ID 1. */
+        if(state_received && id!=state_id && (int32_t)(id-state_id)<0)break;
+        if((state_received&&id!=state_id)||!(p[16]&MUSIC_TRACK)){
+            if(asset_bound){asset_bound=false;revision++;}
+            if(pending&&pending_id!=id)drop_pending();
+            current_line=-1;
+        }
+        if(asset_bound&&sequence!=id)asset_bound=false;
         state_received=true;state_id=id;position=le32(p+8);duration=le32(p+12);flags=p[16];state_at=now;
         memcpy(levels,p+17,sizeof(levels));ok=true;break;
     default:break;
@@ -184,12 +214,21 @@ bool hub_music_host_spectrum(uint8_t *out,uint32_t now)
 
 int hub_music_buttons(const hub_ui_t *s,hub_button_t out[16])
 {
-    int w,h;hub_ui_size(s,&w,&h);bool land=w>h;int y=h-(land?48:70),bh=land?34:44;
-    out[0]=(hub_button_t){w-178,24,70,38,HUB_MUSIC_HOME,"主页"};
-    out[1]=(hub_button_t){w-100,24,76,38,HUB_MUSIC_RETURN,"投屏"};
+    int w,h;hub_ui_size(s,&w,&h);bool land=w>h;int y=h-(land?54:70),bh=44;
+    out[0]=(hub_button_t){w-178,20,70,44,HUB_MUSIC_HOME,"主页"};
+    out[1]=(hub_button_t){w-100,20,76,44,HUB_MUSIC_RETURN,"投屏"};
     out[2]=(hub_button_t){w/2-164,y,90,bh,HUB_PREV,"上一首"};
     out[3]=(hub_button_t){w/2-66,y,132,bh,HUB_PLAY,"播放"};
     out[4]=(hub_button_t){w/2+74,y,90,bh,HUB_NEXT,"下一首"};
+    if(s->local_track){
+        int x=w/2-140;
+        out[5]=(hub_button_t){x,16,62,44,HUB_LRC_LATER,"L-"};
+        out[6]=(hub_button_t){x+66,16,62,44,HUB_LRC_EARLIER,"L+"};
+        out[7]=(hub_button_t){x+152,16,62,44,HUB_ART_DIM,"BG-"};
+        out[8]=(hub_button_t){x+218,16,62,44,HUB_ART_BRIGHT,"BG+"};
+        if(!land)for(int i=5;i<9;i++)out[i].y=183;
+        return 9;
+    }
     return 5;
 }
 
@@ -280,32 +319,40 @@ void hub_music_prepare(const hub_ui_t *s,uint32_t now,hub_music_frame_t *f)
     expire_pending(now);
     int w,h;hub_ui_size(s,&w,&h);
     bool fresh=state_fresh(now);
-    bool matching=asset&&layout==s->rotation;
-    bool valid=matching&&sequence==state_id&&(flags&MUSIC_TRACK);
-    uint32_t age=now-state_at,pos=position;
-    if(flags&MUSIC_PLAYING)pos+=age<2000U?age:2000U;
-    if(duration&&pos>duration)pos=duration;
+    if(state_received&&!fresh)hub_music_invalidate();
+    bool sync=offline.id&&offline.synced;
+    bool track=!sync&&fresh&&(flags&MUSIC_TRACK);
+    bool valid=track&&asset&&asset_bound&&asset_session==session&&layout==s->rotation&&sequence==state_id;
+    bool local=!track&&offline.id!=0;
+    uint32_t age=now-state_at,pos=track?position:0,len=track?duration:0;
+    if(track&&(flags&MUSIC_PLAYING))pos+=age;
+    if(local){pos=offline.pos_ms;len=offline.length_ms;}
+    if(sync&&!offline.clock_valid)pos=len=0;
+    if(len&&pos>len)pos=len;
     *f=(hub_music_frame_t){.revision=revision,.rotation=s->rotation,.brightness=s->brightness,
-        .pressed=s->pressed,.elapsed_sec=pos/1000U,.duration_sec=duration/1000U,
-        .progress=duration?(uint16_t)((uint64_t)(w-64)*pos/duration):0,.backdrop=matching,
-        .playing=(flags&MUSIC_PLAYING)!=0,.ready=true,.line=-1};
-    f->message=valid?MUSIC_LYRICS:!fresh?MUSIC_CONNECTED:(flags&MUSIC_TRACK)?MUSIC_LOADING:MUSIC_WAITING;
-    f->status=s->spectrum_local&&(!fresh||!(flags&MUSIC_TRACK))?STATUS_LOCAL:
-        !fresh?STATUS_OFFLINE:!(flags&MUSIC_CLOCK)?STATUS_SYNC:!(flags&MUSIC_PLAYING)?STATUS_PAUSED:
+        .pressed=s->pressed,.elapsed_sec=pos/1000U,.duration_sec=len/1000U,
+        .progress=len?(uint16_t)((uint64_t)(w-64)*pos/len):0,.backdrop=valid||(local&&offline.background),
+        .synced=sync,.playing=sync?offline.playing:track&&(flags&MUSIC_PLAYING),.ready=true,.line=-1,.local=local};
+    f->message=valid?MUSIC_LYRICS:track?MUSIC_LOADING:local?MUSIC_PRESET:
+        s->spectrum_local||!fresh?MUSIC_LOCAL:MUSIC_WAITING;
+    f->status=!track?STATUS_LOCAL:!(flags&MUSIC_CLOCK)?STATUS_SYNC:!(flags&MUSIC_PLAYING)?STATUS_PAUSED:
         (s->spectrum_local||(flags&MUSIC_LEVELS))?STATUS_PLAYING:STATUS_NO_AUDIO;
-    if(valid){
-        if(flags&MUSIC_CLOCK){
-            unsigned first=1,last=line_count+1;
+    if(sync)f->status=!offline.clock_valid?STATUS_SYNC:offline.playing?STATUS_PLAYING:STATUS_PAUSED;
+    if(valid||local){
+        if(sync?offline.clock_valid:local||(flags&MUSIC_CLOCK)){
+            unsigned first=0,last=local?offline.count:line_count;
+            int32_t at=(int32_t)pos+(local?offline.offset_ms:0);
             while(first<last){
                 unsigned mid=(first+last)/2;
-                if(sprites[mid].time<=pos)first=mid+1;else last=mid;
+                uint32_t stamp=local?offline.verses[mid].at:sprites[mid+1].time;
+                if((int32_t)stamp<=at)first=mid+1;else last=mid;
             }
-            f->line=(int16_t)first-2;
-        }else if(line_count)f->line=0;
+            f->line=(int16_t)first-1;
+        }else if(!local&&line_count)f->line=0;
         f->scroll=lyric_scroll(f->line,now);
-    }
+    }else current_line=-1;
     uint8_t host[HUB_SPECTRUM_BANDS];
-    const uint8_t *target=s->spectrum_local?s->spectrum:hub_music_host_spectrum(host,now)?host:NULL;
+    const uint8_t *target=sync?(s->spectrum_active?s->spectrum:NULL):s->spectrum_local?s->spectrum:hub_music_host_spectrum(host,now)?host:NULL;
     advance_spectrum(target,now);
     unsigned maxh=w>h?40U:65U;
     for(unsigned i=0;i<HUB_SPECTRUM_BANDS;i++){
@@ -353,9 +400,59 @@ static void restore(hub_canvas_t c,const uint16_t *bg,int x,int y,int w,int h)
 /* Fixed labels are Chinese, three UTF-8 bytes per 22-pixel glyph. */
 static int label_width(const char *text){return (int)(strlen(text)/3)*22;}
 
+/* One or two centred rows. Split only at complete UTF-8 characters. */
+static void caption(hub_canvas_t c,const char *s,int x,int w,int y,int lines,unsigned color)
+{
+    int first_width=w;
+    if(lines==2){
+        int full=0;
+        for(const unsigned char *p=(const unsigned char *)s;*p&&full<=2*w;p++)
+            if((*p&192)!=128)full+=*p<128?8:22;
+        /* Balance a short wrap instead of orphaning the last character. */
+        if(full>w&&full<2*w-44)first_width=full/2+11;
+    }
+    for(int line=0;line<lines&&*s;line++){
+        const char *start=s;
+        int width=0;
+        while(*s){
+            unsigned ch=(unsigned char)*s;
+            int step=ch<128?8:22;
+            if(width+step>(line?w:first_width))break;
+            width+=step;s++;
+            while(((unsigned char)*s&192)==128)s++;
+        }
+        int at=x+(w-width)/2;
+        for(const char *p=start;p<s;){
+            char glyph[5]={0};
+            const char *q=p+1;
+            while(q<s&&((unsigned char)*q&192)==128)q++;
+            if(q-p==3){
+                memcpy(glyph,p,3);hub_chinese(&c,at,y,glyph,color);at+=22;
+            }else{
+                glyph[0]=(unsigned char)*p<128?*p:'?';
+                hub_text(&c,at,y+3,glyph,1,color);at+=(unsigned char)*p<128?8:22;
+            }
+            p=q;
+        }
+        y+=25;
+    }
+}
+
 static void draw_lyrics(hub_canvas_t c,const hub_music_frame_t *frame,bool land)
 {
-    if(frame->message==MUSIC_LYRICS){
+    if(frame->local){
+        int scroll=frame->scroll,step=land?58:78,center=land?232:420;
+        if(!offline.count)caption(c,"NO LYRICS",0,c.w,center,1,0xb5c5c8);
+        for(int i=scroll/256-3;i<=scroll/256+3;i++)if(i>=0&&i<(int)offline.count){
+            int distance=abs(i*256-scroll),y=center+(i*256-scroll)*step/256-14;
+            c.opacity=distance>=512?112U:256U-(unsigned)distance*144U/512U;
+            caption(c,offline.verses[i].text,24,c.w-48,y,2,i==frame->line?0xfff9ec:0xc7cdd0);
+        }
+    }else if(frame->message==MUSIC_LOCAL){
+        const char *msg=c.s->spectrum_local?"USB AUDIO":"WAITING FOR USB AUDIO";
+        hub_text(&c,(c.w-(int)strlen(msg)*16)/2,c.h/2-21,msg,2,0xeae5da);
+        hub_text(&c,c.w/2-76,c.h/2+22,"LOCAL  /  SPECTRUM",1,0xa3b7bc);
+    }else if(frame->message==MUSIC_LYRICS){
         int scroll=frame->scroll,step=land?62:84,center=land?238:432;
         for(int i=scroll/256-3;i<=scroll/256+3;i++)if(i>=0&&i<(int)line_count){
             int distance=abs(i*256-scroll),y=center+(i*256-scroll)*step/256-(int)sprites[i+1].h/2;
@@ -399,16 +496,27 @@ bool hub_music_render_frame(const hub_ui_t *s,uint16_t *out,const hub_music_fram
     int w,h;hub_ui_size(s,&w,&h);bool land=w>h;
     hub_canvas_t c={s,out,w,h,0,0,w,h,256};
     bool warm=strcmp(hub_theme.id,"steampunk")==0;
-    uint32_t accent=warm?0xe4b979:0xe1f28c;
-    const uint16_t *bg=f->backdrop?(decoded_bg?decoded_bg:(const uint16_t *)(asset+16)):NULL;
+    uint32_t accent=warm?0xe4b979:!strcmp(hub_theme.id,"endfield")?0xe2ea36:0xe1f28c;
+    const uint16_t *bg=f->local?offline.background:f->backdrop?(decoded_bg?decoded_bg:(const uint16_t *)(asset+16)):NULL;
     bool full=!old||new_backdrop(f,old);
     if(full){
         if(bg)hub_ui_copy_brightness(out,bg,(uint32_t)s->panel_w*s->panel_h,s->brightness,100);
         else hub_rect(&c,0,0,w,h,0x111a20);
         hub_chinese(&c,28,24,"音乐空间",accent);
+        if(f->local){
+            int left=land?122:134,top=land?76:100;
+            caption(c,offline.title,left,w-left-30,top,1,0xfff9ec);
+            caption(c,offline.artist,left,w-left-30,top+26,1,0xe0e4de);
+            char prefs[56];
+            static const char *const sources[]={"USB","OUT","APP","--"};
+            snprintf(prefs,sizeof(prefs),"%sLRC %+d ms   BG %u%%",f->synced?"PC  ":"",offline.offset_ms,offline.opacity);
+            if(f->synced)hub_text(&c,land?208:145,29,sources[offline.spectrum_source&3],1,accent);
+            hub_text(&c,left+(w-left-30-(int)strlen(prefs)*8)/2,top+52,prefs,1,accent);
+        }
         if(f->message==MUSIC_LYRICS)sprite(&c,&sprites[0],land?76:104,256,0xf9f3e8);
     }
-    hub_button_t buttons[16];int count=hub_music_buttons(s,buttons);
+    hub_ui_t view=*s;view.local_track=f->local;
+    hub_button_t buttons[16];int count=hub_music_buttons(&view,buttons);
     for(int i=0;i<count;i++){
         hub_button_t b=buttons[i];
         bool pressed=f->pressed==b.action;
@@ -417,7 +525,10 @@ bool hub_music_render_frame(const hub_ui_t *s,uint16_t *out,const hub_music_fram
         hub_rect_alpha(&c,b.x,b.y,b.w,b.h,0x111719,pressed?235:180);
         hub_rect(&c,b.x,b.y+b.h-1,b.w,1,accent);
         const char *label=b.action==HUB_PLAY&&f->playing?"暂停":b.label;
-        hub_chinese(&c,b.x+(b.w-label_width(label))/2,b.y+(b.h-22)/2,label,0xf4eee1);
+        if(b.action>=HUB_LRC_EARLIER||(!f->duration_sec&&b.action==HUB_PLAY)||(f->local&&!f->synced&&b.action==HUB_PLAY)){
+            if(b.action==HUB_PLAY)label="PLAY / PAUSE";
+            hub_text(&c,b.x+(b.w-8*(int)strlen(label))/2,b.y+(b.h-16)/2,label,1,0xf4eee1);
+        }else hub_chinese(&c,b.x+(b.w-label_width(label))/2,b.y+(b.h-22)/2,label,0xf4eee1);
     }
     if(full||lyrics_changed(f,old)){
         hub_canvas_t lyrics=c;
@@ -439,10 +550,13 @@ bool hub_music_render_frame(const hub_ui_t *s,uint16_t *out,const hub_music_fram
         snprintf(text,sizeof(text),"%02lu:%02lu / %02lu:%02lu",
                  (unsigned long)(f->elapsed_sec/60U),(unsigned long)(f->elapsed_sec%60U),
                  (unsigned long)(f->duration_sec/60U),(unsigned long)(f->duration_sec%60U));
-        hub_text(&c,32,py-22,text,1,0xbcc3c0);
-        static const char *const states[]={"等待连接","等待同步","已暂停","等待音频","正在播放","正在播放"};
+        hub_text(&c,32,py-22,f->duration_sec?text:"--:-- / --:--",1,0xbcc3c0);
+        static const char *const states[]={"等待连接","等待同步","已暂停","等待音频","正在播放",""};
         const char *status=states[f->status];
-        hub_chinese(&c,w-32-label_width(status),py-26,status,accent);
+        if(f->status==STATUS_LOCAL){
+            status=f->local?"LOCAL / ESTIMATE":"LOCAL";
+            hub_text(&c,w-32-(int)strlen(status)*8,py-22,status,1,accent);
+        }else hub_chinese(&c,w-32-label_width(status),py-26,status,accent);
     }
     return !full;
 }

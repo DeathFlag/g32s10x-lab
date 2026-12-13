@@ -33,7 +33,7 @@ void hub_theme_render(const hub_ui_t *s,uint16_t *pixels,uint32_t now,const uint
     hub_text(&c,24,30,"G32 / TEMPLATE",1,0x7DDCD5);
     char clock[16];
     if(s->clock_valid){
-        uint32_t t=(s->clock_seconds+(uint32_t)(now-s->clock_at_ms)/1000)%86400;
+        uint32_t t=(s->clock_seconds+(uint32_t)(hub_clock_elapsed(s,now)%86400000U)/1000)%86400;
         snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(t/3600),(unsigned)(t/60%60),(unsigned)(t%60));
     }else snprintf(clock,sizeof(clock),"--:--:--");
     hub_text(&c,24,100,clock,3,0xE6F5F2);

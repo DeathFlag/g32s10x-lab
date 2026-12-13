@@ -26,7 +26,10 @@ enum {
     HUB_VOL_DOWN, HUB_VOL_UP, HUB_PLAY, HUB_PREV, HUB_NEXT, HUB_MUTE,
     HUB_FILES, HUB_NOTES, HUB_CALC, HUB_CUSTOM,
     HUB_SETTINGS, HUB_SETTINGS_CLOSE, HUB_SLIDER_VOLUME, HUB_SLIDER_DIM,
-    HUB_MUSIC, HUB_MUSIC_HOME, HUB_MUSIC_RETURN, HUB_THEME_SWITCH, HUB_ORB_TOGGLE
+    HUB_MUSIC, HUB_MUSIC_HOME, HUB_MUSIC_RETURN, HUB_THEME_SWITCH, HUB_ORB_TOGGLE,
+    HUB_DESK, HUB_BACK, HUB_POINTER, HUB_PAD, HUB_SHOW_DESKTOP, HUB_WIN_FILES,
+    HUB_HOUR, HUB_MINUTE, HUB_SET_TIME, HUB_TURN,
+    HUB_LRC_EARLIER, HUB_LRC_LATER, HUB_ART_DIM, HUB_ART_BRIGHT
 };
 typedef struct { int x, y, w, h; uint8_t action; const char *label; } hub_button_t;
 typedef struct { int x,y,w,h; } hub_rect_t;
@@ -40,6 +43,10 @@ typedef struct {
     uint8_t rotation, brightness;
     uint8_t volume;
     bool volume_valid, muted, settings, orb_hidden;
+    bool desktop, pad, bridge_volume, bridge_live;
+    uint8_t pointer_mode, edit_hour, edit_minute;
+    int16_t gain_db;
+    bool gain_mute;
     uint16_t ball_nx, ball_ny;
     int down_x, down_y, ball_down_x, ball_down_y;
     bool dragging;
@@ -50,12 +57,13 @@ typedef struct {
     bool touching, consumed;
     uint8_t pressed, flash;
     uint32_t flash_ms, last_video_ms, last_host_ms;
-    uint32_t clock_seconds, clock_at_ms;
+    uint32_t clock_seconds;
+    uint64_t clock_at_ms;
     bool clock_valid;
     uint32_t uptime_last_ms, uptime_wraps;
     uint8_t host_result;
     uint8_t spectrum[HUB_SPECTRUM_BANDS];
-    bool spectrum_local, spectrum_active;
+    bool spectrum_local, spectrum_active, local_track;
     uint32_t cpu_x10, heap_free, submit_x10, payload_bytes_s;
     bool cpu_valid, heap_valid, rates_valid;
 } hub_ui_t;
@@ -82,6 +90,8 @@ void hub_ui_set_home(hub_ui_t *s, bool home, uint32_t now, bool animate);
 void hub_ui_advance(hub_ui_t *s, uint32_t now);
 /* Millisecond clock extended by hub_ui_advance, including across rollover. */
 uint64_t hub_ui_uptime_ms(const hub_ui_t *s, uint32_t now);
+uint64_t hub_clock_elapsed(const hub_ui_t *s,uint32_t now);
+void hub_clock_set(hub_ui_t *s,uint32_t seconds,uint32_t now);
 unsigned hub_ui_amount(const hub_ui_t *s,uint32_t now);
 unsigned hub_ui_settings_amount(const hub_ui_t *s,uint32_t now);
 void hub_ui_settings_rect(const hub_ui_t *s,hub_rect_t *r);

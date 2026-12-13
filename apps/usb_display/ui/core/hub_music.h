@@ -12,6 +12,20 @@
 /* A failed decoder leaves the caller's RGB565 data untouched. */
 typedef bool (*hub_music_decode_t)(const uint8_t *,uint32_t,uint16_t *,void *);
 
+typedef struct {uint32_t at; const char *text;} hub_verse_t;
+/* All pointers belong to the media worker. The UI borrows them for one tick. */
+typedef struct {
+    uint32_t id,pos_ms,length_ms,revision;
+    bool synced,playing,clock_valid;
+    uint8_t spectrum_source;
+    int offset_ms;
+    unsigned opacity,count,confidence;
+    const char *title,*artist;
+    const hub_verse_t *verses;
+    const uint16_t *background;
+} hub_local_song_t;
+void hub_music_local(const hub_local_song_t *);
+void hub_music_invalidate(void);
 typedef struct {
     uint32_t revision, elapsed_sec, duration_sec;
     int32_t scroll;
@@ -19,7 +33,7 @@ typedef struct {
     uint16_t progress;
     uint8_t rotation, brightness, pressed, status, message;
     uint8_t bars[HUB_SPECTRUM_BANDS], peaks[HUB_SPECTRUM_BANDS];
-    bool backdrop, playing, ready;
+    bool backdrop, playing, ready,local,synced;
 } hub_music_frame_t;
 
 void hub_music_reset(void);

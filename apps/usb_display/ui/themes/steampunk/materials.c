@@ -52,6 +52,13 @@ static uint32_t plate_pixel(steam_finish_t finish,int edge,int light,int u,int v
         bool brushed=finish==STEAM_REGULATOR;
         return grain_iron(cast_pigment(u,warm_y,vignette_y,brushed),v,x,y,brushed);
     }
+    if(finish==STEAM_GILT){
+        if(level<2)return 0x100d0a;
+        if(level<6)return steam_brass(rail[level]+light);
+        int glint=hub_clampi(48-abs(u+v/3-87)/2,0,48);
+        int brush=(int)(steam_grain(x/29,y)>>5)-4;
+        return steam_brass(181-v/7+glint+brush);
+    }
     if(finish==STEAM_PARCHMENT){
         unsigned grain=steam_grain(x,y);
         unsigned weight=(unsigned)hub_clampi(216+light/3+(int)(grain>>3)-16,0,256);

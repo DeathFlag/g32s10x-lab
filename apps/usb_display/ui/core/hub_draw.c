@@ -2,6 +2,9 @@
 #include "hub_simd.h"
 #include "usb_display_font.h"
 #include "fonts/hub_font_cn.h"
+#ifdef HUB_MUSIC_EXTENDED_FONT
+#include "fonts/music_cn.h"
+#endif
 #include <stdlib.h>
 void hub_pixel(hub_canvas_t *c,int x,int y,uint32_t col)
 {
@@ -46,6 +49,39 @@ void hub_text(hub_canvas_t *c,int x,int y,const char *str,int scale,uint32_t col
         for(int yy=0;yy<16;yy++)for(int xx=0;xx<8;xx++)
             if(s_osd_font[ch-32][yy]&(128>>xx))hub_rect(c,x+xx*scale,y+yy*scale,scale,scale,col);}
 }
+/* The SDK 22 px subset omits these three characters. Keep the extra
+ * strokes local so a replacement SDK font can still supply its own glyphs. */
+static void control_glyph(hub_canvas_t *c,int x,int y,uint32_t code,uint32_t color)
+{
+    typedef struct { uint8_t x0,y0,x1,y1; } stroke_t;
+    static const stroke_t ti[]={
+        {2,3,9,3},{2,4,2,9},{9,4,9,9},{3,6,8,6},{3,9,8,9},
+        {1,11,10,11},{6,12,6,17},{7,14,10,14},{3,13,2,18},{2,18,1,20},
+        {3,16,6,18},{6,18,10,19},{10,19,20,19},{11,3,20,3},{15,4,14,6},
+        {12,6,19,6},{12,7,12,14},{19,7,19,14},{16,8,15,14},{15,14,11,17},{16,14,20,17}};
+    static const stroke_t fu[]={
+        {2,3,5,5},{1,8,4,10},{5,13,2,19},{7,4,19,2},{8,6,10,8},
+        {13,5,14,7},{19,5,17,8},{7,10,18,10},{18,10,14,13},
+        {6,14,20,14},{14,13,14,19},{14,19,13,20},{13,20,10,20}};
+    static const stroke_t qiu[]={
+        {1,4,7,4},{4,5,4,16},{1,10,7,10},{1,17,7,15},{8,6,20,6},
+        {14,2,14,19},{14,19,13,20},{13,20,10,20},{17,2,19,4},
+        {9,9,11,12},{8,17,13,13},{15,9,17,14},{17,14,20,17},{20,8,17,11}};
+    const stroke_t *strokes;
+    unsigned count;
+    switch(code){
+    case 0x9898:strokes=ti;count=sizeof(ti)/sizeof(*ti);break;
+    case 0x6d6e:strokes=fu;count=sizeof(fu)/sizeof(*fu);break;
+    case 0x7403:strokes=qiu;count=sizeof(qiu)/sizeof(*qiu);break;
+    default:return;
+    }
+    for(unsigned i=0;i<count;i++){
+        stroke_t s=strokes[i];
+        hub_line(c,x+s.x0,y+s.y0,x+s.x1,y+s.y1,color);
+        if(s.y0!=s.y1)hub_line(c,x+s.x0+1,y+s.y0,x+s.x1+1,y+s.y1,color);
+    }
+}
+
 void hub_chinese(hub_canvas_t *c,int x,int y,const char *str,uint32_t col)
 {
     const unsigned char *p=(const unsigned char*)str;
@@ -53,11 +89,28 @@ void hub_chinese(hub_canvas_t *c,int x,int y,const char *str,uint32_t col)
         if(p[0]<0x80){p++;continue;}
         if((p[0]&0xf0)!=0xe0 || !p[1] || !p[2])break;
         uint32_t code=((uint32_t)(p[0]&15)<<12)|((uint32_t)(p[1]&63)<<6)|(p[2]&63);p+=3;
-        for(unsigned i=0;i<sizeof(hub_glyphs)/sizeof(hub_glyphs[0]);i++)if(hub_glyphs[i].code==code){
+        unsigned count=sizeof(hub_glyphs)/sizeof(hub_glyphs[0]),i=0;
+        for(;i<count;i++)if(hub_glyphs[i].code==code){
             for(int yy=0;yy<22;yy++)for(int xx=0;xx<22;xx++)
                 if(hub_glyphs[i].rows[yy*3+xx/8]&(128>>(xx%8)))hub_pixel(c,x+xx,y+yy,col);
             break;
         }
+#ifdef HUB_MUSIC_EXTENDED_FONT
+        if(i==count){
+            unsigned lo=0,hi=sizeof(music_glyphs)/sizeof(*music_glyphs);
+            while(lo<hi){
+                unsigned m=(lo+hi)/2;
+                if(music_glyphs[m].code<code)lo=m+1;else hi=m;
+            }
+            if(lo<sizeof(music_glyphs)/sizeof(*music_glyphs)&&music_glyphs[lo].code==code){
+                for(int yy=0;yy<22;yy++)for(int xx=0;xx<22;xx++)
+                    if(music_glyphs[lo].rows[yy*3+xx/8]&(128>>(xx%8)))hub_pixel(c,x+xx,y+yy,col);
+                x+=22;
+                continue;
+            }
+        }
+#endif
+        if(i==count)control_glyph(c,x,y,code,col);
         x+=22;
     }
 }

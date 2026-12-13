@@ -223,6 +223,7 @@ static void ruby(hub_canvas_t *c,int cx,int cy,int r)
         hub_polygon_aa(c,facet,3,crystal[i]);
     }
     hub_disk_aa(c,cx,cy,2*256,0xc81d4e);
+    hub_line_aa(c,cx-2,cy-2,cx,cy-3,320,0xffadc6);
     hub_pixel(c,cx-2,cy-2,0xfff7f3);
     hub_pixel(c,cx-1,cy-2,0xfed0d8);
 }
@@ -284,11 +285,13 @@ void steam_gauges_face(hub_canvas_t *c)
     int y=l->gauges.y;
     for(unsigned i=0;i<STEAM_GAUGES;i++){
         int x=l->gauge_x[i];
-        steam_engrave(c,x-20,y+12,gauge_label[i],12,1,0,0xc2b190);
-        hub_line(c,x-45,y+23,x+53,y+23,0x4f412f);
-        hub_line(c,x-45,y+24,x+53,y+24,0x161816);
-        for(int j=-40;j<=50;j+=10)
-            hub_line(c,x+j,y+21,x+j,y+22,0x624e33);
+        steam_engrave(c,x-23,y+10,gauge_label[i],13,1,0,0xdac297);
+        hub_line(c,x-45,y+25,x+53,y+25,0x89653e);
+        hub_line(c,x-45,y+26,x+53,y+26,0x080b0b);
+        for(int j=0;j<=20;j++){
+            int u=x-45+j*98/20;
+            hub_line(c,u,y+(j%5?23:20),u,y+24,j%5?0x69553c:0xab8956);
+        }
     }
 }
 
@@ -319,9 +322,10 @@ void steam_gauge_draw(hub_canvas_t *c,unsigned i,uint32_t value)
     else if(i==0)snprintf(text,sizeof(text),"%u.%u%%",reading/10U,reading%10U);
     else if(i==1)snprintf(text,sizeof(text),"%uM",reading);
     else snprintf(text,sizeof(text),"%u.%u",reading/10U,reading%10U);
-    steam_engrave(c,x+36,y+11,text,15,1,0,0xf2d8a6);
+    steam_engrave(c,x+36,y+11,text,16,1,0,0xffdfa8);
     if(value){
         int stop=x-45+(int)(value&255U);
-        hub_line_aa(c,stop,y+22,stop,y+26,360,0xd1a360);
+        hub_line_aa(c,stop,y+20,stop,y+27,440,0xf6bd68);
+        hub_pixel(c,stop,y+21,0xffefb9);
     }
 }

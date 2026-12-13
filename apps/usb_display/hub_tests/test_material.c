@@ -171,7 +171,7 @@ int main(void){
         /* The complete backdrop must equal full-frame shading plus the modal
          * material, including uncovered bands and clipped card corners. */
         backdrop(&s,a,1,0);memcpy(b,a,size*2);
-        c.p=b;hub_rect_alpha(&c,0,0,w,h,INK,80);settings_tile(&c,r,&modal);c.p=a;
+        c.p=b;hub_rect_alpha(&c,0,0,w,h,INK,endfield_glass.shade_alpha);settings_tile(&c,r,&modal);c.p=a;
         assert(memcmp(modal.pixels,b,size*2)==0);
         s.volume_valid=true;s.volume=25;hub_ui_render_materials(&s,a,4020,cache,&modal);memcpy(b,a,size*2);
         s.volume=75;hub_ui_render_materials(&s,a,4060,cache,&modal);

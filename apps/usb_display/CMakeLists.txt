@@ -37,14 +37,28 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/usb_display.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_blobs.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_touch.c"
+    "${CMAKE_CURRENT_LIST_DIR}/usb_display_input.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_osd.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_perf.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio_board.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_audio_pcm.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_spectrum.c"
+    "${CMAKE_CURRENT_LIST_DIR}/usb_display_library.c"
     "${CMAKE_CURRENT_LIST_DIR}/hub_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/usb_display_hub.c")
+
+if(CONFIG_THIRD_PARTY_MBEDTLS AND CONFIG_MIDDLEWARE_NET_ADAPTER_WIFI AND CONFIG_THIRD_PARTY_JPEG_TURBO)
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_LOCAL_MUSIC=1)
+    target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/usb_display_catalog.c")
+    if(NOT CONFIG_THIRD_PARTY_CJSON)
+        target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../code/third_party/cjson/cJSON.c")
+        target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../code/third_party/cjson")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/ui/core/fonts/music_cn.h")
+        target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_MUSIC_EXTENDED_FONT=1)
+    endif()
+endif()
 
 if(CONFIG_MIDDLEWARE_JPEGD)
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE HUB_MUSIC_JPEGD=1)

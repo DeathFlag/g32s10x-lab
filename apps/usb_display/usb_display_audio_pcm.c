@@ -2,6 +2,9 @@
 #include <stdbool.h>
 #include <string.h>
 #include "usb_display_audio_fir.h"
+#ifdef HUB_LOCAL_MUSIC
+#include "usb_display_library.h"
+#endif
 
 _Static_assert((USB_AUDIO_FIFO_FRAMES&(USB_AUDIO_FIFO_FRAMES-1U))==0U,"Power-of-two FIR ring");
 
@@ -32,6 +35,9 @@ static void push_frame(usb_audio_pcm_t *p, const uint8_t *v)
 {
     int32_t left=(int16_t)((uint16_t)v[0]|((uint16_t)v[1]<<8));
     int32_t right=(int16_t)((uint16_t)v[2]|((uint16_t)v[3]<<8));
+#ifdef HUB_LOCAL_MUSIC
+    hub_library_frame(left,right);
+#endif
     if(p->count==USB_AUDIO_FIFO_CAPACITY){
         p->head=(p->head+1U)%USB_AUDIO_FIFO_FRAMES;
         p->count--;p->dropped_frames++;p->phase=0;
@@ -162,6 +168,12 @@ uint32_t render_pcm(usb_audio_pcm_t *p, int16_t *out, uint32_t frames,
         }else p->silent_frames=0;
         if((value!=0||p->gain>0)&&p->gain<32768){p->gain+=69;if(p->gain>32768)p->gain=32768;}
         int32_t scaled=p->gain==32768?value:(int32_t)((int64_t)value*p->gain/32768);
+        if(p->master_enabled){
+            /* At most 1/480 full scale per frame, including mute/unmute. */
+            int32_t diff=p->master_target-p->master_gain;
+            p->master_gain+=diff>68?68:diff< -68?-68:diff;
+            scaled=(int32_t)((int64_t)scaled*p->master_gain/32768);
+        }
         if(scaled>32767){scaled=32767;p->limited_frames++;}
         if(scaled< -32768){scaled=-32768;p->limited_frames++;}
         uint32_t peak=(uint32_t)(scaled<0?-scaled:scaled);

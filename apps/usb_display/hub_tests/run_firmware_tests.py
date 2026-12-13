@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
         flags=common+['-I'+str(src/'ui/themes'/theme_id)]
         cases=[('ui','test_hub_ui.c'),('nixie','test_nixie.c'),('material','test_material.c'),('hardware','test_hardware.c')] if theme_id=='endfield' else [('contract','test_theme_contract.c')]+([('template_hardware','test_hardware.c')] if theme_id=='template' else [])
         if theme_id=='steampunk':cases += [('steampunk','test_steampunk.c'),('steampunk_hardware','test_hardware.c')]
-        if theme_id=='bundle':cases=[('bundle_hardware','test_hardware.c')]
+        if theme_id=='bundle':cases=[('bundle_hardware','test_hardware.c'),('bundle_controls','test_bundle_controls.c')]
         cases += [('music','test_music.c')]
         cases += [('draw','test_draw.c'),('draw_vector','test_draw.c')]
         if theme_id=='endfield':

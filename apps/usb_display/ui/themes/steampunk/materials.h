@@ -52,7 +52,7 @@ static inline unsigned steam_grain(int x,int y)
 
 uint32_t steam_brass(int light);
 typedef enum {
-    STEAM_CASE, STEAM_REGULATOR, STEAM_OBSIDIAN, STEAM_DEPRESSED, STEAM_RECESS, STEAM_PARCHMENT
+    STEAM_CASE, STEAM_REGULATOR, STEAM_OBSIDIAN, STEAM_DEPRESSED, STEAM_RECESS, STEAM_PARCHMENT, STEAM_GILT
 } steam_finish_t;
 void steam_plate(hub_canvas_t *,hub_rect_t,int radius,steam_finish_t);
 void steam_screw(hub_canvas_t *,int x,int y,int radius,unsigned turn,bool cross);

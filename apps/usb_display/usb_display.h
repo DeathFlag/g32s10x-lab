@@ -114,9 +114,9 @@ void usb_display_touch_set_panel(uint16_t w, uint16_t h);
 
 /**
  * @brief 读取主机下发的坐标旋转角（0/90/180/270）。
- * @note 触摸模块用它计算上报方向，与 PC 端 --rotate 对应。
+ * @note 仅供回读，六字节面板坐标仍由 PC 端反向映射。
  */
-uint8_t usb_display_get_touch_rotate(void);
+uint16_t usb_display_get_touch_rotate(void);
 
 /**
  * @brief 设置板端 OSD 模式。

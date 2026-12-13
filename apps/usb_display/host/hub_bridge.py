@@ -5,6 +5,7 @@ optional TouchInjector, while fixed button IDs are dispatched to the UI queue.
 """
 from __future__ import annotations
 import ctypes
+from hub_hid import vendor_path
 import json
 import os
 from pathlib import Path
@@ -202,13 +203,12 @@ class HubBridge(threading.Thread):
         while not self.stop_event.is_set():
             dev = None
             try:
-                candidates = [d for d in self.hid.enumerate(self.vid, self.pid)
-                              if d.get("usage_page") in (None, 0, 0xFF00)]
-                if not candidates:
+                path = vendor_path(self.hid, self.vid, self.pid)
+                if path is None:
                     self.stop_event.wait(1)
                     continue
                 dev = self.hid.device()
-                dev.open_path(candidates[0]["path"])
+                dev.open_path(path)
                 self.log("THE HUB 快捷控制已连接")
                 self.clock = ClockSync()
                 self._status_at = 0.0

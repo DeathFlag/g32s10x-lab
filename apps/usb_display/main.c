@@ -22,6 +22,7 @@
 #include "os/os.h"
 
 #include "usb_display.h"
+#include "usb_display_library.h"
 #include "usb_display_hub.h"
 #include "ui/hub_theme.h"
 #ifdef HUB_BENCH
@@ -39,6 +40,10 @@ static int usb_display_cmd(int argc, char *argv[], void *user_ctx)
 
     sub = (argc >= 2) ? argv[1] : "status";
 
+#ifdef HUB_LOCAL_MUSIC
+    if (!strcmp(sub, "music"))
+        return hub_library_command(argc-2,argv+2);
+#endif
     if (strcmp(sub, "start") == 0) {
         ret = usb_display_start();
         im_shell_printf("usb_display start: %s (%d)\r\n",
@@ -107,6 +112,11 @@ int main(void)
     IM_LOGI("usb_display: app start");
 
     usb_display_core_init();
+#ifdef HUB_LOCAL_MUSIC
+    /* The radio ROM upload can stall interrupts for longer than a DMA period.
+     * Finish it before bias ramp and USB enumeration. No implicit association. */
+    hub_library_start();
+#endif
 
     /* 等 USB / 面板供电稳定，再拉起 gadget。 */
     os_msleep(USB_DISPLAY_AUTOSTART_DELAY_MS);

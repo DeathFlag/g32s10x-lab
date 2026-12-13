@@ -9,9 +9,10 @@
 #define MUTED 0x89978BU
 #define YELLOW 0xE2EA36U
 
+void endfield_mark(hub_canvas_t *,int cx,int cy,const char *,int height,uint32_t);
 extern const hub_glass_style_t endfield_glass;
 void endfield_render_home(hub_canvas_t *,uint32_t,const uint16_t *,hub_retained_frame_t *);
-int endfield_settings_options(const hub_ui_t *,hub_button_t out[2]);
+hub_rect_t endfield_segment(const hub_ui_t *,bool current);
 
 enum { STRIPE_PITCH=52, STRIPES_PER_ROW=(480+STRIPE_PITCH-1)/STRIPE_PITCH,
        STRIPE_POSITIONS=854*STRIPES_PER_ROW };

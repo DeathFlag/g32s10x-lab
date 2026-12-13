@@ -21,7 +21,7 @@ static const uint8_t s_display_edid_blob[128] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xce,
 };
 
-/* 厂商私有描述符：GET_DESCRIPTOR 且 wValue>>8 == 0x1F 时返回。
+/* 厂商私有描述符：接口请求 81/06，wValue=0x5F00，原样返回以下 8 字节。
  * 主机当前不使用，仅用于标识固件版本，方便现场排查。 */
 static const uint8_t s_display_vendor_des[8] = {
     'G', '3', '2', 'D', 'I', 'S', 'P', 0x01

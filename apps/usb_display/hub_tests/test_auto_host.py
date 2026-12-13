@@ -16,6 +16,34 @@ class AutoTests(unittest.TestCase):
         self.sender = AutoStream(self.writes.append, lambda _: b'\xff\xd8\xff\xd9', chunk=57)
         self.still = np.full((20, 30, 3), (9, 30, 230), dtype=np.uint8)
 
+    def test_latest_slot_and_panel_pacing(self):
+        from usb_display_stream import auto_fps, latest_slot
+        self.assertEqual((auto_fps(2), auto_fps(3)), (50, 47))
+        self.assertEqual(latest_slot(0, 50, -1), 0)
+        self.assertEqual(latest_slot(.001, 50, 0), 1)
+        self.assertEqual(latest_slot(.751, 50, 1), 37)
+        self.assertEqual(latest_slot(.751, 50, 37), 38)
+
+    def test_panel_jpeg_and_short_packets(self):
+        from usb_display_stream import panel_jpeg
+        from PIL import Image
+        import io
+        bars = np.zeros((32, 64, 3), dtype=np.uint8)
+        bars[:, 32:] = 255
+        jpeg = panel_jpeg(bars)
+        with Image.open(io.BytesIO(jpeg)) as frame:
+            self.assertEqual(frame.size, (64, 32))
+            self.assertFalse(frame.info.get("progressive"))
+            frame.draft("YCbCr", frame.size)
+            self.assertLessEqual(abs(frame.getpixel((8, 8))[0] - 16), 1)
+            self.assertLessEqual(abs(frame.getpixel((45, 8))[0] - 235), 1)
+        for size in (55, 56, 57, 503, 504, 505, 131040, 131063, 131064):
+            packets = list(raw_packets(bytes(size), 131063))
+            for packet in packets:
+                self.assertTrue(len(packet) % 64 and len(packet) % 512)
+                self.assertLessEqual(len(packet), 131072)
+            self.assertEqual(sum(int.from_bytes(p[5:8], 'big') for p in packets), size)
+
     def test_motion_hold_and_patch_recovery(self):
         self.assertEqual(self.sender.send(self.still, 0), ('mjpeg', 4))
         self.assertEqual(self.writes[:3], [b'\xaf\x68\x03\x00\x00\x00\x01',

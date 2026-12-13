@@ -27,6 +27,13 @@ error_code_t fb_set_config(fb_handle_t *f,const fb_layer_config_t *c){(void)f;as
 error_code_t fb_enable_config(fb_handle_t *f){(void)f;assert(!critical_depth);return 0;}
 error_code_t fb_pan_display(fb_handle_t *f,uint32_t i){(void)f;(void)i;assert(!critical_depth);pan_calls++;if(fail_pan||pan_calls==fail_on_pan)return -1;visible=configured;return 0;}
 error_code_t board_lcd_backlight_set(bool on){(void)on;assert(!critical_depth);return 0;}
+static int16_t fake_gain;
+void usb_display_gain_toggle(void){}
+int16_t usb_display_gain(bool *muted){*muted=false;return fake_gain;}
+void usb_display_gain_set(unsigned level){fake_gain=((int)level-100)*128;}
+int hub_input_tap(unsigned id,unsigned key,unsigned mods){(void)id;(void)key;(void)mods;return 1;}
+uint32_t hub_input_policy(unsigned mask,unsigned rotation){(void)mask;(void)rotation;return 1;}
+int hub_input_media(unsigned action){(void)action;return 0;}
 int gadget_hid_get_connect_status(void){return 1;}
 int gadget_hid_write(const uint8_t *p,unsigned n,unsigned blocking,unsigned timeout){
     (void)blocking;(void)timeout;assert(!critical_depth&&n==6);memcpy(last_report,p,6);
@@ -356,6 +363,32 @@ static void music_contract(void)
 #if HUB_THEME_BUNDLE
 #include "ui/hub_theme_workspace.h"
 
+static void check_controls(void)
+{
+    hub_button_t b[16];
+    int w,h,n=hub_ui_buttons(&ui,b),themes=0,orbs=0;
+    hub_ui_size(&ui,&w,&h);
+    for(int i=0;i<n;i++){
+        int left=b[i].x,top=b[i].y,right=left+b[i].w,bottom=top+b[i].h;
+        assert(left>=0&&top>=0&&right<=w&&bottom<=h);
+        assert(b[i].w>=44&&b[i].h>=44);
+        for(int j=0;j<i;j++)
+            assert(left>=b[j].x+b[j].w||right<=b[j].x||top>=b[j].y+b[j].h||bottom<=b[j].y);
+        if(b[i].action==HUB_ORB_TOGGLE)orbs++;
+        if(b[i].action==HUB_THEME_SWITCH){
+            themes++;
+            if(ui.settings){
+                /* The lit segment is a read-only indicator, in the same
+                 * position on both themes. Only its peer can switch. */
+                assert(hub_ui_hit(&ui,w-(left+right)/2,(top+bottom)/2)==HUB_NONE);
+            }
+        }
+        for(int y=top;y<bottom;y+=bottom-top-1)for(int x=left;x<right;x+=right-left-1)
+            assert(hub_ui_hit(&ui,x,y)==b[i].action);
+    }
+    assert(themes==1&&orbs==ui.settings);
+}
+
 static void bundle_contract(void)
 {
     assert(sizeof(hub_theme_workspace_t)==sizeof(endfield_backdrop_t));
@@ -365,9 +398,23 @@ static void bundle_contract(void)
     assert(!usb_hub_bench_theme("handheld_rt"));
     uint32_t brass=hub_theme_ball_color(0,0,HUB_BALL_RADIUS);
     usb_hub_tick();
+    for(unsigned rot=0;rot<4;rot++){
+        usb_hub_command(0x32,(uint8_t)rot);
+        for(unsigned t=0;t<2;t++){
+            check_controls();
+            const hub_theme_ops_t *previous=hub_theme_active;
+            touch_action(HUB_THEME_SWITCH);
+            fake_ms+=21;
+            usb_hub_tick();
+            assert(hub_theme_active!=previous&&ui.home&&!ui.settings);
+            assert(!settings_cache.pixels&&allocations==HUB_BUFFERS);
+        }
+    }
+    puts("Home switch PASS: both directions, four rotations, 44 px touch targets");
     for(unsigned i=0;i<50;i++){
         usb_hub_command(0x32,(uint8_t)((i/2)%4));
         if(!ui.settings){touch_action(HUB_SETTINGS);usb_hub_tick();settle();}
+        check_controls();
         uint16_t *shared=settings_cache.pixels;
         assert(shared&&settings_cache.valid);
         const hub_theme_ops_t *next=(i&1)?&steampunk_ops:&endfield_ops;
@@ -527,7 +574,7 @@ int main(void){
     start_builds=settings_cache.builds;start_ui=ui_submitted;
     for(int i=0;i<50;i++){
         fake_ms+=20;memset(cfg.y.addr,100+i,480*864);
-        ui.last_host_ms=fake_ms; /* Keep controls fixed while measuring the backdrop. */
+        ui.last_host_ms=bridge_at=fake_ms; /* Keep controls fixed while measuring the backdrop. */
         usb_hub_note_video();assert(receive_video(&cfg));usb_hub_tick();
     }
     assert(settings_cache.builds-start_builds>=4&&settings_cache.builds-start_builds<=5);
@@ -541,12 +588,12 @@ int main(void){
     /* Real gestures across many 200ms deadlines must never rebuild either
      * blur while a slider is held. Foreground still updates at its own cadence. */
     for(int rot=0;rot<4;rot++)for(int is_volume=0;is_volume<2;is_volume++){
-        usb_hub_command(0x32,(uint8_t)rot);ui.volume_valid=true;ui.host_alive=true;ui.last_host_ms=fake_ms;
+        usb_hub_command(0x32,(uint8_t)rot);ui.volume_valid=true;ui.host_alive=true;ui.last_host_ms=bridge_at=fake_ms;
         fake_ms+=200;usb_hub_tick();hub_rect_t slider;hub_ui_slider_rect(&ui,is_volume!=0,&slider);
         uint32_t home_builds=glass_builds,modal_builds=settings_cache.builds,at=settings_cache.at_ms;
         start_ui=ui_submitted;touch_at(true,slider.x+slider.w/2,slider.y+slider.h/2);
         for(int i=0;i<30;i++){
-            fake_ms+=40;touch_at(true,slider.x+slider.w/2,slider.y+15+(i*11)%(slider.h-30));
+            fake_ms+=20;touch_at(true,slider.x+slider.w/2,slider.y+15+(i*11)%(slider.h-30));
             memset(cfg.y.addr,80+i,480*864);usb_hub_note_video();assert(receive_video(&cfg));usb_hub_tick();
             assert(glass_builds==home_builds&&settings_cache.builds==modal_builds);
             assert(settings_cache.at_ms==at&&settings_cache.defer_refresh);
@@ -560,6 +607,17 @@ int main(void){
         fake_ms+=120;usb_hub_tick();assert(!settings_cache.defer_refresh&&settings_cache.builds==modal_builds+1);
         assert(settings_cache.brightness==ui.brightness);
     }
+    /* A heartbeat cannot renew the volume lease. Do not transfer a held
+     * PC slider position onto local audio when its source disappears. */
+    assert(ui.bridge_live&&ui.bridge_volume);
+    hub_ui_slider_rect(&ui,true,&v);
+    touch_at(true,v.x+20,v.y+10);
+    int16_t saved_gain=fake_gain;
+    fake_ms+=3600;usb_hub_command(0x33,1);usb_hub_note_video();usb_hub_tick();
+    assert(ui.host_alive&&!ui.bridge_live&&!ui.bridge_volume&&ui.pressed==HUB_NONE);
+    touch_at(false,v.x+20,v.y+10);usb_hub_tick();
+    assert(fake_gain==saved_gain&&ui.volume_valid);
+    puts("Volume lease PASS: heartbeat isolated, active edit cancelled, local gain intact");
     /* Failed presentation during a held drag must retry without a blur. */
     hub_ui_slider_rect(&ui,false,&v);touch_at(true,v.x+20,v.y);fake_ms+=40;
     start_builds=settings_cache.builds;start_ui=ui_submitted;fail_pan=1;usb_hub_tick();
@@ -604,7 +662,7 @@ int main(void){
     for(int pass=1;pass<=2;pass++){
         fail_on_pan=pan_calls+pass;assert(usb_hub_prepare_config()!=IM_OK);assert(allocations==allocated);fail_on_pan=0;
     }
-    fake_ms+=4000;usb_hub_tick();assert(ui.home&&!ui.stream_alive&&!ui.host_alive&&ui.clock_valid&&!ui.volume_valid);
+    fake_ms+=4000;usb_hub_tick();assert(ui.home&&!ui.stream_alive&&!ui.host_alive&&ui.clock_valid&&ui.volume_valid&&!ui.bridge_volume);
     usb_hub_stream_start();usb_hub_note_video();memset(video[0],128,bytes);assert(!receive_video(&cfg));
     usb_hub_stream_stop();usb_hub_tick();assert(ui.home&&displayed_home);usb_hub_invalidate_video();assert(!ui.video_valid&&!has_latest);
     usb_hub_stop();assert(allocations==0);

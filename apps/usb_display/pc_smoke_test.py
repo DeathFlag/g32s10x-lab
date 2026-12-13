@@ -9,7 +9,6 @@
     python pc_smoke_test.py --self-test
 """
 import argparse
-import io
 from pathlib import Path
 import sys
 import time
@@ -17,7 +16,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'host'))
-from usb_display_stream import AUTO, MJPEG, MAX_CHUNK, AutoStream, raw_packets, rgb565, supports_auto
+from usb_display_stream import AUTO, MJPEG, MAX_CHUNK, AutoStream, auto_fps, latest_slot, panel_jpeg, raw_packets, rgb565, supports_auto
 
 VID, PID = 0xA108, 0xAD13
 W, H = 480, 854
@@ -39,13 +38,6 @@ def color_bars(w, h):
     return img
 
 
-def encode_jpeg(rgb, quality):
-    from PIL import Image
-    with io.BytesIO() as result:
-        Image.fromarray(rgb).save(result, format='JPEG', quality=quality, subsampling=2)
-        return result.getvalue()
-
-
 def send_cmd(dev, ep, cmd, val):
     dev.write(ep, bytes((HEAD, T_CMD, cmd & 0xFF, val & 0xFF)), timeout=3000)
 
@@ -59,7 +51,7 @@ def main():
     ap.add_argument('--format', choices=('rgb565', 'mjpeg', 'auto'), default='rgb565')
     ap.add_argument('--fps', type=float)
     ap.add_argument('--seconds', type=float, default=10.0)
-    ap.add_argument('--quality', type=int, default=80)
+    ap.add_argument('--quality', type=int, default=90)
     ap.add_argument('--chunk', type=int, default=131040)
     ap.add_argument('--once', action='store_true')
     ap.add_argument('--self-test', action='store_true', help='offline AF protocol regression')
@@ -75,7 +67,6 @@ def main():
         ap.error('chunk or JPEG quality outside supported range')
     if a.seconds <= 0 or (a.fps is not None and a.fps <= 0):
         ap.error('fps and seconds must be positive')
-    fps = a.fps or (50.0 if a.format == 'auto' else 2.0)
     if a.format == 'auto' and not a.force_auto:
         try:
             import hid
@@ -125,6 +116,7 @@ def main():
 
     try:
         fmt = {'rgb565': FMT_RGB565, 'mjpeg': MJPEG, 'auto': AUTO}[a.format]
+        fps = a.fps or (auto_fps(dev.speed) if fmt == AUTO else 2.0)
         send_cmd(dev, ep_out, CMD_FMT, fmt)
         send_cmd(dev, ep_out, CMD_WH, a.width >> 8)
         send_cmd(dev, ep_out, CMD_WL, a.width & 0xFF)
@@ -140,21 +132,23 @@ def main():
         still = color_bars(a.width, a.height)
         packets = ()
         if fmt == AUTO:
-            mode = AutoStream(write, lambda image: encode_jpeg(image, a.quality),
+            mode = AutoStream(write, lambda image: panel_jpeg(image, a.quality),
                               chunk=a.chunk, swap=a.swap_bytes)
         else:
             frame = (rgb565(still, a.swap_bytes) if fmt == FMT_RGB565
-                     else encode_jpeg(still, a.quality))
+                     else panel_jpeg(still, a.quality))
             packets = (*raw_packets(frame, a.chunk), bytes((HEAD, T_PAN)))
         n = payload = 0
+        slot = -1
         kinds = {}
         t0 = time.perf_counter()
         while True:
             start = time.perf_counter()
             if fmt == AUTO:
                 # Motion, hold to sharpen, then move one small block slowly.
+                slot = latest_slot(start - t0, fps, slot)
                 elapsed = (start - t0) % 5
-                image = (np.roll(still, n * max(1, a.width // 4), axis=1)
+                image = (np.roll(still, slot * max(1, a.width // 4), axis=1)
                          if elapsed < 1.0 else still)
                 if elapsed > 2.5:
                     image = still.copy()
@@ -174,6 +168,8 @@ def main():
                 break
             time.sleep(max(0.0, 1 / fps - (time.perf_counter() - start)))
         dt = time.perf_counter() - t0
+        if fmt == AUTO:
+            print(f'AUTO target={fps:g} Hz skipped={slot + 1 - n} slots')
         print(f'done {kinds}, {payload} payload bytes in {dt:.2f} s')
     finally:
         usb.util.release_interface(dev, 0)

@@ -13,6 +13,9 @@
 #include "usb_display_audio.h"
 #include "usb_display_audio_pcm.h"
 #include "usb_display_spectrum.h"
+#ifdef HUB_LOCAL_MUSIC
+#include "usb_display_library.h"
+#endif
 #include "usb_display_audio_boot.h"
 
 #define DMA_PERIODS 6U
@@ -73,13 +76,86 @@ static void audio_connect(int connected)
 {
     if(!connected)playback_stop();
 }
+/* Master volume: -50..0 dB, 0.5 dB resolution. USB publishes targets
+ * only. Keep the bias warmup and the PCM tail in the worker's domain. */
+static int16_t master_db;
+static bool master_muted;
+static uint32_t feature_sets,feature_gets;
+
+int16_t usb_display_gain(bool *muted)
+{
+    os_enter_critical();
+    int16_t db=master_db;
+    *muted=master_muted;
+    os_exit_critical();
+    return db;
+}
+
+void usb_display_gain_set(unsigned level)
+{
+    if(level>100)return;
+    os_enter_critical();
+    master_db=((int)level-100)*128;
+    os_exit_critical();
+}
+
+void usb_display_gain_toggle(void)
+{
+    os_enter_critical();
+    master_muted=!master_muted;
+    os_exit_critical();
+}
+
+static int master_control(uint8_t cs,uint8_t op,void *buf,uint16_t n)
+{
+    uint8_t *b=buf;
+    if(!buf||(cs!=1&&cs!=2)||n!=cs)return -EINVAL;
+    if(op==1){
+        int16_t db=cs==2?(int16_t)(b[0]|(b[1]<<8)):0;
+        if(cs==1&&b[0]>1)return -EINVAL;
+        if(db>0)db=0;
+        if(db< -50*256)db=-50*256;
+        os_enter_critical();
+        if(cs==1)master_muted=b[0]!=0;
+        else master_db=-((-db+64)/128)*128;
+        feature_sets++;
+        os_exit_critical();
+    }else{
+        if(op<0x81||op>(cs==1?0x81:0x84))return -EINVAL;
+        os_enter_critical();
+        int16_t v=op==0x82?-50*256:op==0x83?0:op==0x84?128:master_db;
+        b[0]=cs==1?master_muted:(uint8_t)v;
+        if(cs==2)b[1]=(uint16_t)v>>8;
+        feature_gets++;
+        os_exit_critical();
+    }
+    return n;
+}
+
+static int32_t gain_target(int16_t db,bool mute)
+{
+    /* Q15 lookup, rounded amplitude 10^(dB/20). */
+    static const uint16_t gain[]={
+        32768,30935,29205,27571,26029,24573,23198,21900,20675,19519,
+        18427,17396,16423,15504,14637,13818,13045,12315,11627,10976,
+        10362,9783,9235,8719,8231,7771,7336,6925,6538,6172,
+        5827,5501,5193,4903,4629,4370,4125,3894,3677,3471,
+        3277,3093,2920,2757,2603,2457,2320,2190,2068,1952,
+        1843,1740,1642,1550,1464,1382,1305,1232,1163,1098,
+        1036,978,924,872,823,777,734,693,654,617,
+        583,550,519,490,463,437,413,389,368,347,
+        328,309,292,276,260,246,232,219,207,195,
+        184,174,164,155,146,138,130,123,116,110,
+        104,
+    };
+    return mute?0:gain[-db/128];
+}
+
 static u32 rates[]={USB_AUDIO_RATE};
 static struct uac1_params params={
     .p_chmask=0x03U, .p_ssize=2U, .p_srate_num=1U, .p_srates=rates,
     .p_srate=USB_AUDIO_RATE,
-    /* Windows performs volume/mute in the PCM stream. THE HUB already controls
-     * the PC default endpoint; no second, conflicting volume scale is added. */
-    .p_feature=0U, .start_playback_callback=playback_start,
+    .p_feature=3U, .p_feature_callback=master_control, .start_playback_callback=playback_start,
     .stop_playback_callback=playback_stop,
     .c_chmask=0U, .c_ssize=2U, .buffer_size_ms=32U, .connect_cb=audio_connect,
 };
@@ -141,6 +217,9 @@ static void audio_worker(void *unused)
             if(warmed)pending=sent=0;
             feeding=gap=false;pcm.last_output=warmed?last_queued:0;
             usb_audio_pcm_reset(&pcm);generation=current;
+#ifdef HUB_LOCAL_MUSIC
+            hub_library_gap();
+#endif
         }
         if(error||(stream==NULL)){
             if((int32_t)(now-retry_at)<0){os_msleep(5U);continue;}
@@ -167,6 +246,9 @@ static void audio_worker(void *unused)
             os_enter_critical();bool same=request.generation==generation&&!request.exit;os_exit_critical();
             if(!same)break;
             usb_audio_pcm_push(&pcm,usb_bytes,(unsigned)n);
+#ifdef HUB_LOCAL_MUSIC
+            hub_library_commit(now);
+#endif
             os_enter_critical();status.usb_bytes+=(unsigned)n;os_exit_critical();
             if((unsigned)n<sizeof(usb_bytes))break;
         }
@@ -212,6 +294,10 @@ static void audio_worker(void *unused)
                     os_enter_critical();status.warm_fill+=frames;os_exit_critical();
                 }else if(feeding){
                     uint64_t started=sys_time_get_us();
+                    bool muted;
+                    int16_t db=usb_display_gain(&muted);
+                    pcm.master_target=gain_target(db,muted);
+                    pcm.master_enabled=true;
                     pending=usb_audio_pcm_render(&pcm,output,frames,delay.queued_frames);
                     uint32_t cost=(uint32_t)(sys_time_get_us()-started);
                     valid_pending=pending;
@@ -221,6 +307,9 @@ static void audio_worker(void *unused)
                 }
                 if(feeding&&pending<frames){
                     feeding=false;gap=true;usb_audio_pcm_reset(&pcm);
+#ifdef HUB_LOCAL_MUSIC
+                    hub_library_gap();
+#endif
                     os_enter_critical();status.gaps++;os_exit_critical();
                 }
                 if(pending<frames){
@@ -313,11 +402,15 @@ void usb_display_audio_stop(void)
 void usb_display_audio_print_status(void)
 {
     os_enter_critical();__typeof__(status) s=status;os_exit_critical();
+    bool muted;
+    int db=usb_display_gain(&muted);
+    im_shell_printf("MASTER db256=%d mute=%u sets=%lu gets=%lu\r\n",db,muted,
+                    (unsigned long)feature_sets,(unsigned long)feature_gets);
     im_shell_printf("AUDIO UAC1 stereo16/48000 -> PWMA mono16/48000 requested=%u running=%u error=%d open_step=%s warming=%u boot=soft_bias boot_cycles=%lu boot_queued=%lu\r\n",s.requested,s.running,s.error,s.open_step?s.open_step:"idle",s.warming,(unsigned long)s.boot_cycles,(unsigned long)s.boot_frames_queued);
     im_shell_printf("AUDIO usb_B=%llu input=%llu rendered=%llu dropped=%llu opens=%lu xruns=%lu read_errors=%lu\r\n",
         (unsigned long long)s.usb_bytes,(unsigned long long)s.input_frames,(unsigned long long)s.output_frames,
         (unsigned long long)s.dropped_frames,(unsigned long)s.opens,(unsigned long)s.xruns,(unsigned long)s.read_errors);
-    im_shell_printf("AUDIO fifo=%lu dma=%lu local_queue_us=%lu adapt_ppm=%ld volume=host_PCM guard=zero_carrier resampler=fir32; end_to_end=unmeasured\r\n",
+    im_shell_printf("AUDIO fifo=%lu dma=%lu local_queue_us=%lu adapt_ppm=%ld volume=UAC1 guard=zero_carrier resampler=fir32; end_to_end=unmeasured\r\n",
         (unsigned long)s.fifo_frames,(unsigned long)s.dma_frames,(unsigned long)s.local_delay_us,(long)s.correction_ppm);
     im_shell_printf("AUDIO gaps=%lu gap_fill=%llu prefill_fill=%llu idle_fill=%llu warm_fill=%llu (generated frames)\r\n",
         (unsigned long)s.gaps,(unsigned long long)s.gap_fill,(unsigned long long)s.prefill_fill,

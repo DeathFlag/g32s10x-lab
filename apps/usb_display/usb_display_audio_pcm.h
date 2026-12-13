@@ -22,6 +22,8 @@ typedef struct {
     int16_t samples[USB_AUDIO_FIFO_FRAMES+USB_AUDIO_FIR_TAPS-1U];
     uint32_t head, count, phase;
     int32_t correction, gain;
+    int32_t master_target, master_gain;
+    uint8_t master_enabled;
     int32_t last_output, tail_start;
     uint32_t tail_left, silent_frames;
     uint8_t partial[4], partial_count;

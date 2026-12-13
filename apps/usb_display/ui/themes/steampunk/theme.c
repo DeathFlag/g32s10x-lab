@@ -10,6 +10,7 @@
 #include "materials.h"
 #include "type.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #ifdef __riscv
 #include "im_shell.h"
@@ -97,8 +98,18 @@ static hub_rect_t button_rect(hub_button_t b)
 
 static void key(hub_canvas_t *c,hub_button_t b,bool pressed)
 {
-    steam_plate(c,button_rect(b),13,pressed?STEAM_DEPRESSED:STEAM_OBSIDIAN);
+    steam_finish_t finish=b.action==HUB_THEME_SWITCH?STEAM_GILT:STEAM_OBSIDIAN;
+    steam_plate(c,button_rect(b),13,pressed?STEAM_DEPRESSED:finish);
     int center=b.x+b.w/2,y=b.y+b.h/2+(pressed?1:0);
+#if HUB_THEME_BUNDLE
+    if(b.action==HUB_THEME_SWITCH){
+        uint32_t ink=pressed?GOLD:0x261c15;
+        steam_chinese(c,center-61,y,"切换主题",ink);
+        hub_line(c,center-9,y-10,center-9,y+10,0x835634);
+        steam_engrave(c,center+51,y,b.label,15,1,0,ink);
+        return;
+    }
+#endif
     steam_chinese(c,center+1,y+1,b.label,0x18110b);
     steam_chinese(c,center,y,b.label,pressed?0xffdf9d:0xe4c99b);
 }
@@ -123,6 +134,19 @@ static void paint_background(hub_canvas_t *canvas)
     steam_clock_face(&c);
     steam_mechanisms_face(&c);
     steam_gauges_face(&c);
+    /* Recessed status rail with short inlaid end stops. */
+    int y=l->footer_y;
+    hub_round_rect(&c,(hub_rect_t){24,y-18,w-48,37},11,0x101916,0x735536,1);
+    hub_line(&c,38,y-16,w-38,y-16,0x312719);
+    hub_line(&c,38,y+16,w-38,y+16,0x473522);
+#if HUB_THEME_BUNDLE
+    int cy=(s->rotation&1)?199:800;
+    int cx=(s->rotation&1)?623:240;
+    for(int sign=-1;sign<=1;sign+=2){
+        hub_line(&c,cx+sign*137,cy,cx+sign*181,cy,0x8c6b45);
+        hub_disk_aa(&c,cx+sign*181,cy,630,0xce9c5b);
+    }
+#endif
     const hub_button_t *buttons=steam_home_buttons(s);
     for(unsigned i=0;i<STEAM_BUTTONS;i++)key(&c,buttons[i],false);
 }
@@ -187,13 +211,15 @@ static void draw_keys(hub_canvas_t *c,uint16_t feedback)
 
 static hub_rect_t status_rect(const hub_canvas_t *c,const steam_layout_t *l)
 {
-    return (hub_rect_t){29,l->footer_y-11,c->w-58,23};
+    return (hub_rect_t){20,l->footer_y-11,c->w-40,23};
 }
 
 static uint32_t status_value(const hub_ui_t *s,uint32_t now)
 {
     uint32_t key=(s->host_alive?1U:0U)|(s->video_valid?2U:0U)|(s->stream_alive?4U:0U);
+    if(s->clock_valid)key|=1U<<30;
     if(s->flash>=HUB_VOL_DOWN&&s->flash<=HUB_CUSTOM&&(uint32_t)(now-s->flash_ms)<900U){
+        if(s->flash==HUB_NOTES&&!s->bridge_live&&s->host_result==1)return key|24U;
         return key|(s->host_result==1?8U:16U);
     }
     if(s->spectrum_active){
@@ -215,12 +241,14 @@ static void status_rail(hub_canvas_t *c,uint32_t key)
     lamp(c,right,y,key&2U,key&4U?AMBER:GREEN);
     steam_engrave(c,right-51,y,key&4U?"USB LIVE":"STANDBY",13,1,0,MUTED);
     if(key&24U){
-        steam_engrave(c,c->w/2,y,key&8U?"REQUEST SENT":"USB UNAVAILABLE",10,1,0,AMBER);
-    }else if(key&32U){
+        steam_engrave(c,c->w/2,y,(key&24U)==24U?"OS MAPPING":key&8U?"REQUEST SENT":"USB UNAVAILABLE",10,1,0,AMBER);
+    }else if(!(key&32U)){
+        steam_engrave(c,c->w/2,y,(key&(1U<<30))?"CLOCK SYNC":"UPTIME",13,2,0,0xe2c28b);
+    }else{
         int left=c->w/2-33;
         for(unsigned i=0;i<8;i++){
-            int height=2+(int)((key>>(6U+i*3U))&7U);
-            hub_rect(c,left+(int)i*9,y+4-height,3,height,i<4?0x949978:0xa77f50);
+            int height=1+(int)((key>>(6U+i*3U))&7U);
+            hub_rect(c,left+(int)i*9,y-height,4,height*2,i<4?0x95b797:0xd7a455);
         }
     }
 }
@@ -438,24 +466,6 @@ static void ruler(hub_canvas_t *c,hub_rect_t slider,bool volume)
     }
 }
 
-static void rocker(hub_canvas_t *c,const hub_ui_t *s)
-{
-    hub_rect_t r=steam_mute_rect(s);
-    int half=r.w/2,shift=s->muted?half-11:8;
-    hub_rect_t paddle={r.x+shift,r.y+4,half+3,r.h-8};
-    steam_plate(c,paddle,11,s->pressed==HUB_MUTE?STEAM_DEPRESSED:STEAM_OBSIDIAN);
-    for(int k=0;k<7;k++){
-        int x=paddle.x+10+k*2;
-        hub_line_aa(c,x,paddle.y+10,x,paddle.y+paddle.h-11,220,0x614f38);
-        hub_line_aa(c,x+1,paddle.y+11,x+1,paddle.y+paddle.h-12,170,0x120e0b);
-    }
-    int y=r.y+r.h/2;
-    steam_chinese(c,paddle.x+half/2+14,y,"静音切换",GOLD);
-    int light=s->muted?r.x+42:r.x+half+42;
-    lamp(c,light,y,s->muted,AMBER);
-    steam_engrave(c,light+36,y,s->muted?"ON":"OFF",14,2,0,GOLD);
-}
-
 static void slider(hub_canvas_t *c,hub_rect_t r,const hub_ui_t *s,bool volume)
 {
     bool valid=!volume||s->volume_valid;
@@ -482,9 +492,14 @@ static void slider(hub_canvas_t *c,hub_rect_t r,const hub_ui_t *s,bool volume)
     hub_rect_t counter={r.x+18,r.y+r.h/2-12,r.w-36,25};
     hub_round_rect(c,counter,4,0x1b1913,0x625039,1);
     char label[8];
-    if(valid)snprintf(label,sizeof(label),"%d%%",level);
+    if(volume&&!s->bridge_volume){
+        unsigned half=100u-(unsigned)hub_clampi(level,0,100);
+        snprintf(label,sizeof(label),"%s%u%s",half?"-":"",half/2,half&1?".5":"");
+    }
+    else if(valid)snprintf(label,sizeof(label),"%d%%",level);
     else snprintf(label,sizeof(label),"--");
-    steam_engrave(c,mid,counter.y+12,label,15,1,0,GOLD);
+    steam_engrave(c,mid,counter.y+12,label,strlen(label)>4?12:15,1,0,GOLD);
+    if(volume)steam_engrave(c,mid,counter.y+37,s->bridge_volume?"PC":"HUB DB",11,1,0,GOLD);
 }
 
 static void modal_face(hub_canvas_t *c,hub_rect_t p,const hub_ui_t *s)
@@ -495,7 +510,7 @@ static void modal_face(hub_canvas_t *c,hub_rect_t p,const hub_ui_t *s)
     steam_screw(c,p.x+16,p.y+p.h-17,6,5700U,true);
     steam_screw(c,p.x+p.w-17,p.y+p.h-17,6,7200U,false);
     int x=p.x+p.w/2,y=p.y+33;
-    steam_engrave(c,x,y,"THE REGULATOR",16,4,0,0xe2c39a);
+    steam_engrave(c,x,y,HUB_THEME_BUNDLE?"DESKTOP  >":"THE REGULATOR",16,4,0,0xe2c39a);
     steam_chinese(c,x,y+23,"副屏设置",GOLD);
     hub_line(c,x-78,y+23,x-47,y+23,0x866849);
     hub_line(c,x+47,y+23,x+78,y+23,0x866849);
@@ -509,28 +524,35 @@ static void modal_face(hub_canvas_t *c,hub_rect_t p,const hub_ui_t *s)
         steam_chinese(c,r.x+r.w/2,bottom+18,volume?"音量":"屏幕亮度",GOLD);
         steam_engrave(c,r.x+r.w/2,bottom+34,volume?"ACOUSTIC":"LUMINANCE",10,2,0,MUTED);
     }
-    steam_plate(c,steam_mute_rect(s),13,STEAM_RECESS);
+#if HUB_THEME_BUNDLE
+    hub_rect_t current=steam_segment(s,true);
+    steam_plate(c,current,12,STEAM_PARCHMENT);
+    steam_engrave(c,current.x+97,current.y+26,"AETHER",16,2,0,0x382318);
+    lamp(c,current.x+29,current.y+26,true,0x22735c);
+#endif
 }
 
 static void option_key(hub_canvas_t *c,hub_button_t b,bool pressed)
 {
-    steam_plate(c,button_rect(b),7,pressed?STEAM_DEPRESSED:STEAM_OBSIDIAN);
+    steam_plate(c,button_rect(b),12,pressed?STEAM_DEPRESSED:STEAM_OBSIDIAN);
     int x=b.x+b.w/2,y=b.y+b.h/2+(pressed?1:0);
     if(b.action==HUB_THEME_SWITCH){
-        steam_engrave(c,x,y-6,"THEME",8,1,0,MUTED);
-        y+=5;
+        steam_engrave(c,x,y,b.label,15,1,0,GOLD);
+        return;
     }
-    steam_engrave(c,x,y,b.label,10,1,0,GOLD);
+    bool enabled=b.action==HUB_MUTE?c->s->muted:!c->s->orb_hidden;
+    steam_chinese(c,x-42,y,b.label,GOLD);
+    hub_line(c,x-5,y-10,x-5,y+10,0x745533);
+    lamp(c,x+14,y,enabled,b.action==HUB_MUTE?AMBER:GREEN);
+    steam_engrave(c,x+46,y,enabled?"ON":"OFF",15,1,0,enabled?GOLD:0xd0bd9b);
 }
 
 static void modal_keys(hub_canvas_t *c,hub_rect_t p,const hub_ui_t *s,bool refresh)
 {
-    hub_button_t keys[4];
-    hub_rect_t close=steam_close_rect(s),mute=steam_mute_rect(s);
-    /* Include the lower lip of the pressed key's 3 px drop shadow. */
-    keys[0]=(hub_button_t){close.x,close.y,close.w,close.h+3,HUB_SETTINGS_CLOSE,NULL};
-    keys[1]=(hub_button_t){mute.x,mute.y,mute.w,mute.h,HUB_MUTE,NULL};
-    int count=2+steam_settings_options(s,keys+2);
+    hub_button_t keys[16];
+    hub_ui_t modal=*s;
+    modal.settings=true;
+    int count=hub_theme_buttons(&modal,keys);
     uint8_t pressed=HUB_NONE;
     for(int i=0;i<count;i++){
         hub_button_t key=keys[i];
@@ -545,7 +567,6 @@ static void modal_keys(hub_canvas_t *c,hub_rect_t p,const hub_ui_t *s,bool refre
             modal_face(&clip,p,s);
         }
         if(key.action==HUB_SETTINGS_CLOSE)close_key(&clip,down);
-        else if(key.action==HUB_MUTE)rocker(&clip,s);
         else option_key(&clip,key,down);
     }
     if(refresh){

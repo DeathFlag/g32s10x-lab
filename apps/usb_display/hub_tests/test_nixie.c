@@ -40,6 +40,16 @@ static void test_clock_and_cache(void)
     assert(hub_ui_uptime_ms(&s,704)==UINT64_C(4294968000));
 
     s.clock_valid=true;
+    hub_ui_init(&s,480,854);
+    hub_clock_set(&s,0,0);
+    hub_ui_advance(&s,UINT32_MAX);
+    hub_ui_advance(&s,0);
+    digits(&s,704,"170248",0);
+    assert(hub_clock_elapsed(&s,704)==UINT64_C(4294968000));
+    hub_clock_set(&s,86399,704);
+    digits(&s,1704,"000000",0);
+    hub_ui_init(&s,480,854);
+    s.clock_valid=true;
     s.clock_seconds=86399;
     s.clock_at_ms=UINT32_MAX-500;
     digits(&s,s.clock_at_ms,"235959",256);

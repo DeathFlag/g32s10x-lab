@@ -31,6 +31,7 @@
 #include "usb_display_osd.h"
 #include "usb_display_perf.h"
 #include "usb_display_hub.h"
+#include "usb_display_input.h"
 #include "ui/hub_theme.h"
 #include "usb_display_audio.h"
 #include "newlib_port.h"
@@ -165,7 +166,7 @@ typedef struct {
     uint32_t req_h;
     uint8_t  w_hi;
     uint8_t  h_hi;
-    uint8_t  touch_rotate;
+    uint16_t touch_rotate;
     bool     cfg_ready;
     bool     backlight_on;
 
@@ -175,6 +176,9 @@ typedef struct {
 
 static usb_display_ctx_t s_ud;
 static struct mutex s_ud_lock;
+/* DWC2 is board-scoped. stop() unregisters the gadget only. Keep our
+ * successful core init across service restarts, serialized by s_ud_lock. */
+static bool s_usb_core_ready;
 
 /* OSD 模式单独存一份：s_ud 在 start() 里会被 memset 清空，
  * 但用户显然希望 restart 之后 OSD 还开着。 */
@@ -780,7 +784,7 @@ static void usb_display_handle_cmd(uint8_t cmd, uint8_t val)
         break;
 
     case USB_DISPLAY_CMD_TOUCH_ROTATE:
-        s_ud.touch_rotate = (uint8_t)((val & 0x03U) * 90U);
+        s_ud.touch_rotate = (uint16_t)((val & 0x03U) * 90U);
         IM_LOGI("usb_display: touch rotate = %u", (unsigned)s_ud.touch_rotate);
         break;
 
@@ -1009,6 +1013,7 @@ static void usb_display_media_rect(uint64_t pan_us)
 static void usb_display_media_tick(void)
 {
     bool failed;
+    hub_input_tick();
     usb_hub_tick();
     const void *restored = usb_hub_take_restored_video(&failed);
     if (failed) s_ud.video_fence_required = true;
@@ -1161,6 +1166,7 @@ static struct hid_params s_hid_params = {
     },
     .connect_cb = usb_display_display_connect,
     .request_cb = NULL,
+    .standard_input = true,
 };
 
 static const struct gadget_id s_gadget_id = {
@@ -1175,7 +1181,7 @@ bool usb_display_is_running(void)
     return s_ud.running;
 }
 
-uint8_t usb_display_get_touch_rotate(void)
+uint16_t usb_display_get_touch_rotate(void)
 {
     return s_ud.touch_rotate;
 }
@@ -1331,7 +1337,7 @@ error_code_t usb_display_start(void)
     }
 
     IM_LOGI("display startup: render buffers ready, starting USB core");
-    usb_ret = usb_core_init();
+    usb_ret = s_usb_core_ready ? 0 : usb_core_init();
     if (usb_ret != 0) {
         IM_LOGE("usb_display: usb_core_init failed %d", usb_ret);
         usb_display_fb_close();
@@ -1339,6 +1345,7 @@ error_code_t usb_display_start(void)
         return IM_ERR_NOT_READY;
     }
 
+    s_usb_core_ready = true;
     IM_LOGI("display startup: USB core ready, starting audio worker");
     s_display_params.edid = g_usb_display_edid;
     s_display_params.des  = g_usb_display_vendor_des;
@@ -1553,6 +1560,7 @@ void usb_display_print_status(void)
                     (unsigned long long)p.counters[UP_RX_OVERLAP_BYTES]);
     im_shell_printf("  usb_display perf -> JSON; LCD FPS / end-to-end latency: unmeasured\r\n");
     usb_display_audio_print_status();
+    hub_input_status();
 }
 
 /* 互斥锁必须在调度器启动后、任何 start/stop 之前初始化一次。 */

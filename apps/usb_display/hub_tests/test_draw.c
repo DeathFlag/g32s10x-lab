@@ -28,6 +28,28 @@ int main(void)
         for(unsigned component=0;component<64;component++)
             assert((component*factor>>24)==component*brightness/cached);
     }
+    /* Hit every legal upward ratio with all channel values, then exercise
+     * saturation and the scalar tail in place on the entire RGB565 gamut. */
+    for(unsigned cached=1;cached<100;cached++)for(unsigned level=cached+1;level<=100;level++){
+        for(unsigned i=0;i<64;i++)pixels[i]=(uint16_t)(((i&31)<<11)|(i<<5)|(i&31));
+        hub_ui_copy_brightness(pixels,pixels,64,level,cached);
+        for(unsigned i=0;i<64;i++){
+            unsigned rb=(i&31)*level/cached,g=i*level/cached;
+            if(rb>31)rb=31;
+            if(g>63)g=63;
+            assert(pixels[i]==((rb<<11)|(g<<5)|rb));
+        }
+    }
+    for(unsigned tail=0;tail<8;tail++){
+        unsigned n=65536+tail;
+        memcpy(pixels,source,(n+1)*sizeof(*pixels));
+        hub_ui_copy_brightness(pixels,pixels,n,100,29);
+        assert(pixels[n]==source[n]);
+        for(unsigned i=0;i<n;i++){
+            unsigned v=source[i],r=(v>>11)*100/29,g=((v>>5)&63)*100/29,b=(v&31)*100/29;
+            assert(pixels[i]==(((r>31?31:r)<<11)|((g>63?63:g)<<5)|(b>31?31:b)));
+        }
+    }
     const unsigned levels[]={0,20,33,64,99,100,120};
     for(unsigned level=0;level<sizeof(levels)/sizeof(levels[0]);level++)for(unsigned offset=0;offset<8;offset++){
         unsigned brightness=levels[level];

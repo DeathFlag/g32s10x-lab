@@ -28,6 +28,7 @@ uint64_t sys_time_get_us(void);uint32_t sys_time_get_ms(void);int im_shell_print
 typedef uint32_t u32;typedef uint8_t u8;
 struct uac1_params {
     u32 p_chmask,p_ssize,p_srate_num,*p_srates,p_srate,p_feature;
+    int (*p_feature_callback)(uint8_t,uint8_t,void*,uint16_t);
     int (*start_playback_callback)(u32);void (*stop_playback_callback)(void);
     u32 c_chmask,c_ssize,buffer_size_ms;void (*connect_cb)(int);
 };
@@ -71,6 +72,11 @@ def run(src):
             p=tmp/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#include "audio_test_mock.h"\n')
         flags=['gcc','-std=c11','-O1','-g','-no-pie','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
                '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src)]
+        for extra in ([],['-DUSB_AUDIO_SPECTRUM_VECTOR_TEST=1']):
+            exe=tmp/'library'
+            subprocess.run(flags+extra+[str(tests/'test_library.c'),str(src/'usb_display_library.c'),
+                                        str(src/'usb_display_spectrum.c'),'-lm','-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=20)
         for name in ('pcm','worker','quality','boot','spectrum'):
             exe=tmp/name
             subprocess.run(flags+[str(tests/('test_audio_'+name+'.c')),str(src/'usb_display_audio_pcm.c'),str(src/'usb_display_spectrum.c'),'-lm','-o',str(exe)],check=True)

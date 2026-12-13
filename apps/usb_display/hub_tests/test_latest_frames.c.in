@@ -73,6 +73,7 @@ void usb_perf_record(usb_perf_stage_t stage, uint64_t time) { (void)stage; (void
 
 static bool usb_display_is_mjpeg(void) { return s_ud.format == USB_DISPLAY_FMT_MJPEG; }
 static void usb_hub_note_video(void) {}
+static void hub_input_tick(void) {}
 static void usb_hub_tick(void) {}
 static bool hub_theme_has_live_motion(void) { return false; }
 static bool usb_hub_music_has_live_motion(void) { return false; }

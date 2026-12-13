@@ -2,6 +2,7 @@
  * UI buffer steady until the capture finishes. */
 #include "usb_display_bench.h"
 #include "usb_display_hub.h"
+#include "usb_display_input.h"
 #include "usb_display_audio_pcm.h"
 #include "ui/core/hub_draw.h"
 #include "ui/core/hub_simd.h"
@@ -201,7 +202,7 @@ static void scalar_span(unsigned operation)
         for(unsigned i=0;i<BENCH_PIXELS;i++)reference[i]=hub_blend(reference[i],input[i],96);
     }else{
         /* Mismatched source/destination alignment selects the production LUT. */
-        hub_ui_copy_brightness(reference,input,BENCH_PIXELS,63,100);
+        hub_ui_copy_brightness(reference,input,BENCH_PIXELS,operation==2?63:100,operation==2?100:29);
     }
 }
 
@@ -213,7 +214,7 @@ static int benchmark(void)
         return -1;
     }
     unsigned errors=0;
-    for(unsigned operation=0;operation<3;operation++){
+    for(unsigned operation=0;operation<4;operation++){
         for(unsigned i=0;i<BENCH_PIXELS;i++){
             input[i]=(uint16_t)(i*31337U);
             reference[i]=accelerated[i]=(uint16_t)(i*47U);
@@ -225,14 +226,14 @@ static int benchmark(void)
         for(unsigned n=0;n<BENCH_ROUNDS;n++){
             if(operation==0)hub_blend_span(accelerated,NULL,0x9273,BENCH_PIXELS,96);
             else if(operation==1)hub_blend_span(accelerated,input,0,BENCH_PIXELS,96);
-            else hub_ui_copy_brightness(accelerated,input,BENCH_PIXELS,63,100);
+            else hub_ui_copy_brightness(accelerated,input,BENCH_PIXELS,operation==2?63:100,operation==2?100:29);
         }
         uint32_t vector=(uint32_t)(sys_time_get_us()-begin);
         unsigned mismatch=0;
         for(unsigned i=0;i<BENCH_PIXELS;i++)mismatch+=reference[i]!=accelerated[i];
         errors+=mismatch;
         im_shell_printf("HUBDRAW %s pixels=%u scalar_us=%lu vector_us=%lu mismatch=%u\r\n",
-            operation==0?"rect":operation==1?"background":"brightness",
+            operation==0?"rect":operation==1?"background":operation==2?"brightness":"brighten",
             BENCH_PIXELS*BENCH_ROUNDS,(unsigned long)scalar,(unsigned long)vector,mismatch);
     }
     usb_hub_bench_release();
@@ -286,6 +287,26 @@ static int number(const char *text,int max)
 
 int usb_display_bench_command(int argc,char **argv)
 {
+    if(argc==2 && strcmp(argv[0],"owner")==0) {
+        int mask=number(argv[1],30);
+        bool ok=mask>=0 && hub_input_select(mask);
+        im_shell_printf("OWNER accepted=%u\r\n",ok);
+        return ok?0:-1;
+    }
+    if(argc==2 && strcmp(argv[0],"consumer")==0) {
+        int enabled=number(argv[1],1);
+        if(enabled<0)return -1;
+        hub_input_legacy_consumer(enabled!=0);
+        return 0;
+    }
+    if(argc==5 && strcmp(argv[0],"input")==0) {
+        int id=number(argv[1],4),down=number(argv[2],1);
+        int x=number(argv[3],32767),y=number(argv[4],32767);
+        bool ok=id>0 && down>=0 && x>=0 && y>=0 &&
+            hub_input_event(id,down,x,y);
+        im_shell_printf("INPUT accepted=%u\r\n",ok);
+        return ok?0:-1;
+    }
     if(argc==1&&strcmp(argv[0],"capture")==0)return capture(false);
     if(argc==2&&strcmp(argv[0],"capture")==0&&strcmp(argv[1],"video")==0)return capture(true);
     if(argc==1&&strcmp(argv[0],"draw")==0)return benchmark();

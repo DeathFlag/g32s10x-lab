@@ -58,7 +58,13 @@ static void sys_time_delay_ms(unsigned ms){assert(!amp);now+=ms*1000U;}
 static error_code_t hal_pwma_clear_first_wave_flag(void*h){assert(h);first_seen=false;return IM_OK;}
 static error_code_t hal_pwma_start(void*h){assert(h&&!amp);hal_running=true;now=0;return IM_OK;}
 static error_code_t hal_pwma_stop(void*h){assert(h&&!amp);hal_running=false;return IM_OK;}
-static error_code_t hal_pwma_get_status(void*h,hal_pwma_status_t*s){assert(h);s->is_first_wave=!no_first&&now>=30;s->is_dma_fifo_empty=true;first_seen=s->is_first_wave;return IM_OK;}
+static error_code_t hal_pwma_get_status(void*h,hal_pwma_status_t*s){
+    assert(h);
+    /* post_stop also samples busy and working. Model a drained, idle FIFO. */
+    *s=(hal_pwma_status_t){.is_first_wave=!no_first&&now>=30,.is_dma_fifo_empty=true};
+    first_seen=s->is_first_wave;
+    return IM_OK;
+}
 static error_code_t hal_pwma_configure_dma(void*h,const hal_pwma_dma_config_t*c){assert(h&&!amp&&!c->dma_enable);return IM_OK;}
 '''
     main=r'''

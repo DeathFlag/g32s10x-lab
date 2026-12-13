@@ -1,4 +1,5 @@
 #include "usb_display_hub.h"
+#include "usb_display_input.h"
 #include "ui/hub_theme.h"
 #include "ui/core/hub_render.h"
 #if !HUB_THEME_BUNDLE
@@ -8,6 +9,7 @@
 #include "usb_display_video_overlay.h"
 #include "usb_display_audio.h"
 #include "usb_display_spectrum.h"
+#include "usb_display_library.h"
 #include "im_cache.h"
 #include "im_time.h"
 #include "im_log.h"
@@ -45,6 +47,7 @@ static const hub_theme_ops_t *pending_theme;
 static fb_handle_t *display;
 static uint16_t *buffers[HUB_BUFFERS];
 static hub_retained_frame_t retained[HUB_BUFFERS];
+static hub_music_frame_t music_shown_trace;
 static hub_music_frame_t music_frames[HUB_BUFFERS],music_shown;
 static uint32_t music_idle_skips,music_retained_frames;
 static uint32_t spectrum_at,spectrum_last_us,spectrum_max_us,spectrum_samples;
@@ -69,10 +72,11 @@ static bool bench_video_requested;
 static const uint16_t *bench_video_pixels;
 static hub_ui_t bench_video_state;
 #endif
+static uint32_t bridge_at, input_generation, action_rejects;
 static uint32_t volume_sent_revision,volume_sent_ms,clock_sync_count;
 static bool light_on;
 static bool music_was_active;
-static uint8_t music_state_sent=255;
+static uint8_t music_state_sent=255,music_rotation;
 static uint32_t music_state_at,music_features_at;
 #ifdef HUB_MUSIC_JPEGD
 static uint32_t video_features_at;
@@ -248,8 +252,30 @@ void usb_hub_music_packet(const uint8_t *p,uint32_t size)
 {
     bool active;
     os_enter_critical();
-    active=ui.music||(hub_theme.home_spectrum&&ui.home&&size==49U&&p[2]==4);
+    active=size>=4&&(ui.music||(hub_theme.home_spectrum&&ui.home&&size==49U&&p[2]==4));
+#ifdef HUB_LOCAL_MUSIC
+    bool busy=ui.bridge_live;
     os_exit_critical();
+    if(size>=20&&p[3]==3){
+        uint32_t now=sys_time_get_ms();
+        unsigned mask=busy?0x80:hub_sync_receive(p,size,now);
+        if(mask&&mask!=0x80&&p[2]==6&&size>=41&&(p[36]&4)){
+            os_enter_critical();
+            if(ui.home&&!ui.settings&&!ui.music&&!ui.stream_alive){
+                hub_ui_action(&ui,HUB_MUSIC,now);redraw=true;
+            }
+            os_exit_critical();
+        }
+        if(mask){
+            uint8_t report[6]={0x80,0x53,p[12],p[13],(uint8_t)mask,3};
+            (void)gadget_hid_write(report,6,1,20);
+        }
+        return;
+    }
+    if(size==49&&p[2]==4&&p[3]==1&&active)hub_sync_clear();
+#else
+    os_exit_critical();
+#endif
     if(!active)return;
     bool ok=receive_music(p,size,sys_time_get_ms());
     if(ok&&size==8&&p[2]==3){
@@ -297,6 +323,7 @@ error_code_t usb_hub_start(fb_handle_t *fb,uint16_t w,uint16_t h)
 #ifdef HUB_BENCH
     bench_visible=bench_video_pixels=NULL;bench_capturing=bench_video_requested=false;
 #endif
+    bridge_at=input_generation=action_rejects=0;
     volume_sent_revision=volume_sent_ms=clock_sync_count=0;light_on=false;
 #if HUB_THEME_BUNDLE
     pending_theme=NULL;
@@ -309,6 +336,9 @@ void usb_hub_stop(void)
 {
     hub_theme_stop();
     display=NULL;
+#ifdef HUB_LOCAL_MUSIC
+    hub_sync_clear();
+#endif
     hub_music_reset();
     for(int i=0;i<HUB_BUFFERS;i++)if(buffers[i]){sys_cache_free(buffers[i]);buffers[i]=NULL;}
     if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;}glass_valid=false;
@@ -377,7 +407,7 @@ void usb_hub_command(uint8_t cmd,uint8_t val)
     case 0x33:changed=!ui.host_alive;ui.host_alive=true;ui.last_host_ms=sys_time_get_ms();break;
     case 0x34:if(val<24)clock_hour=val;break;
     case 0x35:if(val<60)clock_minute=val;break;
-    case 0x36:if(val<60){ui.clock_seconds=clock_hour*3600U+clock_minute*60U+val;ui.clock_at_ms=sys_time_get_ms();ui.clock_valid=true;changed=true;}break;
+    case 0x36:if(val<60){hub_clock_set(&ui,clock_hour*3600U+clock_minute*60U+val,sys_time_get_ms());changed=true;}break;
     default:break;
     }
     os_exit_critical();if(changed)redraw=true;
@@ -391,15 +421,22 @@ static void receive_control(void)
         uint32_t now=sys_time_get_ms();bool ack=false;
         os_enter_critical();
         if(p[1]==1&&p[2]<24&&p[3]<60&&p[4]<60){
-            ui.clock_seconds=p[2]*3600U+p[3]*60U+p[4];ui.clock_at_ms=now;ui.clock_valid=true;
-            clock_sync_count++;ack=true;ui.host_alive=true;ui.last_host_ms=now;
+            hub_clock_set(&ui,p[2]*3600U+p[3]*60U+p[4],now);
+            clock_sync_count++;ack=true;redraw=true;
         }else if(p[1]==3&&p[2]<=2&&p[3]==0&&p[4]==0){
             hub_ui_action(&ui,p[2]==1?HUB_MUSIC:p[2]==2?HUB_MUSIC_RETURN:HUB_MUSIC_HOME,now);
             redraw=true;
         }else if(p[1]==2&&(p[2]<=100||p[2]==255)&&(p[3]<=1||p[3]==255)&&p[4]<4){
-            ui.host_alive=true;ui.last_host_ms=now;
-            if(ui.pressed!=HUB_SLIDER_VOLUME&&(uint32_t)(now-ui.volume_edit_ms)>600){
-                if(!ui.home&&ui.volume_valid&&p[2]<=100&&ui.volume!=p[2])show_toast(HUB_VOL_UP,p[2],now);
+            bool change_source=ui.bridge_volume!=(p[2]<=100);
+            if(change_source){
+                volume_sent_revision=ui.volume_revision;
+                if(ui.pressed==HUB_SLIDER_VOLUME)ui.pressed=HUB_NONE;
+                redraw=true;
+            }
+            ui.host_alive=true;ui.last_host_ms=bridge_at=now;ui.bridge_live=true;
+            ui.bridge_volume=p[2]<=100;
+            if(change_source||(ui.pressed!=HUB_SLIDER_VOLUME&&(uint32_t)(now-ui.volume_edit_ms)>600)){
+                if(!change_source&&!ui.home&&ui.volume_valid&&p[2]<=100&&ui.volume!=p[2])show_toast(HUB_VOL_UP,p[2],now);
                 ui.volume_valid=p[2]<=100;if(ui.volume_valid)ui.volume=p[2];
             }
             if(p[3]<=1){
@@ -437,7 +474,8 @@ usb_hub_touch_route_t usb_hub_route_touch(bool down,int x,int y)
     bool continuing=ui.touching;
     uint32_t rev=ui.volume_revision;uint8_t pressed=ui.pressed;
     consumed=hub_ui_touch(&ui,down,x,y,&action);
-    bool video=ui.video_valid&&!ui.home&&hub_ui_amount(&ui,now)==0;
+    bool video=ui.pad||(ui.video_valid&&!ui.home&&hub_ui_amount(&ui,now)==0);
+    if(continuing&&!video&&!consumed)consumed=ui.consumed=true;
     if(!down||!video||consumed)edge_touch.side=0;
     else if(!continuing)hub_ui_edge_begin(&edge_touch,&ui,x,y,now);
     else if(edge_touch.side){
@@ -453,7 +491,7 @@ usb_hub_touch_route_t usb_hub_route_touch(bool down,int x,int y)
     }
     if(ui.volume_revision!=rev||pressed==HUB_SLIDER_VOLUME||ui.pressed==HUB_SLIDER_VOLUME)
         ui.volume_edit_ms=sys_time_get_ms();
-    if(action){uint8_t next=(head+1)%HUB_ACTIONS;if(next!=tail){actions[head]=action;head=next;}}
+    if(action){uint8_t next=(head+1)%HUB_ACTIONS;if(next!=tail){actions[head]=action;head=next;}else action_rejects++;}
     bool pending=edge_touch.side!=0;
     os_exit_critical();
     return pending?USB_HUB_TOUCH_WAIT:consumed?USB_HUB_TOUCH_LOCAL:USB_HUB_TOUCH_PC;
@@ -996,6 +1034,9 @@ static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool a
     if(snap->music){
         hub_music_frame_t desired;
         hub_music_prepare(snap,now,&desired);
+        os_enter_critical();
+        ui.local_track=desired.local;music_shown_trace=desired;
+        os_exit_critical();
         uint32_t elapsed=now-draw_at;
         if(music_shown.ready&&elapsed>=USB_AUDIO_SPECTRUM_PERIOD_MS)
             draw_at+=elapsed-elapsed%USB_AUDIO_SPECTRUM_PERIOD_MS;
@@ -1058,7 +1099,7 @@ static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool a
     fb_layer_config_t cfg={0};cfg.source=FB_LAYER_SOURCE_MEMORY;cfg.format=FB_PIXEL_FORMAT_RGB565;
     cfg.width=480;cfg.height=854;cfg.rgb.addr=out;cfg.rgb.stride_bytes=960;
     uint32_t settings_builds=settings_cache.builds;
-    if(!page||!hub_theme_render_retained(snap,out,now,material,frame)){
+    if(!page||snap->desktop||!hub_theme_render_retained(snap,out,now,material,frame)){
         frame->valid=false;
         if(!modal_hit&&!opaque_skip&&(!material||amount<256))make_background(out,snap,!page||amount<256);
         if(page)hub_ui_render_materials(snap,out,now,material,&settings_cache);
@@ -1095,7 +1136,7 @@ static error_code_t submit_ui(const hub_ui_t *snap,bool page,uint32_t now,bool a
     bool native_modal=!hub_theme.settings_glass&&hub_theme_can_skip_idle();
     settled_settings_presented=ret==IM_OK&&page&&amount==256&&snap->settings&&
         hub_ui_settings_amount(snap,now)==256&&(settings_cache.valid||native_modal);
-    if(settled_settings_presented){
+    if(settled_settings_presented||snap->desktop){
         shown_volume=snap->volume;shown_brightness=snap->brightness;shown_rotation=snap->rotation;
         shown_muted=snap->muted;shown_volume_valid=snap->volume_valid;
         shown_pressed=snap->pressed;shown_settings_ms=snap->settings_ms;
@@ -1151,11 +1192,80 @@ static bool update_spectrum(hub_ui_t *snap,uint32_t now)
         os_exit_critical();
     }
     bool active=local||hub_music_host_spectrum(levels,now);
+#ifdef HUB_LOCAL_MUSIC
+    int selected=hub_sync_bands(levels,now);
+    if(selected){local=false;active=selected>0;}
+#endif
     if(!active)memset(levels,0,sizeof(levels));
     bool changed=snap->spectrum_active!=active||snap->spectrum_local!=local||
                  memcmp(snap->spectrum,levels,sizeof(levels))!=0;
     snap->spectrum_active=active;snap->spectrum_local=local;memcpy(snap->spectrum,levels,sizeof(levels));
     return changed;
+}
+
+static void desktop_policy(uint32_t now)
+{
+    bool muted;
+    int16_t db=usb_display_gain(&muted);
+    os_enter_critical();
+    if(ui.bridge_live&&now-bridge_at>=3500U){
+        ui.bridge_live=ui.bridge_volume=false;
+        if(ui.pressed==HUB_SLIDER_VOLUME)ui.pressed=HUB_NONE;
+        volume_sent_revision=ui.volume_revision;
+        redraw=true;
+    }
+    bool legacy=ui.pointer_mode==3||(!ui.pointer_mode&&ui.bridge_live&&!ui.pad);
+    unsigned pointer=legacy?0:ui.pointer_mode==2?HUB_MOUSE:HUB_DIGITIZER;
+    unsigned rotation_id=ui.rotation;
+    os_exit_critical();
+    uint32_t session=hub_input_policy(HUB_CONSUMER|HUB_KEYBOARD|pointer,rotation_id);
+    os_enter_critical();
+    bool disconnected=input_generation && input_generation!=session;
+    if(input_generation!=session){
+        if(input_generation){
+            ui.host_alive=ui.bridge_live=ui.bridge_volume=false;
+            ui.pressed=HUB_NONE;
+            ui.consumed=ui.touching;
+            tail=head;
+            volume_sent_revision=ui.volume_revision;
+            redraw=true;
+        }
+        input_generation=session;
+    }
+    if(ui.gain_db!=db||ui.gain_mute!=muted)redraw=true;
+    ui.gain_db=db;ui.gain_mute=muted;
+    if(!ui.bridge_volume&&ui.pressed!=HUB_SLIDER_VOLUME&&ui.volume_revision==volume_sent_revision){
+        ui.volume_valid=true;
+        ui.volume=(uint8_t)(100+db/128);
+        ui.muted=muted;
+    }
+    os_exit_critical();
+    if(disconnected)hub_music_invalidate();
+#ifdef HUB_LOCAL_MUSIC
+    if(disconnected||ui.bridge_live)hub_sync_clear();
+#endif
+}
+
+/* A legacy music session owns transport while its status stream lives.
+ * HID actions never fall back to a second copy on the vendor interface. */
+static int desktop_action(uint8_t action,const hub_ui_t *s)
+{
+    if(action==HUB_SHOW_DESKTOP)return hub_input_tap(2,7,8);
+    if(action==HUB_WIN_FILES||(action==HUB_FILES&&!s->bridge_live))
+        return hub_input_tap(2,8,8);
+    if(action==HUB_MUTE&&s->settings&&!s->desktop&&!s->bridge_volume){
+        usb_display_gain_toggle();
+        return 1;
+    }
+    if(action<HUB_VOL_DOWN||action>HUB_CUSTOM)return 1;
+    bool old=s->bridge_live&&((s->bridge_volume&&s->settings&&!s->desktop&&action==HUB_MUTE)||
+             (s->music&&action>=HUB_PLAY&&action<=HUB_NEXT)||
+             action>=HUB_FILES||s->pointer_mode==3);
+    if(!old){
+        int rc=action==HUB_CUSTOM?hub_input_tap(2,0x73,0):hub_input_media(action);
+        if(rc)return rc;
+    }
+    return host_report(action,1,false)?1:-2;
 }
 
 void usb_hub_tick(void)
@@ -1167,12 +1277,24 @@ void usb_hub_tick(void)
     if(bench_busy())return;
 #endif
     receive_control();uint32_t now=sys_time_get_ms();
+    desktop_policy(now);
     if(!hello_at||(uint32_t)(now-hello_at)>=2000){(void)host_report(0x7f,3,false);hello_at=now;}
     bool changed=false;
     for(;;){
-        uint8_t action=0;os_enter_critical();
-        if(tail!=head){
-            action=actions[tail];tail=(tail+1)%HUB_ACTIONS;
+        os_enter_critical();
+        if(tail==head){os_exit_critical();break;}
+        uint8_t action=actions[tail];
+        hub_ui_t source=ui;
+        os_exit_critical();
+        int sent=desktop_action(action,&source);
+        if(sent==-2)break;
+#ifdef HUB_LOCAL_MUSIC
+        if(action>=HUB_LRC_EARLIER&&action<=HUB_ART_BRIGHT)hub_library_action(action);
+#endif
+        os_enter_critical();
+        tail=(tail+1)%HUB_ACTIONS;
+        ui.host_result=sent>0?1:2;
+        {
 #if HUB_THEME_BUNDLE
             if(action==HUB_THEME_SWITCH)
                 pending_theme=hub_theme_active==&steampunk_ops?&endfield_ops:&steampunk_ops;
@@ -1184,17 +1306,17 @@ void usb_hub_tick(void)
                 if(action==HUB_DIM_UP||action==HUB_DIM_DOWN)show_toast(action,ui.brightness,now);
             }
         }
-        os_exit_critical();if(!action)break;changed=true;
-        if(action>=HUB_VOL_DOWN&&action<=HUB_CUSTOM){
-            bool sent=host_report(action,1,true);os_enter_critical();ui.host_result=sent?1:2;os_exit_critical();
-        }
+        os_exit_critical();
+        changed=true;
+        if(action==HUB_POINTER||action==HUB_DESK||action==HUB_PAD||action==HUB_OPEN||
+           action==HUB_TURN||action==HUB_MUTE)desktop_policy(now);
     }
 #if HUB_THEME_BUNDLE
     changed|=apply_pending_theme(now);
 #endif
     usb_perf_osd_t metrics;usb_perf_osd(&metrics);hub_ui_t snap;
     os_enter_critical();hub_ui_advance(&ui,now);
-    if(ui.host_alive&&(uint32_t)(now-ui.last_host_ms)>3500){ui.host_alive=false;ui.volume_valid=false;mute_known=false;}
+    if(ui.host_alive&&(uint32_t)(now-ui.last_host_ms)>3500){ui.host_alive=false;mute_known=false;}
     if(ui.stream_alive&&(uint32_t)(now-ui.last_video_ms)>2500){
         ui.stream_alive=false;ui.user_home=ui.music;hub_ui_set_home(&ui,true,now,!ui.music);changed=true;
     }
@@ -1203,7 +1325,14 @@ void usb_hub_tick(void)
     snap=ui;os_exit_critical();
     uint8_t ms=(uint8_t)((snap.music?1:0)|(snap.rotation<<1));
     if(!snap.music&&music_was_active)hub_music_reset();
+    if(music_was_active&&music_rotation!=snap.rotation)hub_music_invalidate();
+    music_rotation=snap.rotation;
     music_was_active=snap.music;
+#ifdef HUB_LOCAL_MUSIC
+    hub_library_tick(now,snap.music,snap.rotation);
+    static uint32_t advertised;
+    if(now-advertised>=1000U&&host_report(0x45,snap.bridge_live?0x83:3,false))advertised=now;
+#endif
     bool spectrum_changed=update_spectrum(&snap,now);
     if(spectrum_changed){
         os_enter_critical();
@@ -1229,7 +1358,10 @@ void usb_hub_tick(void)
         video_features_at=now;
 #endif
     if(snap.volume_revision!=volume_sent_revision&&(uint32_t)(now-volume_sent_ms)>=60){
-        if(host_report(0x40,snap.volume,false))volume_sent_revision=snap.volume_revision;
+        if(!snap.bridge_volume){
+            usb_display_gain_set(snap.volume);
+            volume_sent_revision=snap.volume_revision;
+        }else if(host_report(0x40,snap.volume,false))volume_sent_revision=snap.volume_revision;
         volume_sent_ms=now;
     }
     unsigned amount=hub_ui_amount(&snap,now);bool page=snap.home||amount>0;
@@ -1239,7 +1371,8 @@ void usb_hub_tick(void)
     /* Re-evaluate even on skipped frames, so releasing a stationary slider
      * cannot leave the hold latched forever. Keep caches' real build times. */
     bool hold=page&&hold_settings(&snap,now);
-    slider_live=hold&&hub_theme.static_settings;
+    /* Both cached modals can follow the panel while the blur is held. */
+    slider_live=hold;
     if(slider_live)period=18U;
     settings_cache.defer_refresh=hold;
     if(!page||(!snap.settings&&!hub_ui_settings_amount(&snap,now)))release_settings_cache();
@@ -1270,6 +1403,7 @@ void usb_hub_tick(void)
         if(!paused)return;
     }
     bool theme_dirty=page&&(hub_theme_needs_redraw()||(!snap.music&&spectrum_changed));
+    if(snap.desktop&&!changed&&!redraw&&displayed_home&&shown_pressed==snap.pressed)return;
     if(!changed&&!redraw&&!theme_dirty&&displayed_home&&page&&!snap.settings&&!snap.music&&amount==256&&hub_theme_can_skip_idle()){
         ui_idle_skips++;return;
     }
@@ -1291,6 +1425,13 @@ void usb_hub_print_status(void)
     os_enter_critical();s=ui;render_total=ui_render_total_us;submit_count=ui_submitted;
     render_max=ui_render_max_us;sampled_at=sys_time_get_us();fft_total=spectrum_total_us;
     fft_count=spectrum_samples;fft_us=spectrum_last_us;fft_max=spectrum_max_us;os_exit_critical();
+#ifdef HUB_LOCAL_MUSIC
+    hub_library_status();
+#endif
+    os_enter_critical();hub_music_frame_t f=music_shown_trace;os_exit_critical();
+    im_shell_printf("VIEW music_src=%s msg=%u art=%u lyric=%d play=%u elapsed=%lu length=%lu progress=%u bar=%u cap=%u\r\n",
+        !s.music?"home":f.synced?"sync":f.local?"index":f.status==5?"local":"host",f.message,f.backdrop,f.line,f.playing,
+        (unsigned long)f.elapsed_sec,(unsigned long)f.duration_sec,f.progress,f.bars[3],f.peaks[3]);
     im_shell_printf("MUSIC active=%u seq=%lu cache_B=%lu rejects=%lu\r\n",s.music,(unsigned long)hub_music_sequence(),(unsigned long)hub_music_memory(),(unsigned long)hub_music_errors());
     im_shell_printf("MUSIC retained=%lu idle_skips=%lu spectrum=%s fft_calls=%lu fft_us=%lu fft_avg_us=%llu fft_max_us=%lu\r\n",
         (unsigned long)music_retained_frames,(unsigned long)music_idle_skips,
@@ -1304,6 +1445,9 @@ void usb_hub_print_status(void)
                     video_toast.action,video_toast.value,video_toast.awaiting_video);
     im_shell_printf("HUB v" HUB_CORE_VERSION " home=%u settings=%u rotate=%u dim=%u vol=%u valid=%u host=%u clock=%u sync=%lu\r\n",
         s.home,s.settings,s.rotation*90,s.brightness,s.volume,s.volume_valid,s.host_alive,s.clock_valid,(unsigned long)clock_sync_count);
+    im_shell_printf("DESK desktop=%u pad=%u mode=%u bridge=%u source=%s action_rejects=%lu time_s=%lu\r\n",
+        s.desktop,s.pad,s.pointer_mode,s.bridge_live,s.bridge_volume?"PC":"HUB",(unsigned long)action_rejects,
+        (unsigned long)((s.clock_seconds+hub_clock_elapsed(&s,(uint32_t)(sampled_at/1000))/1000)%86400));
     im_shell_printf("HUB ui_submit=%lu ui_error=%lu render_us=%lu ball=%u,%u\r\n",
         (unsigned long)submit_count,(unsigned long)ui_errors,(unsigned long)ui_render_us,s.ball_nx,s.ball_ny);
     im_shell_printf("HUB ui_at_us=%llu ui_render_total_us=%llu ui_render_max_us=%lu settings_idle_skips=%lu\r\n",
