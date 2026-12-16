@@ -1,67 +1,50 @@
-# THE HUB / USB Display
+# THE HUB · 把一个窗口放到手边的小屏上
 
-G32S107 上的 USB 副屏、触控和音频应用。HUB 2.25.2 可以把 **AETHER 4.1.0** 和 **Endfield 1.2.0** 编入同一固件，在板上直接切换。双主题固件每次启动默认进入 Endfield。没有主机校时时，两个主题都以 `UPTIME` 显示开机后的计时。
+用 USB 连接电脑和 G32S107 开发板，在电脑上选一个窗口，小屏就能跟着显示。回到小屏主页，可以看时钟、调亮度、切歌，或打开音乐空间看歌词和频谱。
+
+**已预装**　[第一次投屏图解](docs/first-share.md) · [故障排查](docs/help.md)
+
+**空白板或版本不明**　[固件烧录与恢复](docs/board.md)
+
+**我要改源码**　[板端与主题](docs/firmware.md)　·　[Windows 程序](host/display/DEVELOPMENT.md)
+
+> **下载状态**　截至 2026-12-16，[项目发布页](https://github.com/DeathFlag/g32s10x-lab/releases)还没有成品附件。请向提供方索取 Windows 公测包和配套固件。GitHub 源码包不含这两项成品。
+
+<p align="center">
+  <a href="docs/images/ready.png"><img src="docs/images/ready.png" width="42%" alt="连接就绪。视频接口已绑定，可以选择窗口或屏幕"></a>
+  <a href="docs/images/sharing.png"><img src="docs/images/sharing.png" width="42%" alt="正在分享记事本。底部可以核对来源和停止共享"></a>
+</p>
+
+<p align="center"><sub>连接中心 1.0.16.0 界面示意图 · 左为就绪，右为共享中 · 点图放大</sub></p>
+
+## 先选一种用法
+
+- **镜像**　电脑和小屏看同一个窗口或同一块屏幕，桌面大小不变。首次只试记事本，看到 `123` 变为 `1234` 后，点「停止共享」并检查小屏。无需虚拟显示驱动。
+- **扩展（实验性）**　想把窗口拖出主屏时，先给 Windows 增加一块虚拟屏，再把那一整屏分享给小屏。需要第三方驱动，结束后要[手动断开虚拟屏](docs/extend.md#恢复原来的桌面)。
+
+**收起连接中心后仍可能在共享。** 只用无敏感内容测试。电脑显示已发送后，仍要亲眼看小屏是否更新、停止后旧图是否消失。
+
+## 这份指南适合哪些设备
+
+| 项目 | 本版使用范围 |
+| --- | --- |
+| 电脑 | Windows 11 x64，连接中心 HubDisplay 1.0.16.0。可选音乐助手 HubMusic 2.26.0 |
+| 板和屏 | 一块配套 G32S107。公开配置面向 G32S107 EVB、480 × 854 的 TFT050_V30A05T 和 GT9XX 触摸。其他板型或屏幕需另行核对 |
+| 板内程序 | THE HUB `2.25.2-hslo` 高速版，视频支持 AUTO。主题操作以双主题版为例 |
+| 连接 | 按板卡说明供电，使用 USB 数据线。电脑要能打开视频接口。[首次连接或安装帮助](docs/help.md#视频接口没有就绪) |
 
 ## 主题
 
-| 主题 | 构建标识 | 画面与交互 |
-| --- | --- | --- |
-| AETHER | `steampunk` | 象牙珐琅表盘、烤蓝钢指针和开放式摆轮。表针、齿轮与遥测分别更新。 |
-| Endfield | `endfield` | 带余辉的数字管、分区遥测和青黄配色。时钟与读数使用局部重绘。 |
-| 双主题 | `bundle` | AETHER 和 Endfield 共用显示及主题工作内存。两套主题提供主题切换键和配对选项。切换后悬浮球和音乐空间也会更新配色。 |
-| 掌上光追 | `handheld_rt` | 独立的触屏光追场景与屏保。 |
-| 基础主题 | `template` | 供新主题参考的独立入口。 |
+双主题版每次开机先显示 **Endfield 1.2.0**，点「切换主题」可换成 **AETHER 4.1.0**。还没收到电脑时间时，`UPTIME` 表示本次开机经过的时间。
 
-AETHER 的衬线数字由 Baskervville 生成。字体及其衍生字形适用 SIL Open Font License 1.1，版权声明随代码提供。[Baskervville 许可证](ui/themes/steampunk/Baskervville-OFL.txt)
+- [Endfield](ui/themes/endfield/) 用带余辉的数字管显示时间，分区显示读数。
+- [AETHER](ui/themes/steampunk/) 使用象牙色表盘、烤蓝钢指针和开放式摆轮。悬浮球和音乐空间随主题换色。
+- [掌上光追](ui/themes/handheld_rt/)和[基础模板](ui/themes/template/)各自独立构建，不在双主题切换列表里。
 
-## 副屏与视频手势
+AETHER 的衬线数字源自 Baskervville。字体与衍生字形适用 [SIL Open Font License 1.1 和随附版权声明](ui/themes/steampunk/Baskervville-OFL.txt)。
 
-主机选择 `AUTO` 时，大范围变化走 MJPEG，稳定画面可以切到 RGB565。小范围更新可以发送带序号的 RGB565 矩形。设备核对底图序号后才应用矩形，主机定期用完整画面同步。固件把 USB 接收和媒体处理分开，让新到的完整帧可以替代队列中尚未处理的旧帧。
+## 接下来可以做什么
 
-| 投屏操作 | 手势 |
-| --- | --- |
-| 打开主页 | 从右边缘向左，或从底边缘向上 |
-| 下一首 | 从上边缘向右 |
-| 上一首 | 从上边缘向左 |
+[学会触摸和手势](docs/daily.md#投屏时的手势) · [播放声音和显示歌词](docs/daily.md#听声音和看频谱) · [设置自启或升级](docs/daily.md#换目录升级或移除) · [配置独立桌面](docs/extend.md) · [Windows 连接中心与离线指南](host/display/README.md)
 
-边缘以当前显示旋转为准。手势从距边缘 18 像素以内开始，在 300 ms 内移动至少 48 像素。普通触摸继续发给主机。固件也提供标准 HID 输入，处理触控及媒体控制。设置中的 `ORB ON / OFF` 控制悬浮球。音量、亮度和切歌提示在顶部短暂出现，叠加前后的 RGB565 或 NV12 底图按受影响区域保存和恢复。
-
-## 音乐空间
-
-固件从 USB 音频已提交的 PCM 取样，使用定点 FFT 绘制 32 段频谱。主机模块负责曲目信息、封面、歌词和可选频谱。支持 JPEG 解码时可以发送 JPEG 封面，兼容路径继续使用原格式。音乐库可从 SD 卡读取已保存的内容。连上配套主机后可同步曲目状态、封面和歌词，板载 PCM 频谱可独立显示。
-
-连接已有 Windows 控制台时，把 [host/](host/) 中的 Python 模块放到控制台入口旁。已有的 `g32_console.py` 可以通过目录中的 [AUTO 适配补丁](host/g32_console-auto.patch) 接入新版流协议。应用前可用 `git apply --check` 核对控制台版本是否适配。
-
-## Windows 连接中心公测
-
-Windows 11 x64 用户可使用 HubDisplay 1.0.16.0，手动选择窗口或屏幕并再次确认。只在无敏感内容的测试环境使用。请先核实单板固件 2.25.2-hslo、AUTO 模式和已有的 MI_00 WinUSB 绑定及接口 GUID。新电脑自动绑定依赖 SDK 复合 USB 的 Microsoft OS 描述符，首次免安装尚未验证。镜像无需虚拟显示驱动。若需独立桌面，可按随包指南配置可选 VirtualDrivers 26.12.3，再选择虚拟整屏。停止传输后须手动断开虚拟屏。停止后检查板上画面，超时或断开后须重新选择。托盘不可用时从任务栏返回连接中心。
-
-[用户指南](host/display/BASIC.md) · [从源码构建](host/display/DEVELOPMENT.md)
-
-公测包不提供自动插拔扩屏、专用触摸映射或驱动安装。Windows 压缩包不含固件。板端源代码需要配套 SDK 和字模。实验性间接显示驱动的范围见[开发者说明](host/display/README.md)。
-
-## 板端构建
-
-按 [SDK 集成说明](../../sdk/README.md) 将本项目放到 `app/usb_display/`。公共绘制需要 `usb_display_font.h` 和 `ui/core/fonts/hub_font_cn.h`。掌上光追还需要 `ui/themes/handheld_rt/rt_font_cn.h`。使用与目标板的 PSRAM、面板和启动介质匹配的板级配置。
-
-从 SDK 根目录选择双主题并构建。单主题固件可改用上表中的对应标识。
-
-~~~sh
-tools/imde/bin/imde -D SDK_APP_DIR=app/usb_display -D HUB_THEME=bundle configure
-tools/imde/bin/imde build
-~~~
-
-## 主机回归
-
-将应用和配套字模放入 SDK 后，可在 Linux、GCC 和 Python 3 环境运行固件主机回归。
-
-~~~sh
-python3 app/usb_display/hub_tests/run_firmware_tests.py --theme bundle
-python3 app/usb_display/perf_tests/run_tests.py --sdk-root .
-~~~
-
-只验证主机 AUTO 帧协议时，在本仓安装 NumPy 后可运行以下命令。
-
-~~~sh
-python -m unittest discover -s apps/usb_display/hub_tests -p test_auto_host.py
-~~~
+[返回仓库首页](../../README.md)

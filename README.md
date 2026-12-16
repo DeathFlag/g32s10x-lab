@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="apps/usb_display/README.md">THE HUB</a> ·
   <a href="#项目导航">项目导航</a> ·
   <a href="#space-sandbox">Space Sandbox</a> ·
   <a href="#代码架构">代码架构</a> ·
@@ -26,6 +27,8 @@
 > 主机回归只需要常规 C 工具链。板端构建需要配套的 G32S107 SDK、目标板配置和该应用所需的资源，具体见[板端构建](#板端构建)。
 
 ## 快速开始
+
+> **我只想用 THE HUB 投屏**　[第一次投屏图解](apps/usb_display/docs/first-share.md) · [空白板或版本不明](apps/usb_display/docs/board.md) · [认识 THE HUB](apps/usb_display/README.md)。已有配套板和 Windows 程序包可跳过下面的编译步骤。
 
 ### 下载源码与运行主机回归
 
@@ -69,7 +72,7 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 
 | 项目 | 从哪里读起 |
 | --- | --- |
-| [THE HUB](apps/usb_display/) | USB 副屏、触控和音频。[双主题固件 2.25.2](apps/usb_display/README.md#主题) 默认显示 Endfield 1.2，可切换 AETHER 4.1。[Windows 连接中心公测](apps/usb_display/host/display/BASIC.md) 支持窗口与屏幕镜像、连接检测和实验性手动扩展。 |
+| [THE HUB](apps/usb_display/) | USB 副屏、触控和音频。[双主题固件 2.25.2](apps/usb_display/README.md#主题) 默认显示 Endfield 1.2，可切换 AETHER 4.1。[Windows 连接中心公测](apps/usb_display/host/display/README.md) 支持窗口与屏幕镜像、连接检测和实验性手动扩展。 |
 | [掌上光追](apps/usb_display/ui/themes/handheld_rt/) | 镜面、软阴影、交互视角与双球到八球的屏保，作为 THE HUB 的主题构建。 |
 | [植物生命箱](apps/plant_life/) | 触屏种植与经营，包含植物生命周期、土壤、水分、环境模拟和存档。 |
 | [山景](apps/mountain/) | 地形渲染、场景模拟与音频，V0 射线任务放在同项目的 [rays_v0](apps/mountain/rays_v0/)。 |
