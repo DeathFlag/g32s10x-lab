@@ -28,7 +28,7 @@
 
 ## 快速开始
 
-> **我只想用 THE HUB 投屏**　[第一次投屏图解](apps/usb_display/docs/first-share.md) · [空白板或版本不明](apps/usb_display/docs/board.md) · [认识 THE HUB](apps/usb_display/README.md)。已有配套板和 Windows 程序包可跳过下面的编译步骤。
+> **我只想用 THE HUB 投屏**　[下载 Windows x64 公测包](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip) · [第一次投屏图解](apps/usb_display/docs/first-share.md) · [空白板或版本不明](apps/usb_display/docs/board.md) · [认识 THE HUB](apps/usb_display/README.md)。已有配套固件的用户可以跳过下面的编译步骤。
 
 ### 下载源码与运行主机回归
 

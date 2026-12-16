@@ -11,9 +11,9 @@
 - **一台 Windows 11 x64 电脑。** 拿不准时按 Win + Pause 打开系统信息，在「系统类型」确认是 64 位系统、基于 x64 的处理器。
 - **一块已装好 THE HUB 的 G32S107。** 板上运行的程序叫固件。请从随板说明或提供方确认 `2.25.2-hslo` 高速版。连接中心看不到完整固件版本。只有空白板、启动了别的应用，或不知道接哪个口，先看[板卡准备与恢复](board.md)。
 - **一根能传数据的 USB 线。** 选用已在其他设备上传过文件的线。只充电的线也可能让屏幕亮起来。
-- **Windows 连接中心公测包** `THE-HUB-Windows-x64-1.0.16.0.zip`。截至 2026-12-16，[项目发布页](https://github.com/DeathFlag/g32s10x-lab/releases)还没有公开附件。可向板卡提供方索取同名包和对应的 SHA-256 校验值。没有可信成品时先停在这里。
+- **Windows 连接中心公测包**。下载 [THE-HUB-Windows-x64-1.0.16.0.zip](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip) 和 [SHA256SUMS.txt](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/SHA256SUMS.txt)，把两个文件放在同一个文件夹。
 
-以后查看发布页时，在对应版本的 **Assets（附件）** 下找同名文件。`Code → Download ZIP` 和 `Source code` 都是源码。旧补丁也不能双击投屏。
+也可以在[本版发布页](https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1)的 **Assets（附件）** 下找这两个文件。`Code → Download ZIP` 和 `Source code` 下载的是源码，里面没有可直接运行的连接中心。
 
 <details>
 <summary>怎样确认压缩包完整？</summary>
@@ -24,7 +24,7 @@
 Get-FileHash .\THE-HUB-Windows-x64-1.0.16.0.zip -Algorithm SHA256
 ~~~
 
-把输出中 Hash 一栏的 64 个字符，与可信提供方为**这份压缩包**给出的校验值逐个比对。字母大小写可忽略。同名包重打后校验值也可能变化。对不上就不要运行，请重新核实来源和文件。
+用记事本打开 `SHA256SUMS.txt`，把文件名左侧的 64 个字符与终端中 Hash 一栏逐个比对。忽略字母大小写。对不上就不要运行，请从同一发布页重新下载这两个文件。
 
 </details>
 

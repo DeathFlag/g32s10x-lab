@@ -2,13 +2,13 @@
 
 用 USB 连接电脑和 G32S107 开发板，在电脑上选一个窗口，小屏就能跟着显示。回到小屏主页，可以看时钟、调亮度、切歌，或打开音乐空间看歌词和频谱。
 
-**已预装**　[第一次投屏图解](docs/first-share.md) · [故障排查](docs/help.md)
+**[下载 Windows x64 连接中心 1.0.16.0 公测版](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip)** · [SHA-256 校验值](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/SHA256SUMS.txt) · [发行说明](https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1)
+
+**已预装 THE HUB**　完整解压后双击 `HubDisplay.exe`。[第一次投屏图解](docs/first-share.md) · [故障排查](docs/help.md)
 
 **空白板或版本不明**　[固件烧录与恢复](docs/board.md)
 
 **我要改源码**　[板端与主题](docs/firmware.md)　·　[Windows 程序](host/display/DEVELOPMENT.md)
-
-> **下载状态**　截至 2026-12-16，[项目发布页](https://github.com/DeathFlag/g32s10x-lab/releases)还没有成品附件。请向提供方索取 Windows 公测包和配套固件。GitHub 源码包不含这两项成品。
 
 <p align="center">
   <a href="docs/images/ready.png"><img src="docs/images/ready.png" width="42%" alt="连接就绪。视频接口已绑定，可以选择窗口或屏幕"></a>

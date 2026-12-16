@@ -4,7 +4,9 @@
 
 在 Windows 11 x64 上用 `HubDisplay.exe` 选择一个窗口或一整块屏幕，确认后投到 THE HUB。第一次请选只含数字的记事本。**用完点「停止共享」，确认小屏已不再显示旧图。** 点 × 可能让共享继续。
 
-**找程序**　[项目发布页](https://github.com/DeathFlag/g32s10x-lab/releases)截至 2026-12-16 暂无成品附件。请向提供方索取 `THE-HUB-Windows-x64-1.0.16.0.zip` 和对应校验值，完整解压。源码 ZIP 没有可直接运行的程序。
+**[下载 Windows x64 公测包](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip)** · [SHA-256 校验值](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/SHA256SUMS.txt) · [发行说明](https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1)
+
+完整解压后双击 `HubDisplay.exe`，保留旁边的 `Music` 文件夹。已有配套固件的用户无需编译源码。
 
 | 想做什么 | 看这里 |
 | --- | --- |

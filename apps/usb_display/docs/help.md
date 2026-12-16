@@ -8,7 +8,7 @@
 
 ## 找不到程序或打不开指南
 
-- 解压后只有 `apps`、`libs` 等目录，说明拿到了源码。按[文件清单](first-share.md#先找对设备和文件)找 Windows x64 公测包。没有公开附件时向提供方索取，别下载来历不明的补丁或单个程序。
+- 解压后只有 `apps`、`libs` 等目录，说明拿到了源码。请下载 [Windows x64 公测包](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip)，按[第一次投屏图解](first-share.md#先找对设备和文件)核对文件并完整解压。
 - 正确的目录里可以直接双击 `HubDisplay.exe`。系统拦截未签名程序时，保留原有安全设置，请提供方核实版本和来源。
 - 点「打开本地指南」出错时，将原 ZIP **全部解压到新目录**，从新目录启动。`README.md` 应与程序同级，也可用记事本打开。若旧版仍在后台，先[按迁移顺序退出](daily.md#换目录升级或移除)。
 

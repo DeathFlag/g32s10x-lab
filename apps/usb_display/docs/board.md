@@ -11,7 +11,7 @@
 
 ## 烧录前要拿到什么
 
-截至 2026-12-16，[项目发布页](https://github.com/DeathFlag/g32s10x-lab/releases)还没有 THE HUB 成品镜像和恢复包。请向提供方索取以下材料。
+[Windows 连接中心](https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1)只在电脑上运行，压缩包不含板端固件或恢复镜像。需要烧录时，请先向板卡提供方确认以下材料。
 
 1. 对应板型、屏幕和启动介质的 **THE HUB 2.25.2-hslo 完整镜像**，含适配的启动程序 SPL、文件校验值和启动后的版本标识。
 2. 本板的写入配置，包括目标存储、分区、偏移、大小和擦除范围，以及原厂恢复包、备份和恢复说明。

@@ -10,7 +10,9 @@
 
 请提供方确认板上已装 THE HUB 2.25.2-hslo 高速固件。连接中心无法读取完整固件版本。空白板、运行其他程序或版本未知时，请先索取配套固件、写入和恢复说明。包里没有固件、烧录工具或驱动。
 
-核实压缩包来自可信提供方，文件名应为 THE-HUB-Windows-x64-1.0.16.0.zip。按提供方给出的 SHA-256 核对本次压缩包。同名旧包的校验值可能不同。只有源码文件夹时请索取 Windows 成品包。
+从本版 GitHub 发布页的 Assets（附件）下载 THE-HUB-Windows-x64-1.0.16.0.zip 和 SHA256SUMS.txt。Source code 是源码包。请用同一发布页的 SHA-256 校验值核对压缩包。
+
+<https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1>
 
 右键选择「全部解压」，放进以后会保留的固定目录。完整包共有六个文件。
 
