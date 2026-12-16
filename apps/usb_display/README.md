@@ -1,6 +1,6 @@
 # THE HUB / USB Display
 
-G32S107 上的 USB 副屏、触控和音频应用。HUB 2.25.0 可以把 **AETHER 4.1.0** 和 **Endfield 1.2.0** 编入同一固件，在板上直接切换。设备默认进入 AETHER。没有主机校时时，两个主题都以 `UPTIME` 显示开机后的计时。
+G32S107 上的 USB 副屏、触控和音频应用。HUB 2.25.2 可以把 **AETHER 4.1.0** 和 **Endfield 1.2.0** 编入同一固件，在板上直接切换。双主题固件每次启动默认进入 Endfield。没有主机校时时，两个主题都以 `UPTIME` 显示开机后的计时。
 
 ## 主题
 
@@ -32,9 +32,13 @@ AETHER 的衬线数字由 Baskervville 生成。字体及其衍生字形适用 S
 
 连接已有 Windows 控制台时，把 [host/](host/) 中的 Python 模块放到控制台入口旁。已有的 `g32_console.py` 可以通过目录中的 [AUTO 适配补丁](host/g32_console-auto.patch) 接入新版流协议。应用前可用 `git apply --check` 核对控制台版本是否适配。
 
-## Windows 专用副屏
+## Windows 连接中心公测
 
-本仓包含 Display-Lab 1.0.10 的间接显示驱动、发送程序和离线演练源码。现在的验收到源码构建、驱动包静态检查和模拟流程为止。真实 Windows 首次绑定、驱动加载和面板画面待实机验证。[Windows 副屏构建说明](host/display/README.md)
+Windows 11 x64 用户可使用 HubDisplay 1.0.16.0，手动选择窗口或屏幕并再次确认。只在无敏感内容的测试环境使用。请先核实单板固件 2.25.2-hslo、AUTO 模式和已有的 MI_00 WinUSB 绑定及接口 GUID。新电脑自动绑定依赖 SDK 复合 USB 的 Microsoft OS 描述符，首次免安装尚未验证。镜像无需虚拟显示驱动。若需独立桌面，可按随包指南配置可选 VirtualDrivers 26.12.3，再选择虚拟整屏。停止传输后须手动断开虚拟屏。停止后检查板上画面，超时或断开后须重新选择。托盘不可用时从任务栏返回连接中心。
+
+[用户指南](host/display/BASIC.md) · [从源码构建](host/display/DEVELOPMENT.md)
+
+公测包不提供自动插拔扩屏、专用触摸映射或驱动安装。Windows 压缩包不含固件。板端源代码需要配套 SDK 和字模。实验性间接显示驱动的范围见[开发者说明](host/display/README.md)。
 
 ## 板端构建
 

@@ -34,6 +34,7 @@ typedef struct {
 } hub_theme_ops_t;
 
 extern const hub_theme_ops_t steampunk_ops,endfield_ops;
+#define HUB_DEFAULT_THEME (&endfield_ops)
 
 #ifdef HUB_THEME_PROVIDER
 /* Only provider sources use namespaced symbols. Single-theme builds keep

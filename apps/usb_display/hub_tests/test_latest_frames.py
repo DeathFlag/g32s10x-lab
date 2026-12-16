@@ -15,6 +15,7 @@ def run(src):
     workers = source[source.index('static bool usb_display_media_frame('):
                      source.index('/* ---------- gadget ---------- */')]
     reset = re.search(r'^static void usb_display_reset_assembly\(void\)\n\{.*?^\}', source, re.M | re.S)[0]
+    reset += source[source.index('/* Media worker only. RX owns'):source.index('static error_code_t usb_display_recover_scanout')]
     test = (Path(__file__).parent / 'test_latest_frames.c.in').read_text()
     code = (test.replace('/* CONSTANTS */', '\n'.join(constants))
             .replace('/* STATE */', types)

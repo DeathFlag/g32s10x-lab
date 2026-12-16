@@ -327,7 +327,7 @@ error_code_t usb_hub_start(fb_handle_t *fb,uint16_t w,uint16_t h)
     volume_sent_revision=volume_sent_ms=clock_sync_count=0;light_on=false;
 #if HUB_THEME_BUNDLE
     pending_theme=NULL;
-    hub_theme_active=&steampunk_ops;
+    hub_theme_active=HUB_DEFAULT_THEME;
 #endif
     hub_theme_start();
     return IM_OK;
@@ -347,25 +347,48 @@ void usb_hub_stop(void)
 }
 void usb_hub_invalidate_video(void)
 {
+    bool retire_retry=has_latest&&ui_retry;
     has_latest=false;restored_video=NULL;restore_failed=false;glass_valid=glass_attempted=false;
     candidate_background_ready=background_ready=false;
-    latest_rgb_slot=NULL;paused_video.valid=false;
+    latest_rgb_slot=candidate_rgb_slot=NULL;
+    latest=(fb_layer_config_t){0};
+    paused_video.valid=false;
+    paused_video.cfg=(fb_layer_config_t){0};
+    settings_has_video=false;
+    memset(retained,0,sizeof(retained));
+    /* An unsuccessful pan may still be armed. Quarantine its slot instead
+     * of resubmitting an old blended or paused frame after revocation. */
+    if(retire_retry){
+        draw_index=(draw_index+1)%HUB_BUFFERS;
+        ui_retry=false;
+    }
     /* The cache is CPU-only, never scanned out. Release it before video format
      * reallocation so optional glass cannot starve the mandatory video ring. */
     if(glass_cache){sys_cache_free(glass_cache);glass_cache=NULL;}
     release_settings_cache();
-    os_enter_critical();ui.video_valid=false;hub_ui_set_home(&ui,true,sys_time_get_ms(),false);os_exit_critical();
+    os_enter_critical();ui.stream_alive=ui.video_valid=false;hub_ui_set_home(&ui,true,sys_time_get_ms(),false);os_exit_critical();
     redraw=true;
 }
 void usb_hub_stream_start(void)
 {os_enter_critical();if(!ui.stream_alive&&!ui.music)ui.user_home=false;os_exit_critical();}
 void usb_hub_stream_stop(void)
 {
-    os_enter_critical();hub_ui_set_home(&ui,true,sys_time_get_ms(),!ui.music);ui.user_home=ui.music;ui.stream_alive=false;os_exit_critical();
-    redraw=true;
+    usb_hub_invalidate_video();
+    os_enter_critical();ui.user_home=ui.music;os_exit_critical();
 }
 void usb_hub_note_video(void)
-{os_enter_critical();ui.last_video_ms=sys_time_get_ms();ui.stream_alive=true;os_exit_critical();}
+{
+    /* Empty PAN can maintain a committed frame, never create a session. */
+    os_enter_critical();
+    if(ui.video_valid&&ui.stream_alive&&(uint32_t)(sys_time_get_ms()-ui.last_video_ms)<2500U)
+        ui.last_video_ms=sys_time_get_ms();
+    os_exit_critical();
+}
+bool usb_hub_video_live(void){return ui.stream_alive;}
+bool usb_hub_video_expired(void)
+{
+    return ui.stream_alive&&(uint32_t)(sys_time_get_ms()-ui.last_video_ms)>=2500U;
+}
 static void rotation(uint8_t value)
 {
     if(value<4&&value!=ui.rotation){
@@ -800,7 +823,7 @@ void usb_hub_accept_video(const fb_layer_config_t *cfg,bool hidden)
         }
         background_ready=true;background_at=last_fresh_ms;background_samples++;
     }
-    os_enter_critical();ui.video_valid=true;
+    os_enter_critical();ui.last_video_ms=last_fresh_ms;ui.stream_alive=ui.video_valid=true;
     if(!ui.user_home&&ui.home)hub_ui_set_home(&ui,false,last_fresh_ms,false);
     os_exit_critical();
     if(!hidden){displayed_home=false;paused_video.valid=false;}
@@ -1276,6 +1299,7 @@ void usb_hub_tick(void)
     bench_snapshot_video();
     if(bench_busy())return;
 #endif
+    if(usb_hub_video_expired())usb_hub_stream_stop();
     receive_control();uint32_t now=sys_time_get_ms();
     desktop_policy(now);
     if(!hello_at||(uint32_t)(now-hello_at)>=2000){(void)host_report(0x7f,3,false);hello_at=now;}
@@ -1317,9 +1341,6 @@ void usb_hub_tick(void)
     usb_perf_osd_t metrics;usb_perf_osd(&metrics);hub_ui_t snap;
     os_enter_critical();hub_ui_advance(&ui,now);
     if(ui.host_alive&&(uint32_t)(now-ui.last_host_ms)>3500){ui.host_alive=false;mute_known=false;}
-    if(ui.stream_alive&&(uint32_t)(now-ui.last_video_ms)>2500){
-        ui.stream_alive=false;ui.user_home=ui.music;hub_ui_set_home(&ui,true,now,!ui.music);changed=true;
-    }
     ui.cpu_x10=metrics.cpu_busy_x10;ui.heap_free=metrics.heap_free;ui.submit_x10=metrics.submit_fps_x10;
     ui.payload_bytes_s=metrics.payload_bytes_s;ui.cpu_valid=metrics.cpu_valid;ui.heap_valid=metrics.heap_valid;ui.rates_valid=metrics.rates_valid;
     snap=ui;os_exit_critical();
@@ -1437,6 +1458,9 @@ void usb_hub_print_status(void)
         (unsigned long)music_retained_frames,(unsigned long)music_idle_skips,
         s.spectrum_local?"pcm":s.spectrum_active?"host":"idle",(unsigned long)fft_count,(unsigned long)fft_us,
         (unsigned long long)(fft_count?fft_total/fft_count:0),(unsigned long)fft_max);
+    im_shell_printf("VIDEO alive=%u video_valid=%u latest=%u paused=%u background=%u glass=%u music=%u age_ms=%lu\r\n",
+        s.stream_alive,s.video_valid,has_latest,paused_video.valid,background_ready,glass_valid,s.music,
+        (unsigned long)(sys_time_get_ms()-s.last_video_ms));
     im_shell_printf("HUB theme=%s theme_version=%s api=%u\r\n",HUB_THEME_ID,HUB_THEME_VERSION,HUB_THEME_API);
     const hub_theme_info_t *theme=&hub_theme;
     im_shell_printf("HUB active_theme=%s active_version=%s orb=%s\r\n",

@@ -82,8 +82,8 @@ foreach($action in 'paths','audio'){
 $paths=Get-Content "$folder\paths.log" -Raw
 }
 $installed=$Step -in 'Installed','Detached','Reconnected','Reinstalled'
-if(!$Simulate -and $receipt -and ($receipt|ConvertFrom-Json).Version -ne '1.0.10.0'){throw 'Receipt version mismatch'}
-if(!$Simulate -and [bool]$receipt -ne $installed){throw 'Unexpected 1.0.10 receipt state'}
+if(!$Simulate -and $receipt -and ($receipt|ConvertFrom-Json).Version -ne '1.0.16.0'){throw 'Receipt version mismatch'}
+if(!$Simulate -and [bool]$receipt -ne $installed){throw 'Unexpected 1.0.16 receipt state'}
 if($Step -eq 'Before'){
     if(($items|Where-Object {$_.InstanceId -match $pattern -or $_.FriendlyName -match $pattern}) -or
         $old.Count -or $blocks.Count -or $proc.Count -or $pending -or $target -or $run -or $paths -notmatch 'hubPaths=0 privateInterface=\s*$'){

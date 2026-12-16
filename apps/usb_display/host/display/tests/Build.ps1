@@ -8,7 +8,8 @@ $env:DEST61=$Target
 $env:VFY="$Target\Verify"
 $env:TEMP=$env:TMP=$Work
 $env:PSModulePath="$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
-if(!$env:VCT6){$env:VCT6='C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat'}
+if(!$env:VCT6 -and $env:VSINSTALLDIR){$env:VCT6=Join-Path $env:VSINSTALLDIR 'VC\Auxiliary\Build\vcvars64.bat'}
+if(!$env:VCT6){throw 'Use the x64 developer prompt or set VCT6 to vcvars64.bat'}
 $env:WDK7=$Tools
 Push-Location $Work
 try{
@@ -19,7 +20,7 @@ try{
     cmd.exe /d /c 'call "%VCT6%" && rc /nologo /fo "%DEST61%\obj\probe.res" "%INCLUDE6%\component.rc" && cl /nologo /std:c++20 /O2 /EHsc /W4 /utf-8 /MT /DUNICODE /D_UNICODE /I"%INCLUDE6%" "%VFY%\Probe.cpp" "%DEST61%\obj\probe.res" ole32.lib user32.lib /link /Brepro /out:"%VFY%\Probe.exe"'
     if($LASTEXITCODE){throw 'Probe compile'}
     foreach($file in "$Target\HubMusic.exe","$Target\Display-Lab\HubDisplay.exe","$Target\Display-Lab\HubNode.exe","$Target\Display-Lab\Driver\HubIdd.dll","$env:VFY\Probe.exe"){
-        $expected=if($file -eq "$Target\HubMusic.exe"){'2.26.0.0'}else{'1.0.10.0'}
+        $expected=if($file -eq "$Target\HubMusic.exe"){'2.26.0.0'}else{'1.0.16.0'}
         if((Get-Item $file).VersionInfo.FileVersion -ne $expected){throw "Version mismatch $file"}
         "$file $((Get-Item $file).VersionInfo.FileVersion) $((Get-FileHash $file).Hash)"
     }

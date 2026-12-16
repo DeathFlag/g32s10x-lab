@@ -92,6 +92,7 @@ static BOOL checkReset(HANDLE event){
     return ResetEvent(event);
 }
 #define ResetEvent checkReset
+#define HUB_STREAM_TEST
 #include "display.cpp"
 struct StubBroker {
     Wire& wire;

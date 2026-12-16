@@ -55,7 +55,7 @@ foreach($case in $tests.Keys){
         cat {$script:storeHashes['HubIdd.cat']='new'}
         published {$script:infHash='other'}
         root {$script:binding='oem71.inf'}
-        pending {$script:serialized=@{Instance=$device;Provider='THE HUB Lab';Original='HubIdd.inf';Version='1.0.10.0';Oem='oem71.inf';Step='remove-package';Hashes=$kit}|ConvertTo-Json}
+        pending {$script:serialized=@{Instance=$device;Provider='THE HUB Lab';Original='HubIdd.inf';Version='1.0.16.0';Oem='oem71.inf';Step='remove-package';Hashes=$kit}|ConvertTo-Json}
         copy {$other=$kit.Clone();$other['HubIdd.cat']='old';Save-HubReceipt $other 'oem17.inf' ''}
         malformed {Save-HubReceipt $kit '../other.inf' ''}
         {$_ -in 'shared','phantom'} {$script:shared=$true}

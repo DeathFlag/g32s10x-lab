@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Store.ps1"
 . "$PSScriptRoot\Kit.ps1"
-Write-Host 'THE HUB  ·  Windows 副屏实验包 1.0.10' -ForegroundColor Cyan
+Write-Host 'THE HUB  ·  Windows 副屏实验包 1.0.16' -ForegroundColor Cyan
 Write-Host '安装会为独立测试机添加 ROOT 显示适配器，并为当前用户复制、设置登录启动和启动 HubDisplay。'
 Write-Host '卸载会停止本用户发送端并移除上述组件。仅设备步骤需要系统授权。不会更改桌面布局或 USB 绑定。'
 $trusted=Test-Path -LiteralPath "$PSScriptRoot\Signed.json"

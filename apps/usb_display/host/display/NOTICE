@@ -1,0 +1,5 @@
+THE HUB · HubDisplay 1.0.16.0 · Windows x64
+
+基础程序使用静态 MSVC 运行库和 Windows 系统接口。未随附 SDK、WDK、系统 DLL、字体、固件或驱动。
+完整包另含独立的 HubMusic 2.26.0，第三方参考实现的版权及 MIT 声明见 Music/NOTICE。
+主项目代码和二进制的使用及再分发须经权利人授权并符合适用的工具许可。本说明不额外授予再分发权。

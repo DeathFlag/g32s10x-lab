@@ -87,7 +87,7 @@ function Assert-HubKit([switch]$Signed) {
         $path=Join-Path $PSScriptRoot $file
         $item=Get-Item -LiteralPath $path -Force
         if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Unexpected link $file"}
-        if(!$message.$file -or ($item.Extension -in '.exe','.dll' -and $item.VersionInfo.FileVersion -ne '1.0.10.0')){
+        if(!$message.$file -or ($item.Extension -in '.exe','.dll' -and $item.VersionInfo.FileVersion -ne '1.0.16.0')){
             throw "Wrong package version $file"
         }
         if($Signed -and $item.Extension -in '.dll','.cat'){continue}
@@ -97,7 +97,7 @@ function Assert-HubKit([switch]$Signed) {
     $hashes=Get-HubHashes $dir
     if($Signed){
         $proof=Get-Content -LiteralPath "$PSScriptRoot\Signed.json" -Raw|ConvertFrom-Json
-        if($proof.Version -ne '1.0.10.0' -or $proof.Signer -notmatch '^[0-9a-fA-F]{40}$'){throw 'Signed copy version or signer mismatch'}
+        if($proof.Version -ne '1.0.16.0' -or $proof.Signer -notmatch '^[0-9a-fA-F]{40}$'){throw 'Signed copy version or signer mismatch'}
         foreach($file in $members){
             if($hashes[$file] -ne $proof.Hashes.$file){throw "Signed copy mismatch $file"}
         }

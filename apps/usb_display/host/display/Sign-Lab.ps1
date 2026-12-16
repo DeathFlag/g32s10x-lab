@@ -38,5 +38,5 @@ foreach($file in @($dll,$inf)){
     if($LASTEXITCODE){throw 'Catalog membership or local trust failure'}
 }
 
-@{Version='1.0.10.0';Signer=$Thumbprint;Hashes=(Get-HubHashes $driver)}|ConvertTo-Json|Set-Content -LiteralPath "$PSScriptRoot\Signed.json" -Encoding UTF8
+@{Version='1.0.16.0';Signer=$Thumbprint;Hashes=(Get-HubHashes $driver)}|ConvertTo-Json|Set-Content -LiteralPath "$PSScriptRoot\Signed.json" -Encoding UTF8
 $null=Assert-HubKit -Signed

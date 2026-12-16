@@ -394,6 +394,17 @@ static void bundle_contract(void)
     assert(sizeof(hub_theme_workspace_t)==sizeof(endfield_backdrop_t));
     assert((void *)&hub_theme_workspace.steampunk==(void *)&hub_theme_workspace.endfield);
     assert(usb_hub_start((fb_handle_t*)1,480,854)==IM_OK);
+    assert(hub_theme_active==&endfield_ops);
+    usb_hub_tick();
+    touch_action(HUB_THEME_SWITCH);
+    usb_hub_tick();
+    assert(hub_theme_active==&steampunk_ops);
+    usb_hub_stop();
+    assert(usb_hub_start((fb_handle_t*)1,480,854)==IM_OK);
+    assert(hub_theme_active==&endfield_ops);
+    puts("Bundle cold start + restart after Steampunk: Endfield PASS");
+    assert(usb_hub_bench_theme("steampunk"));
+    usb_hub_tick();
     assert(hub_theme_active==&steampunk_ops);
     assert(!usb_hub_bench_theme("handheld_rt"));
     uint32_t brass=hub_theme_ball_color(0,0,HUB_BALL_RADIUS);
@@ -468,7 +479,12 @@ int main(void){
 #endif
     edge_contract();toast_contract();music_contract();transition_contract();rgb_damage_contract();
     fb_handle_t *fb=(fb_handle_t*)1;
-    assert(usb_hub_start(fb,480,854)==0);usb_hub_tick();assert(allocations==3);
+    assert(usb_hub_start(fb,480,854)==0);
+#if HUB_THEME_BUNDLE
+    assert(hub_theme_active==&endfield_ops);
+    assert(usb_hub_bench_theme("steampunk")); /* exercise warm-theme invariants below */
+#endif
+    usb_hub_tick();assert(allocations==3);
     packet(1,12,34,56,true);packet(2,64,0,0,true);assert(ui.clock_valid&&ui.volume_valid);
     touch_action(HUB_SETTINGS);usb_hub_tick();settle();
     assert((settings_cache.pixels!=NULL)==hub_theme.static_settings&&!glass_cache);
@@ -613,8 +629,12 @@ int main(void){
     hub_ui_slider_rect(&ui,true,&v);
     touch_at(true,v.x+20,v.y+10);
     int16_t saved_gain=fake_gain;
-    fake_ms+=3600;usb_hub_command(0x33,1);usb_hub_note_video();usb_hub_tick();
+    /* Keep the video session (not the volume lease) alive over the full
+     * 3600 ms. A single late PAN would already be outside its lifetime. */
+    fake_ms+=1800;usb_hub_note_video();usb_hub_tick();
+    fake_ms+=1800;usb_hub_command(0x33,1);usb_hub_note_video();usb_hub_tick();
     assert(ui.host_alive&&!ui.bridge_live&&!ui.bridge_volume&&ui.pressed==HUB_NONE);
+    assert(ui.stream_alive&&ui.video_valid&&has_latest&&ui.settings);
     touch_at(false,v.x+20,v.y+10);usb_hub_tick();
     assert(fake_gain==saved_gain&&ui.volume_valid);
     puts("Volume lease PASS: heartbeat isolated, active edit cancelled, local gain intact");
@@ -664,7 +684,9 @@ int main(void){
     }
     fake_ms+=4000;usb_hub_tick();assert(ui.home&&!ui.stream_alive&&!ui.host_alive&&ui.clock_valid&&ui.volume_valid&&!ui.bridge_volume);
     usb_hub_stream_start();usb_hub_note_video();memset(video[0],128,bytes);assert(!receive_video(&cfg));
-    usb_hub_stream_stop();usb_hub_tick();assert(ui.home&&displayed_home);usb_hub_invalidate_video();assert(!ui.video_valid&&!has_latest);
+    usb_hub_stream_stop();assert(!ui.video_valid&&!has_latest&&!ui.stream_alive);usb_hub_tick();assert(ui.home&&displayed_home);
+    usb_hub_note_video();usb_hub_tick();assert(!ui.stream_alive&&!ui.video_valid&&!has_latest);
+    touch_action(HUB_RETURN);settle();assert(ui.home&&displayed_home);
     usb_hub_stop();assert(allocations==0);
     /* Optional cache allocation failure never prevents video/UI operation and
      * does not retry an allocation every frame. A new format may retry later. */

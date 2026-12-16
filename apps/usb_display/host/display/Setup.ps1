@@ -105,8 +105,9 @@ function Test-HubPartial {
     foreach($member in $members){
         if($record.Hashes.$member -ne $hashes[$member]){throw 'Pending identity changed'}
     }
-    return $record.Instance -eq $device -and $record.Version -eq '1.0.10.0' -and
-        $record.Step -match '^(remove-(node|package)|(node|package)-result-[0-9]+|finish)$'
+    return $record.Instance -eq $device -and $record.Version -eq '1.0.16.0' -and
+        $record.Provider -eq $driverProvider -and $record.Original -eq 'HubIdd.inf' -and
+        (Test-HubRemovalStep $record.Step)
 }
 function Get-HubSenderKey($Process){
     return "$($Process.Id)/$($Process.StartTime.ToUniversalTime().Ticks)/$($Process.Path)"

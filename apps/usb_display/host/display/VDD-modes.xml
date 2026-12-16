@@ -1,0 +1,13 @@
+<!-- 仅复制下方 global 和 resolutions，替换备份后配置中的同名节点。 -->
+<vdd_settings>
+    <global>
+        <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>47</g_refresh_rate>
+        <g_refresh_rate>30</g_refresh_rate>
+    </global>
+
+    <resolutions>
+        <resolution><width>480</width><height>854</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>854</width><height>480</height><refresh_rate>60</refresh_rate></resolution>
+    </resolutions>
+</vdd_settings>

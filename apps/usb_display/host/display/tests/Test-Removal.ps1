@@ -27,7 +27,7 @@ function Get-WindowsDriver([switch]$Online,[switch]$All){
     if(!$script:last){[pscustomobject]@{Driver='oem4.inf';OriginalFileName='Other.inf'}}
     if($script:stored){
         [pscustomobject]@{Driver=$script:published;OriginalFileName="$env:windir\System32\DriverStore\FileRepository\hubidd.inf_amd64_abc\$script:original"
-        ClassName='Display';ProviderName=$script:provider;Version='1.0.10.0'}
+        ClassName='Display';ProviderName=$script:provider;Version='1.0.16.0'}
     }
 }
 function Get-HubHashes {return $script:storeHashes}
@@ -162,7 +162,7 @@ foreach($case in 'fresh','last','node3010','delete3010','external','empty','exce
 # Real install discovery before and after binding, including same-boot restart guard.
 function Start-Sleep {}
 function Save-HubReceipt($Kit,$Oem,$RestartBoot){
-    $script:receipt=@{Version='1.0.10.0';Hashes=$Kit;Oem=$Oem;RestartBoot=$RestartBoot}|ConvertTo-Json -Compress
+    $script:receipt=@{Version='1.0.16.0';Hashes=$Kit;Oem=$Oem;RestartBoot=$RestartBoot}|ConvertTo-Json -Compress
 }
 function Install-HubRoot {
     ++$script:binds

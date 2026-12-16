@@ -116,7 +116,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!len || len >= MAX_PATH || GetFileAttributesW(inf) == INVALID_FILE_ATTRIBUTES)
         return fail("INF path");
     if (!found) {
-        if (!SetupDiCreateDeviceInfoW(set.id, instance, &display, L"THE HUB lab display", nullptr, 0, &d) ||
+        if (!SetupDiCreateDeviceInfoW(set.id, instance, &display, L"THE HUB Display", nullptr, 0, &d) ||
             !SetupDiSetDeviceRegistryPropertyW(set.id, &d, SPDRP_HARDWAREID, (const BYTE*)hardware,
                                                sizeof(hardware)) ||
             !SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.id, &d))

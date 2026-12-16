@@ -16,6 +16,8 @@ void usb_hub_command(uint8_t cmd, uint8_t val);
 void usb_hub_stream_stop(void);
 void usb_hub_stream_start(void);
 void usb_hub_note_video(void);
+bool usb_hub_video_live(void);
+bool usb_hub_video_expired(void);
 /* Called by the sole display owner (media worker), independent of RX/touch. */
 bool usb_hub_video(fb_layer_config_t *cfg);
 bool usb_hub_video_rgb(fb_layer_config_t *cfg, const uint16_t *base,

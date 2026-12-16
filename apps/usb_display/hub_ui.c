@@ -9,7 +9,7 @@
 #include <string.h>
 
 hub_theme_workspace_t hub_theme_workspace;
-const hub_theme_ops_t *hub_theme_active=&steampunk_ops;
+const hub_theme_ops_t *hub_theme_active=HUB_DEFAULT_THEME;
 
 const hub_theme_ops_t *hub_theme_find(const char *id)
 {

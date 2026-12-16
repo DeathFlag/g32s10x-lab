@@ -1,10 +1,13 @@
 # State survives node removal, reboot and a second invocation from another directory.
-# Only Device.ps1 (elevated, isolated guest) calls the mutating functions.
+# Lab and enrolled releases each ship a fixed provider. Never read it from package metadata.
+$driverProvider='THE HUB Lab'
 $device='ROOT\THEHUBDISPLAY\0000'
 $journal='HKLM:\SOFTWARE\THE HUB\Display6'
 $members=@('HubIdd.inf','HubIdd.dll','HubIdd.cat')
 
 function Get-HubHashes([string]$Directory) {
+    $folder=Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+    if(!$folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected directory'}
     $result=[ordered]@{}
     foreach($file in $members){
         $item=Get-Item -LiteralPath (Join-Path $Directory $file) -Force
@@ -12,6 +15,15 @@ function Get-HubHashes([string]$Directory) {
         $result[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash
     }
     return $result
+}
+# The original writer interpolated LASTEXITCODE (Int32). A second '-' is
+# the sign, not another delimiter. Also accept canonical unsigned DWORDs.
+function Test-HubRemovalStep($Step) {
+    if($Step -isnot [string]){return $false}
+    if($Step -cmatch '\A(remove-(node|package)|finish)\z'){return $true}
+    if($Step -cnotmatch '\A(?:node|package)-result-(-?[1-9][0-9]{0,9})\z'){return $false}
+    $code=[long]$Matches[1]
+    return $code -ge -2147483648 -and $code -le 4294967295
 }
 function Read-HubPending {
     if(Test-Path -LiteralPath $journal){
@@ -24,6 +36,12 @@ function Read-HubPending {
     }
 }
 function Save-HubPending($Record,[string]$Step) {
+    if(!(Test-HubRemovalStep $Step)){throw 'Invalid removal step'}
+    if($Step -cmatch '-result-'){
+        $Record | Add-Member NoteProperty LastResult $Step -Force
+    }elseif($Record.Step -cmatch '-result-'){
+        $Record | Add-Member NoteProperty LastResult $Record.Step -Force
+    }
     $Record.Step=$Step
     if($Step -like '*-result-3010'){$Record.RestartBoot=Get-HubBoot}
     $Record.Utc=[DateTime]::UtcNow.ToString('o')
@@ -48,7 +66,7 @@ function Get-HubNode {
     $hw=(Get-PnpDeviceProperty -InstanceId $device -KeyName DEVPKEY_Device_HardwareIds -ErrorAction Stop).Data
     if($match[0].Class -ne 'Display' -or @($hw).Count -ne 1 -or @($hw)[0] -ne 'ROOT\THEHUBDISPLAY'){throw 'Unexpected ROOT identity'}
     $id=(Get-PnpDeviceProperty -InstanceId $device -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction Stop).Data
-    if($id -and $id -notmatch '^oem[0-9]+\.inf$'){throw "Unexpected binding $id"}
+    if($id -and $id -notmatch '\Aoem[0-9]+\.inf\z'){throw "Unexpected binding $id"}
     return [pscustomobject]@{Inf=[string]$id; Status=$match[0].Status}
 }
 function Get-HubPublishedHash([string]$Name) {
@@ -72,11 +90,12 @@ function Find-HubPackage([string]$Expected,$Kit) {
     }
     if($matches.Count -ne 1){throw 'Ambiguous driver inventory'}
     $p=$matches[0]
-    if($p.Driver -notmatch '^oem[0-9]+\.inf$' -or ($Expected -and $p.Driver -ne $Expected) -or
-       $p.ClassName -ne 'Display' -or $p.ProviderName -ne 'THE HUB Lab' -or [string]$p.Version -ne '1.0.10.0' -or
+    if($p.Driver -notmatch '\Aoem[0-9]+\.inf\z' -or ($Expected -and $p.Driver -ne $Expected) -or
+       $p.ClassName -ne 'Display' -or $p.ProviderName -ne $driverProvider -or [string]$p.Version -ne '1.0.16.0' -or
        [IO.Path]::GetFileName($p.OriginalFileName) -ne 'HubIdd.inf'){throw "Driver identity mismatch $($p.Driver)"}
     $dir=Split-Path -Parent $p.OriginalFileName
-    if((Split-Path -Parent $dir) -ne "$env:windir\System32\DriverStore\FileRepository"){
+    if((Split-Path -Leaf $dir) -notmatch '\Ahubidd\.inf_amd64_[0-9a-f]+\z' -or
+       (Split-Path -Parent $dir) -ne "$env:windir\System32\DriverStore\FileRepository"){
         throw 'Unexpected DriverStore path'
     }
     $stored=Get-HubHashes $dir
@@ -104,7 +123,7 @@ function Remove-HubPackage([string]$Name) {
 }
 function Get-HubReceiptName($Receipt,$Kit) {
     if($null -eq $Receipt){return ''}
-    if($Receipt.Version -ne '1.0.10.0'){throw 'Use the original signed kit. Receipt version mismatch'}
+    if($Receipt.Version -isnot [string] -or $Receipt.Version -ne '1.0.16.0'){throw 'Use the original signed kit. Receipt version mismatch'}
     foreach($file in $members){
         if(!$Kit[$file] -or $Receipt.Hashes.$file -isnot [string] -or $Receipt.Hashes.$file -ne $Kit[$file]){
             throw "Use the original signed kit. Changed $file"
@@ -137,15 +156,25 @@ function Invoke-HubRemoval($Kit,$Progress=@{}) {
         $expected=$installed
     }
     if($pending){
-        if($pending.Step -notmatch '^(remove-(node|package)|(node|package)-result-[0-9]+|finish)$' -or
-           $pending.Oem -isnot [string] -or $pending.Instance -ne $device -or $pending.Provider -ne 'THE HUB Lab' -or
-           $pending.Original -ne 'HubIdd.inf' -or $pending.Version -ne '1.0.10.0' -or
+        if(!(Test-HubRemovalStep $pending.Step) -or
+           ($null -ne $pending.LastResult -and (!(Test-HubRemovalStep $pending.LastResult) -or
+              $pending.LastResult -cnotmatch '-result-' -or
+              ($pending.Step -cmatch '-result-' -and $pending.LastResult -cne $pending.Step))) -or
+           ($pending.Step -cmatch '-result-3010\z' -and !$pending.RestartBoot) -or
+           ($null -ne $pending.RestartBoot -and $pending.RestartBoot -isnot [string]) -or
+           $pending.Instance -isnot [string] -or $pending.Provider -isnot [string] -or
+           $pending.Original -isnot [string] -or $pending.Version -isnot [string] -or
+           $pending.Oem -isnot [string] -or $pending.Instance -ne $device -or $pending.Provider -ne $driverProvider -or
+           $pending.Original -ne 'HubIdd.inf' -or $pending.Version -ne '1.0.16.0' -or
            ($pending.Oem -and $pending.Oem -notmatch '\Aoem[0-9]+\.inf\z') -or
            ($expected -and $pending.Oem -ne $expected)){throw 'Unexpected removal journal or binding'}
         foreach($file in $members){
             if(!$Kit[$file] -or $pending.Hashes.$file -isnot [string] -or $pending.Hashes.$file -ne $Kit[$file]){throw "Use the original signed kit. Changed $file"}
         }
-        if($pending.RestartBoot -and $pending.RestartBoot -eq (Get-HubBoot)){return 3010}
+        if($pending.RestartBoot -and $pending.RestartBoot -eq (Get-HubBoot)){
+            $Progress.Started=$pending.Step -like '*-result-3010'
+            return 3010
+        }
         $expected=[string]$pending.Oem
     }
     $name=Find-HubPackage $expected $Kit
@@ -153,11 +182,12 @@ function Invoke-HubRemoval($Kit,$Progress=@{}) {
     if($name){Assert-HubUnreferenced $name -AllowRoot}
     elseif($expected){Assert-HubUnreferenced $expected}
     # An object reappearing during finalization is not authorized by a cleanup marker.
+    if($root -and $pending.Step -cmatch '^(remove-package|package-result-)'){throw 'ROOT reappeared after removal'}
     if($pending.Step -eq 'finish' -and ($root -or $name)){throw 'Device or package reappeared during finalization'}
     $previous=$pending
     if(!$pending){
-        $pending=[pscustomobject]@{Instance=$device; Oem=$(if($expected){$expected}else{[string]$name}); RestartBoot=''; Original='HubIdd.inf'; Provider='THE HUB Lab'
-            Version='1.0.10.0'; Hashes=$Kit; Step=''; Utc=''}
+        $pending=[pscustomobject]@{Instance=$device; Oem=$(if($expected){$expected}else{[string]$name}); RestartBoot=''; Original='HubIdd.inf'; Provider=$driverProvider
+            Version='1.0.16.0'; Hashes=$Kit; Step=''; Utc=''}
     } elseif($name -and $name -ne $pending.Oem){throw 'Published name changed during cleanup'}
     if($pending.PSObject.Properties.Name -notcontains 'RestartBoot'){
         $pending|Add-Member NoteProperty RestartBoot ''
@@ -166,7 +196,13 @@ function Invoke-HubRemoval($Kit,$Progress=@{}) {
         Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
         Set-HubRemovalStep $pending $previous 'remove-node'
         $previous=$pending
+        Assert-HubRecord $root (Get-HubNode) 'ROOT'
+        if([string](Find-HubPackage $expected $Kit) -ne [string]$name){throw 'Driver inventory changed'}
+        if($name){Assert-HubUnreferenced $name -AllowRoot}
+        Assert-HubRecord $pending (Read-HubPending) 'Removal journal'
+        Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
         $Progress.Started=$true
+        $Progress.Node=$true
         $rc=Remove-HubRoot $root.Inf
         if($rc){
             Set-HubRemovalStep $pending $previous "node-result-$rc"
@@ -178,9 +214,13 @@ function Invoke-HubRemoval($Kit,$Progress=@{}) {
         Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
         Set-HubRemovalStep $pending $previous 'remove-package'
         $previous=$pending
-        $Progress.Started=$true
-        Assert-HubUnreferenced $name
         if(Find-HubPackage $name $Kit){
+            if(Get-HubNode){throw 'ROOT reappeared'}
+            Assert-HubUnreferenced $name
+            Assert-HubRecord $pending (Read-HubPending) 'Removal journal'
+            Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
+            $Progress.Started=$true
+            $Progress.Node=$false
             $rc=Remove-HubPackage $name
             if($rc){
                 Set-HubRemovalStep $pending $previous "package-result-$rc"
@@ -192,14 +232,19 @@ function Invoke-HubRemoval($Kit,$Progress=@{}) {
     if($pending.Oem){Assert-HubUnreferenced $pending.Oem}
     # Even a receipt-only cleanup has a durable retry point. Keep it until
     # Installed is verified absent. A failed last read can outlive both values.
-    $Progress.Started=$true
     Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
     if($receipt -or $previous){
+        $Progress.Started=$true
         if($pending.Step -ne 'finish'){Set-HubRemovalStep $pending $previous 'finish'}
+        if((Get-HubNode) -or (Find-HubPackage $pending.Oem $Kit)){throw 'Device returned before receipt cleanup'}
+        if($pending.Oem){Assert-HubUnreferenced $pending.Oem}
         Assert-HubRecord $pending (Read-HubPending) 'Removal journal'
         Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
         if($receipt){Remove-ItemProperty -LiteralPath $journal -Name Installed -ErrorAction Stop}
         if(Get-HubReceipt){throw 'Stale installation receipt'}
+        if((Get-HubNode) -or (Find-HubPackage $pending.Oem $Kit)){throw 'Device returned before finalization'}
+        if($pending.Oem){Assert-HubUnreferenced $pending.Oem}
+        if(Get-HubReceipt){throw 'Installation receipt reappeared'}
         Clear-HubPending $pending
     }elseif(Read-HubPending){throw 'Unexpected removal journal'}
     if(Get-HubReceipt){throw 'Installation receipt reappeared'}
@@ -221,7 +266,7 @@ function Get-HubReceipt {
 }
 function Save-HubReceipt($Kit,[string]$Oem,[string]$RestartBoot) {
     if(!(Test-Path -LiteralPath $journal)){New-Item -Path $journal -Force|Out-Null}
-    $data=@{Version='1.0.10.0';Hashes=$Kit;Oem=$Oem;RestartBoot=$RestartBoot}|ConvertTo-Json -Compress
+    $data=@{Version='1.0.16.0';Hashes=$Kit;Oem=$Oem;RestartBoot=$RestartBoot}|ConvertTo-Json -Compress
     New-ItemProperty -LiteralPath $journal -Name Installed -PropertyType String -Value $data -Force|Out-Null
 }
 function Get-HubBoot {return (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()}
@@ -250,6 +295,12 @@ function Invoke-HubInstall($Kit) {
     if($expected -and $current.Inf -and $current.Inf -ne $expected){throw 'Installed binding changed'}
     if(!$expected){$expected=$current.Inf}
     $stored=Find-HubPackage $expected $Kit
+    # Unlike stale receipts, an orphaned package is invisible to a normal launch.
+    # Report a recovery action only after full inventory and reference checks.
+    if($stored -and !$current -and !$receipt){
+        Assert-HubUnreferenced $stored
+        return 26
+    }
     if(($expected -and (!$stored -or !$current.Inf)) -or ($stored -and !$current.Inf)){
         if(!$stored){Assert-HubUnreferenced $expected}
         throw 'Stale Installed receipt. Same user and original signed copy: Remove before Install.'
@@ -260,6 +311,9 @@ function Invoke-HubInstall($Kit) {
     if(!$stored -or !$current.Inf -or $current.Status -ne 'OK'){
         Assert-HubRecord $receipt (Get-HubReceipt) 'Installation receipt'
         if(Read-HubPending){throw 'Pending removal appeared during install'}
+        Assert-HubRecord $current (Get-HubNode) 'ROOT'
+        if([string](Find-HubPackage $expected $Kit) -ne [string]$stored){throw 'Driver inventory changed'}
+        if($stored){Assert-HubUnreferenced $stored -AllowRoot}
         $rc=Install-HubRoot
         if($rc -eq 3010){
             Save-HubReceipt $Kit ([string]$stored) (Get-HubBoot)
@@ -288,19 +342,50 @@ function Invoke-HubInstall($Kit) {
 
 # Child exit codes distinguish a failed precondition from an authorized
 # teardown whose last durable marker may already have been removed.
-function Invoke-HubDeviceStep([string]$Operation,$Kit){
-    $progress=@{Started=$false}
+function Invoke-HubDeviceStep([string]$Operation,$Kit,$Progress=@{}){
+    $Progress.Started=$false
+    $Progress.Node=$false
+    $Progress.Interrupted=$false
     try{
-        if($Operation -eq 'Install'){return Invoke-HubInstall $Kit}
+        if($Operation -eq 'Install'){
+            $rc=Invoke-HubInstall $Kit
+            if($rc -eq 26 -and !$Progress.Native){return 20} # Keep the lab Plan contract.
+            return $rc
+        }
         if($Operation -ne 'Remove'){throw 'Unexpected device action'}
         $rc=Invoke-HubRemoval $Kit $progress
-        if($rc -eq 1223){return 21} # child already running, not UAC cancellation
+        if($rc -eq 1223 -and !$Progress.Native){return 21} # child already running, not UAC cancellation
         return $rc
     }catch{
         Write-Warning $_.Exception.Message
-        if($progress.Started){return 21}
+        if($progress.Started){
+            $Progress.Interrupted=$true
+            return 21
+        }
         if($_.Exception.Message -like 'Stale Installed*'){return 20}
         if($_.Exception.Message -like '3010:*'){return 25}
         return 1
     }
+}
+
+# Private Apply -> HubInstall -> HubDisplay result. The upper byte identifies
+# observations made under the device lock. Keep the lab CLI exit codes intact.
+function Invoke-HubNativeStep([string]$Operation,$Kit){
+    $progress=@{Native=$true}
+    $rc=Invoke-HubDeviceStep $Operation $Kit $progress
+    if($Operation -ne 'Remove'){return $rc}
+    $tag=0x41000000 # refused before teardown
+    if(!$rc){$tag=0x43000000} # verified absent
+    elseif($progress.Started){
+        # A child may itself return 21. Only the catch path is an interruption.
+        $tag=if($progress.Interrupted){0x45000000}elseif($rc -eq 3010){0x44000000}else{0x42000000}
+    }
+    # Full command result remains in the machine journal, including outliers.
+    if($tag -eq 0x42000000 -and $progress.Node){$tag=0x46000000}
+    if($rc -lt 0 -or $rc -gt 0xffffff){
+        # Distinguish a mapped result from an actual 21. See Pending.LastResult.
+        $tag=if($progress.Node){0x48000000}else{0x47000000}
+        $rc=21
+    }
+    return ($tag -bor $rc)
 }

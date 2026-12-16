@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <functional>
+#include <atomic>
+#include <utility>
 #pragma comment(lib, "windowscodecs")
 namespace hub {
 using namespace panel;
@@ -83,7 +86,28 @@ inline void big(Bytes& b, ULONG n, int len) {
     while (len)
         b.push_back(BYTE(n >> (8 * --len)));
 }
+// Owned by a single authorization. A late completion can only publish
+// into that authorization, never into the next selection.
+enum class FrameProgress { waiting, received, written, music };
+enum class Cleanup { none, pending, sent, incomplete, deadline, writeFailed };
+struct MirrorProgress {
+    std::atomic<FrameProgress> frame{};
+    std::atomic<Cleanup> cleanup{};
+};
+// A USB completion is not a panel ACK. Use the start of the last
+// successfully written PAN as the earliest possible receiver refresh.
+// Allow 500 ms for in-flight I/O and scheduling inside the 2500 ms limit.
+struct MirrorLease {
+    static constexpr double limit=2.0;
+    double start=0;
+    bool armed=false;
+    bool expired(double now) const {return armed && (now<start || now-start>=limit);}
+    void arm(double when){start=when;armed=true;}
+};
 struct Video {
+    MirrorLease lease;
+    bool clearing=false;
+    unsigned lateCompletions=0;
     Wire& port;
     Encoder encoder;
     std::vector<ULONG> last = std::vector<ULONG>(N), next = std::vector<ULONG>(N);
@@ -98,17 +122,80 @@ struct Video {
             interval = 1. / 25;
         }
     }
+    // One outstanding packet. Retain storage if a broken USB stack fails to
+    // acknowledge cancellation. Never queue another packet on that file.
+    struct Transfer {
+        OVERLAPPED ov{};
+        Bytes packet;
+        Transfer(){ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);}
+        ~Transfer(){if(ov.hEvent)CloseHandle(ov.hEvent);}
+    };
+    // Confined to the single sender thread. A delayed completion cannot
+    // address a new session. Allow at most one quarantined operation.
+    static inline Transfer* retired=nullptr;
+    std::unique_ptr<Transfer> io=std::make_unique<Transfer>();
+    std::function<bool()> allowed;
+    bool failed=false, exposed=false, mirror=false;
+    double writeMs=0,encodeMs=0;
+    unsigned packets=0;
     void write(const Bytes& v) {
-        ULONG n = 0;
-        if (!WinUsb_WritePipe(port.usb, 1, (PUCHAR)v.data(), ULONG(v.size()), &n, nullptr) || n != v.size())
-            throw E_HANDLE;
-        bytes += n;
+        if(failed || port.busy || (allowed && !allowed())) throw E_ABORT;
+        if(retired){
+            if(WaitForSingleObject(retired->ov.hEvent,0)!=WAIT_OBJECT_0)throw E_HANDLE;
+            delete std::exchange(retired,nullptr);
+        }
+        auto begin=seconds();
+        auto& op=io->ov;
+        HANDLE event=op.hEvent;
+        if(!event)throw E_HANDLE;
+        op={};op.hEvent=event;
+        ResetEvent(event);
+        io->packet=v;
+        if(allowed && !allowed())throw E_ABORT;
+        const bool panPacket=v.size()==2 && v[1]==102;
+        const bool opening=v.size()==4 && v[1]==32 && v[2]==31 && v[3]==1;
+        const double submitted=seconds();
+        if(mirror && !clearing && lease.expired(submitted))throw HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        if(panPacket)exposed=true;
+        ULONG n=0;
+        bool ok=WinUsb_WritePipe(port.usb,1,io->packet.data(),ULONG(v.size()),&n,&op)!=FALSE;
+        if(!ok && GetLastError()==ERROR_IO_PENDING){
+            while(WaitForSingleObject(event,10)==WAIT_TIMEOUT && seconds()-begin<.45 &&
+                  (!allowed || allowed())){}
+            if(WaitForSingleObject(event,0)!=WAIT_OBJECT_0){
+                CancelIoEx(port.file,&op);
+                if(WaitForSingleObject(event,200)!=WAIT_OBJECT_0){
+                    // The kernel may still own both addresses. No further transfers on this handle.
+                    retired=io.release();failed=true;throw E_HANDLE;
+                }
+            }
+            ok=WinUsb_GetOverlappedResult(port.usb,&op,&n,FALSE)!=FALSE;
+            if(!ok && GetLastError()==ERROR_OPERATION_ABORTED && allowed && !allowed())throw E_ABORT;
+        }
+        if(!ok || n!=v.size()){failed=true;throw E_HANDLE;}
+        writeMs+=(seconds()-begin)*1000;++packets;
+        bytes+=n;
+        if(mirror && !clearing){
+            // Recheck the old deadline before accepting a late completion,
+            // including synchronous returns after a scheduler stall.
+            const double completed=seconds();
+            if(lease.expired(completed) || completed-submitted>=MirrorLease::limit){
+                ++lateCompletions;
+                throw HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
+            if(opening || panPacket)lease.arm(submitted);
+        }
     }
     bool configured = false;
-    void config() {
+    void dimensions() {
         BYTE v[] = {4, 1, 224, 3, 86};
         for (BYTE i = 0; i < 5; i++)
             write({175, 32, i, v[i]});
+    }
+    void config() {
+        // Bound initial setup too, including a stall before BLANK_ON.
+        if(mirror && !lease.armed)lease.arm(seconds());
+        dimensions();
         write({175, 32, 31, 1});
         configured = true;
         Sleep(120);
@@ -118,6 +205,10 @@ struct Video {
         repaint = true;
         if (configured) {
             write({175, 32, 31, 2});
+            // Older receivers require HEIGHT_LOW to retire both planes.
+            // Keep the six-write sequence compatible with them.
+            if(exposed) dimensions();
+            exposed=false;
             configured = false;
         }
     }
@@ -132,6 +223,8 @@ struct Video {
         int rot = rotation < 0 ? int((port.rotation & 2) | (f.width == H ? 1 : 0)) : rotation;
         if ((rot & 1) != (f.width == H))
             throw E_INVALIDARG;
+        if(mirror && port.rotation!=unsigned(rot))throw E_ABORT;
+        if(mirror) turn=rot;
         if (turn != rot || port.rotation != unsigned(rot)) {
             // The standard digitizer uses ui.rotation (0x32). 0x30 alone
             // only records the legacy diagnostic rotation.
@@ -199,6 +292,7 @@ struct Video {
                     payload.push_back(BYTE(v >> 8));
                 }
         }
+        encodeMs+=(seconds()-now)*1000;
         write(header);
         for (unsigned off = 0; off < payload.size();) {
             unsigned n = std::min(131040U, unsigned(payload.size()) - off);

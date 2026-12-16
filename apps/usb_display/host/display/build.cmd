@@ -9,6 +9,7 @@ set "D=%~f1"
 set "OUT=%~f2"
 set "V=10.0.26100.0"
 set "SRC=%~dp0"
+powershell.exe -NoProfile -NonInteractive -File "%SRC%VerifyVersion.ps1" || exit /b 1
 if exist "%OUT%" (echo Choose an unused output directory. & exit /b 2)
 if not exist "%D%\Include\%V%\um\iddcx\1.2\IddCx.h" goto usage
 if not "%VSCMD_ARG_TGT_ARCH%"=="x64" goto usage
@@ -23,8 +24,8 @@ rc /nologo /d MUSIC /fo music.res "%SRC%component.rc" || goto failed
 rc /nologo /fo display.res "%SRC%component.rc" || goto failed
 rc /nologo /d IDD /fo driver.res "%SRC%component.rc" || goto failed
 cl %FLAGS% "%SRC%..\mini\main.cpp" music.res windowsapp.lib ole32.lib user32.lib shell32.lib /link %LINKFLAGS% /SUBSYSTEM:WINDOWS /OUT:"%OUT%\HubMusic.exe" || goto failed
-cl %FLAGS% "%SRC%display.cpp" display.res ole32.lib user32.lib shell32.lib /link %LINKFLAGS% /SUBSYSTEM:WINDOWS /OUT:"%BIN%\HubDisplay.exe" || goto failed
-cl %FLAGS% "%SRC%node.cpp" display.res /link %LINKFLAGS% /OUT:"%BIN%\HubNode.exe" || goto failed
+cl %FLAGS% /DHUB_LAB_PACKAGE "%SRC%display.cpp" display.res ole32.lib user32.lib shell32.lib /link %LINKFLAGS% /SUBSYSTEM:WINDOWS /DEPENDENTLOADFLAG:0x800 /OUT:"%BIN%\HubDisplay.exe" || goto failed
+cl %FLAGS% "%SRC%node.cpp" display.res /link %LINKFLAGS% /DEPENDENTLOADFLAG:0x800 /OUT:"%BIN%\HubNode.exe" || goto failed
 set "C=/D_AMD64_ /DAMD64 /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 /DIDDCX_VERSION_MAJOR=1 /DIDDCX_VERSION_MINOR=2"
 cl %FLAGS% /LD %C% /external:W0 /external:I"%D%\Include\wdf\umdf\2.25" /external:I"%D%\Include\%V%\um\iddcx\1.2" /external:I"%D%\Include\%V%\shared" /external:I"%D%\Include\%V%\um" "%SRC%driver.cpp" driver.res "%D%\Lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib" "%D%\Lib\%V%\um\x64\iddcx\1.2\iddcxstub.lib" ntdll.lib onecoreuap.lib d3d11.lib dxgi.lib /link %LINKFLAGS% /OUT:"%DRV%\HubIdd.dll" || goto failed
 copy /b "%SRC%HubIdd.inf" "%DRV%\" >nul || goto failed

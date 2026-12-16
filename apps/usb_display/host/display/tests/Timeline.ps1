@@ -96,11 +96,13 @@ try{
         $null=Get-Command python.exe -CommandType Application -ErrorAction Stop
         $script:steadyStart=$script:steadyEnd=0
         $script:previousTick=0
-        Get-FileHash "$PSScriptRoot\..\Display-Lab\Driver\*","$PSScriptRoot\..\Display-Lab\*.exe","$PSScriptRoot\..\HubMusic.exe",$probe | Export-Csv "$Output\versions.csv" -NoTypeInformation
+        $musicPath="$PSScriptRoot\..\HubMusic.exe"
+        if(!(Test-Path -LiteralPath $musicPath)){$musicPath="$PSScriptRoot\..\HubDisplay\Music\HubMusic.exe"}
+        Get-FileHash "$PSScriptRoot\..\Display-Lab\Driver\*","$PSScriptRoot\..\Display-Lab\*.exe",$musicPath,$probe | Export-Csv "$Output\versions.csv" -NoTypeInformation
         $initial=@(Get-HubProcesses)
         foreach($exe in 'HubDisplay','HubMusic'){
             $p=@($initial|Where-Object ProcessName -EQ $exe)
-            $source=if($exe -eq 'HubDisplay'){"$PSScriptRoot\..\Display-Lab\HubDisplay.exe"}else{"$PSScriptRoot\..\HubMusic.exe"}
+            $source=if($exe -eq 'HubDisplay'){"$PSScriptRoot\..\Display-Lab\HubDisplay.exe"}else{$musicPath}
             $installed=if($exe -eq 'HubDisplay'){Join-Path $env:LOCALAPPDATA 'THE HUB\Display6\HubDisplay.exe'}else{[IO.Path]::GetFullPath($source)}
             if($p.Count -ne 1 -or !$p[0].Start -or $p[0].Path -ne $installed -or $p[0].Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw "Wrong count, path or hash for $exe"}
             $expected[$exe]=$p[0]

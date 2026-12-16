@@ -72,6 +72,12 @@ void usb_perf_add(usb_perf_counter_t counter, uint64_t n) { counters[counter] +=
 void usb_perf_record(usb_perf_stage_t stage, uint64_t time) { (void)stage; (void)time; }
 
 static bool usb_display_is_mjpeg(void) { return s_ud.format == USB_DISPLAY_FMT_MJPEG; }
+#define IM_ERR_NOT_READY -3
+static uint32_t sys_time_get_ms(void) { return (uint32_t)(sys_time_get_us()/1000U); }
+static struct std_hid_status { bool enabled,suspended; unsigned generation; } link_state={true,false,1};
+static struct std_hid_status gadget_std_hid_status(void) {return link_state;}
+static bool usb_hub_video_live(void) { return true; }
+static bool usb_hub_video_expired(void) { return false; }
 static void usb_hub_note_video(void) {}
 static void hub_input_tick(void) {}
 static void usb_hub_tick(void) {}
@@ -194,7 +200,9 @@ int main(void)
     assert(!sem_init(&s_ud.wake_storage, 0, 0) && !sem_init(&s_ud.done_storage, 0, 0));
     s_ud.media_wake = &s_ud.wake_storage;
     s_ud.media_done = &s_ud.done_storage;
-    s_ud.cfg_ready = true;
+    s_ud.cfg_ready = s_ud.video_open = true;
+    s_ud.video_generation=1;
+    s_ud.opened_ms=sys_time_get_ms();
     s_ud.format = USB_DISPLAY_FMT_MJPEG;
     s_ud.jpeg_assembly = jpeg[0];
     s_ud.jpeg_pending.data = jpeg[1];
@@ -298,6 +306,12 @@ int main(void)
 
     /* The RX thread returns all borrowed requests once, even when it is
      * stopped partway through a full batch. */
+    uint8_t stop_video[]={0xaf,USB_DISPLAY_TYPE_CMD,USB_DISPLAY_CMD_BLANK_MODE,USB_DISPLAY_BLANK_POWERDOWN};
+    input(stop_video,sizeof(stop_video));
+    assert(!s_ud.video_open && !s_ud.latest_rgb_valid && !s_ud.jpeg_pending.size);
+    unsigned prior=nevents;
+    input(header,sizeof(header));raw(0,base,sizeof(base));pan();
+    assert(nevents==prior && !s_ud.frame_has_data && !s_ud.frame_sequence);
     bulk_fixture = true;
     stop_at = 1;
     for (unsigned i = 0; i < 17; i++) {

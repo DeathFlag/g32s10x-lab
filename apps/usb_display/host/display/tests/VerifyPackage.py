@@ -5,7 +5,10 @@ from ctypes import WinDLL,c_void_p,c_wchar_p,byref,c_uint,create_string_buffer
 assert __debug__
 left,right=map(Path,sys.argv[1:3])
 def files(base):
- return {p.relative_to(base).as_posix():p for p in base.rglob('*') if p.is_file() and p.relative_to(base).parts[0] in ('Display-Lab','HubMusic.exe','NOTICE')}
+ result={p.relative_to(base).as_posix():p for p in base.rglob('*') if p.is_file() and p.relative_to(base).parts[0] in ('Display-Lab','HubMusic.exe','NOTICE')}
+ if 'HubMusic.exe' not in result:
+  for name in ['HubMusic.exe','NOTICE']: result[name]=base/'HubDisplay/Music'/name
+ return result
 a,b=files(left),files(right)
 assert a.keys()==b.keys()
 assert len(a)==18,sorted(a)
@@ -48,8 +51,8 @@ for algo in ['SHA1','SHA256']:
  ctl.CryptCATAdminReleaseContext(h,0)
 for root in left,right:
  assert not (root/'Display-Lab/Signed.json').exists()
- assert hashlib.sha256((root/'HubMusic.exe').read_bytes()).hexdigest()=='c2f17dd01f67f0d6cb6c99b8e6f3e2cfe7d819a6f950155db1464a91535c5f84'
- assert 'DriverVer=12/13/2026,1.0.10.0' in (root/'Display-Lab/Driver/HubIdd.inf').read_text(encoding='utf-8-sig')
+ assert hashlib.sha256(files(root)['HubMusic.exe'].read_bytes()).hexdigest()=='c2f17dd01f67f0d6cb6c99b8e6f3e2cfe7d819a6f950155db1464a91535c5f84'
+ assert 'DriverVer=12/14/2026,1.0.16.0' in (root/'Display-Lab/Driver/HubIdd.inf').read_text(encoding='utf-8-sig')
 def verify_files(root):
  return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/'Verify').iterdir() if p.is_file()}
 x,y=map(verify_files,(left,right))
