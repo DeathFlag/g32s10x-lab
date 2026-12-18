@@ -19,12 +19,12 @@
 #include "im_time.h"
 #endif
 
-enum { GOLD = 0xead09f, AMBER = 0xeaba71, MUTED = 0xb7a98a, GREEN = 0x9bc8ac };
+enum { GOLD = 0xf0daa8, AMBER = 0xdfc286, MUTED = 0x8896aa, GREEN = 0x5ed69e, CYAN = 0x5cc6e0 };
 #if HUB_THEME_BUNDLE
 #include "hub_theme_ball.h"
-const hub_theme_info_t hub_theme = {"steampunk", HUB_STEAMPUNK_VERSION, 0x141b19, 360, false, false, true, true};
+const hub_theme_info_t hub_theme = {"steampunk", HUB_STEAMPUNK_VERSION, 0x0a0d12, 360, false, false, true, true};
 #else
-const hub_theme_info_t hub_theme = {HUB_THEME_ID, HUB_THEME_VERSION, 0x141b19, 360, false, false, true, true};
+const hub_theme_info_t hub_theme = {HUB_THEME_ID, HUB_THEME_VERSION, 0x0a0d12, 360, false, false, true, true};
 #endif
 
 static unsigned background_bytes;
@@ -83,7 +83,7 @@ const hub_theme_ops_t steampunk_ops = {
 unsigned hub_theme_frame_period(const hub_ui_t *s, uint32_t now)
 {
     live_motion = !s->music && hub_ui_amount(s, now) > 0 && hub_ui_settings_amount(s, now) < 256;
-    return live_motion ? 18U : 0;
+    return live_motion ? 15U : 0;
 }
 
 bool hub_theme_has_live_motion(void) { return live_motion; }
@@ -93,7 +93,7 @@ bool hub_theme_is_opaque(void) { return true; }
 void hub_theme_print_status(void)
 {
 #ifdef __riscv
-    im_shell_printf("AETHER photo=4.2 incremental=%u motion=%u background_builds=%u background_us=%u background_max_us=%u background_B=%u\r\n",
+    im_shell_printf("AETHER photo=5.0 incremental=%u motion=%u background_builds=%u background_us=%u background_max_us=%u background_B=%u\r\n",
                     retained_frames, live_motion, background_generation, background_us, background_max_us, background_bytes);
 #endif
 }
@@ -103,26 +103,10 @@ static hub_rect_t button_rect(hub_button_t b)
     return (hub_rect_t){b.x, b.y, b.w, b.h};
 }
 
-static void theme_switch_key(hub_canvas_t *c, hub_button_t b, bool pressed)
-{
-    steam_plate(c, button_rect(b), 10, pressed ? STEAM_DEPRESSED : STEAM_GILT);
-    int center = b.x + b.w / 2, y = b.y + b.h / 2 + (pressed ? 1 : 0);
-    uint32_t ink = pressed ? GOLD : 0x261c15;
-    steam_chinese(c, center - 54, y, "切换主题", ink);
-    hub_line(c, center - 4, y - 9, center - 4, y + 9, 0x835634);
-    steam_engrave(c, center + 54, y, b.label, 14, 1, 0, ink);
-}
-
 static void key_feedback(hub_canvas_t *c, hub_button_t b, bool pressed)
 {
-#if HUB_THEME_BUNDLE
-    if (b.action == HUB_THEME_SWITCH) {
-        theme_switch_key(c, b, pressed);
-        return;
-    }
-#endif
     if (!pressed) return;
-    /* Photographic bakelite keycap stays untouched at rest; warm backlit press glow when held. */
+    /* All bakelite keycaps (including 切换主题·ANCHOR) are baked at 4x SSAA; warm backlit press glow when held. */
     hub_rect_alpha(c, b.x + 6, b.y + 6, b.w - 12, b.h - 12, AMBER, 58);
     hub_line(c, b.x + 12, b.y + b.h - 5, b.x + b.w - 12, b.y + b.h - 5, AMBER);
 }
@@ -136,10 +120,6 @@ static void paint_background(hub_canvas_t *canvas)
     }
     steam_mechanisms_face(&c);
     steam_gauges_face(&c);
-#if HUB_THEME_BUNDLE
-    const hub_button_t *buttons = steam_home_buttons(s);
-    theme_switch_key(&c, buttons[9], false);
-#endif
 }
 
 static bool prepare_background(hub_canvas_t *c)
@@ -210,9 +190,9 @@ static void draw_keys(hub_canvas_t *c, uint16_t feedback)
 
 static hub_rect_t status_rect(const hub_canvas_t *c, const steam_layout_t *l)
 {
-    /* Keep the bottom-right crank window area (x>=380 portrait / x>=748 landscape) clear. */
-    int right_limit = (c->s->rotation & 1) ? 744 : 378;
-    return (hub_rect_t){24, l->footer_y - 12, right_limit - 24, 24};
+    /* Stays strictly inside the baked recessed obsidian status deck (never clips bezel). */
+    bool land = (c->s->rotation & 1) != 0;
+    return (hub_rect_t){land ? 436 : 30, l->footer_y - 16, land ? 386 : 420, 32};
 }
 
 static uint32_t status_value(const hub_ui_t *s, uint32_t now)
@@ -239,22 +219,23 @@ static void status_rail(hub_canvas_t *c, uint32_t key)
     const steam_layout_t *l = steam_layout(c->s);
     int y = l->footer_y;
     bool land = (c->s->rotation & 1) != 0;
-    lamp(c, 42, y, key & 1U, GREEN);
-    steam_engrave(c, 92, y, key & 1U ? "PC LINK" : "LOCAL", 12, 1, 0, MUTED);
-    int mid_x = land ? 360 : 210;
+    /* Portrait deck: x=26..454 (w=428, cols 98 / 240 / 382); Landscape deck: x=432..826 (w=394, cols 498 / 629 / 760) */
+    lamp(c, land ? 452 : 50, y, key & 1U, GREEN);
+    steam_engrave(c, land ? 510 : 112, y, key & 1U ? "PC LINK" : "LOCAL", 12, 1, 0, MUTED);
+    int mid_x = land ? 629 : 240;
     if (key & 24U) {
-        steam_engrave(c, mid_x, y, (key & 24U) == 24U ? "OS MAPPING" : (key & 8U ? "REQUEST SENT" : "USB UNAVAILABLE"), 10, 1, 0, AMBER);
+        steam_engrave(c, mid_x, y, (key & 24U) == 24U ? "OS MAPPING" : (key & 8U ? "SENT" : "NO USB"), 11, 1, 0, AMBER);
     } else if (key & 32U) {
-        int left = mid_x - 36;
+        int left = mid_x - 38;
         for (unsigned i = 0; i < 8; i++) {
-            int h = 2 + (int)((key >> (6U + i * 3U)) & 7U);
-            hub_rect(c, left + (int)i * 9, y - h, 4, h * 2, i < 4 ? 0x95b797 : 0xd7a455);
+            int h = 3 + (int)((key >> (6U + i * 3U)) & 7U) * 2;
+            hub_rect(c, left + (int)i * 10, y - h, 5, h * 2, i < 4 ? CYAN : AMBER);
         }
     } else {
-        steam_engrave(c, mid_x, y, (key & 4U) ? "STREAM LIVE" : "STANDBY", 12, 1, 0, (key & 4U) ? AMBER : MUTED);
+        steam_engrave(c, mid_x, y, (key & 4U) ? "STREAM LIVE" : "STANDBY", 12, 1, 0, (key & 4U) ? CYAN : MUTED);
     }
-    int rx = land ? 620 : 332;
-    steam_engrave(c, rx, y, (key & (1U << 30)) ? "CLOCK SYNC" : "UPTIME", 12, 1, 0, 0xe2c28b);
+    int rx = land ? 762 : 382;
+    steam_engrave(c, rx, y, (key & (1U << 30)) ? "CLOCK SYNC" : "UPTIME", 12, 1, 0, GOLD);
 }
 
 static void home_movement(hub_canvas_t *c, uint32_t now, const steam_motion_t *state)
@@ -498,14 +479,15 @@ static void option_key(hub_canvas_t *c, hub_button_t b, bool pressed)
         if (pressed) hub_disk_aa(c, b.x + b.w / 2, b.y + b.h / 2, 16 * 256, 0xe8b363);
         return;
     }
+    /* Obsidian & champagne titanium capsules inside Regulator modal */
     if (b.action == HUB_MUTE) {
+        hub_round_rect(c, button_rect(b), 7, pressed ? 0x262e3c : 0x12161e, pressed ? GOLD : 0x384456, 1);
+        steam_chinese(c, b.x + 56, b.y + b.h / 2, "静音", GOLD);
         lamp(c, b.x + b.w - 85, b.y + b.h / 2, c->s->muted, AMBER);
-        steam_engrave(c, b.x + b.w - 50, b.y + b.h / 2, c->s->muted ? "ON" : "OFF", 14, 1, 0, GOLD);
-        if (pressed) hub_rect_alpha(c, b.x + 4, b.y + 4, b.w - 8, b.h - 8, AMBER, 44);
+        steam_engrave(c, b.x + b.w - 46, b.y + b.h / 2, c->s->muted ? "ON" : "OFF", 13, 1, 0, c->s->muted ? GOLD : MUTED);
         return;
     }
-    /* Vintage dark-brass engraved capsule for theme switch & orb toggle (zero ruler overlap). */
-    hub_round_rect(c, button_rect(b), 6, pressed ? 0x3b2c1d : 0x1a1713, pressed ? AMBER : 0x7c613d, 1);
+    hub_round_rect(c, button_rect(b), 7, pressed ? 0x262e3c : 0x12161e, pressed ? GOLD : 0x384456, 1);
     int x = b.x + b.w / 2, y = b.y + b.h / 2 + (pressed ? 1 : 0);
     if (b.action == HUB_THEME_SWITCH) {
         steam_chinese(c, x - 34, y, "主题", GOLD);

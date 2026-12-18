@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { TOOTH_MS = 256, MECHANISM_PERIOD_MS = 12288, GAUGE_STEP_MS = 10, WHEEL_RADIUS = 25 };
+enum { TOOTH_MS = 220, MECHANISM_PERIOD_MS = 12288, GAUGE_STEP_MS = 10, WHEEL_RADIUS = 28 };
 
 static int gauge_target(const hub_ui_t *s, unsigned index)
 {
@@ -74,23 +74,23 @@ static unsigned distance_to_spoke(unsigned angle, unsigned count)
     return t < 32768U ? t : 65536U - t;
 }
 
-static void draw_gear_masked(hub_canvas_t *canvas, hub_rect_t box, const uint8_t *mask,
-                             int cx, int cy, int pitch, unsigned teeth, unsigned spokes,
-                             unsigned angle, bool steel)
+static void draw_gear_circle_clip(hub_canvas_t *canvas, int clip_cx, int clip_cy, int clip_r2,
+                                  int cx, int cy, int pitch, unsigned teeth, unsigned spokes,
+                                  unsigned angle, bool steel)
 {
     int radius = pitch + (teeth ? 3 : 1);
     hub_canvas_t c = *canvas;
     if (!steam_clip(&c, (hub_rect_t){cx - radius, cy - radius, 2 * radius + 1, 2 * radius + 1})) return;
-    if (!steam_clip(&c, box)) return;
     steam_map_t map = steam_map(&c);
     int rim = pitch * 16, root = rim - (teeth ? 24 : 0);
-    int inside = root - (pitch >= 12 ? 36 : 28);
-    int hub = pitch >= 12 ? 48 : 36;
+    int inside = root - (pitch >= 15 ? 42 : 30);
+    int hub = pitch >= 15 ? 58 : 42;
     for (int y = c.y0; y < c.y1; y++) {
         int dy = y - cy;
-        const uint8_t *mrow = mask ? (mask + (y - box.y) * box.w - box.x) : NULL;
+        int cdy = y - clip_cy;
         for (int x = c.x0; x < c.x1; x++) {
-            if (mrow && !mrow[x]) continue;
+            int cdx = x - clip_cx;
+            if (cdx * cdx + cdy * cdy > clip_r2) continue;
             int dx = x - cx;
             if (abs(dx) > WHEEL_RADIUS || abs(dy) > WHEEL_RADIUS) continue;
             wheel_sample_t p = polar[abs(dy)][abs(dx)];
@@ -107,20 +107,32 @@ static void draw_gear_masked(hub_canvas_t *canvas, hub_rect_t box, const uint8_t
             }
             int outer = root + edge - distance;
             int ring = distance - inside;
-            int spoke = 24 - (int)(distance_to_spoke(turn, spokes) * (unsigned)distance / (spokes * 10430U));
+            int spoke = 26 - (int)(distance_to_spoke(turn, spokes) * (unsigned)distance / (spokes * 10430U));
             int wall = ring > spoke ? ring : spoke;
             int bore = hub - distance;
             if (bore > wall) wall = bore;
             int boundary = outer < wall ? outer : wall;
             if (boundary <= -8) continue;
-            int incident = -(dx * 26 + dy * 41) / (pitch > 0 ? pitch : 1);
-            int bevel = boundary < 20 ? boundary * 5 - 31 : 54;
-            int light = hub_clampi(82 + incident + bevel + face + (distance & 7) * 2, 0, 255);
-            uint32_t color = steel ? steam_mix(0x3f4540, 0xded2b8, (unsigned)light) : steam_brass(light);
-            if (distance < 22) color = steam_mix(color, 0x3b2a1c, 160);
-            steam_put(&c, &map, x, y, steam_dither(color, x, y), (unsigned)hub_clampi(boundary * 16 + 128, 0, 256));
+            int incident = -(dx * 28 + dy * 42) / (pitch > 0 ? pitch : 1);
+            int bevel = boundary < 20 ? boundary * 5 - 26 : 58;
+            int light = hub_clampi(88 + incident + bevel + face + (distance & 7) * 2, 0, 255);
+            /* Swiss champagne gold vs brushed rhodium steel */
+            uint32_t color = steel ? steam_mix(0x3a4352, 0xd8e0ec, (unsigned)light)
+                                   : steam_mix(0x5c492a, 0xf2dba4, (unsigned)light);
+            if (distance < 24) color = steam_mix(color, 0x161a22, 160);
+            steam_put(&c, &map, x, y, steam_dither(color, x, y),
+                      (unsigned)hub_clampi(boundary * 16 + 128, 0, 256));
         }
     }
+}
+
+static void draw_ruby_pivot(hub_canvas_t *c, int cx, int cy, int r_q8)
+{
+    hub_disk_aa(c, cx, cy, r_q8 + 220, 0x0a0d12);
+    hub_disk_aa(c, cx, cy, r_q8 + 120, 0xc4a66e);
+    hub_disk_aa(c, cx, cy, r_q8, 0xc81f4d);
+    hub_disk_aa(c, cx, cy, r_q8 * 65 / 100, 0xec3c6c);
+    hub_pixel(c, cx - 1, cy - 1, 0xffa8c2);
 }
 
 void steam_mechanisms_face(hub_canvas_t *c)
@@ -129,130 +141,98 @@ void steam_mechanisms_face(hub_canvas_t *c)
     prepare_wheel_geometry();
 }
 
-/* Top-left torn metal cutaway: photographic jagged rim over 48 FPS meshing gears. */
-static void draw_tear_window(hub_canvas_t *c, hub_rect_t r, uint32_t phase)
+/* Zone 1 (10 o'clock inside openworked dial): 60 FPS interlocking champagne-gold & rhodium gears. */
+static void draw_gear_window(hub_canvas_t *c, hub_rect_t r, uint32_t phase)
 {
     hub_canvas_t clip = *c;
     if (!steam_clip(&clip, r)) return;
-    steam_map_t map = steam_map(&clip);
-    uint16_t dark = hub_color(c->s, 0x0b0e0d);
-    uint16_t strut = hub_color(c->s, 0x1c201b);
-    for (int y = clip.y0; y < clip.y1; y++) {
-        int sy = y - r.y;
-        for (int x = clip.x0; x < clip.x1; x++) {
-            int sx = x - r.x;
-            unsigned at = (unsigned)(sy * STEAM_TEAR_W + sx);
-            if (!steam_tear_inside[at]) continue;
-            int d = abs((sx - 15) * 46 - (sy - 20) * 39);
-            steam_put(&clip, &map, x, y, d < 220 ? strut : dark, 256U);
-        }
-    }
+    bool land = (c->s->rotation & 1) != 0;
+    int cx = r.x + r.w / 2;
+    int cy = r.y + r.h / 2;
+    int clip_r = (r.w / 2) - 2;
+    int clip_r2 = clip_r * clip_r;
 
-    int ax = r.x + 24, ay = r.y + 31;
-    int bx = r.x + 46, by = r.y + 49;
+    int ax = cx - (land ? 9 : 12);
+    int ay = cy - (land ? 7 : 9);
+    int bx = cx + (land ? 13 : 17);
+    int by = cy + (land ? 10 : 12);
+    int pa = land ? 17 : 22;
+    int pb = land ? 11 : 14;
     unsigned mesh = steam_bearing(bx - ax, by - ay);
-    draw_gear_masked(&clip, r, steam_tear_inside, ax, ay, 16, 16, 4,
-                     mesh + steam_gear_phase(phase, 16, false), false);
-    draw_gear_masked(&clip, r, steam_tear_inside, bx, by, 12, 12, 3,
-                     mesh + 32768U + steam_gear_phase(phase, 12, true), true);
 
-    /* Composite the exact photographic torn metal rim over the moving cavity. */
-    uint16_t red[32], green[64], blue[32];
-    unsigned br = c->s->brightness;
-    if (br != 100U) {
-        for (unsigned i = 0; i < 64U; i++) {
-            green[i] = (uint16_t)((i * br / 100U) << 5);
-            if (i < 32U) {
-                blue[i] = (uint16_t)(i * br / 100U);
-                red[i] = (uint16_t)(blue[i] << 11);
-            }
-        }
-    }
-    for (int y = clip.y0; y < clip.y1; y++) {
-        int sy = y - r.y;
-        for (int x = clip.x0; x < clip.x1; x++) {
-            int sx = x - r.x;
-            unsigned at = (unsigned)(sy * STEAM_TEAR_W + sx);
-            unsigned a = steam_tear_alpha[at];
-            if (!a) continue;
-            uint16_t v = steam_tear_rim[at];
-            if (br != 100U) v = red[v >> 11] | green[(v >> 5) & 63U] | blue[v & 31U];
-            steam_put(&clip, &map, x, y, v, a + 1U);
-        }
-    }
+    /* Interlocking primary champagne-gold wheel + driven rhodium-steel escape wheel. */
+    draw_gear_circle_clip(&clip, cx, cy, clip_r2, ax, ay, pa, 18, 5,
+                          mesh + steam_gear_phase(phase, 18, false), false);
+    draw_gear_circle_clip(&clip, cx, cy, clip_r2, bx, by, pb, 12, 4,
+                          mesh + 32768U + steam_gear_phase(phase, 12, true), true);
+    draw_ruby_pivot(&clip, ax, ay, land ? 620 : 760);
+    draw_ruby_pivot(&clip, bx, by, land ? 480 : 580);
 }
 
-/* Bottom-right vintage flywheel & reciprocating connecting rod window (68x28, 48 FPS). */
-static void draw_crank_window(hub_canvas_t *c, hub_rect_t r, uint32_t phase)
+/* Zone 2 (6 o'clock grand openworked aperture): 60 FPS harmonic oscillating flying balance wheel. */
+static void draw_balance_window(hub_canvas_t *c, hub_rect_t r, uint32_t phase)
 {
     hub_canvas_t clip = *c;
     if (!steam_clip(&clip, r)) return;
+    bool land = (c->s->rotation & 1) != 0;
+    int cx = r.x + r.w / 2;
+    int cy = r.y + r.h / 2;
+    int outer_r = land ? 33 : 42;
+    int clip_r2 = (r.w / 2 - 2) * (r.w / 2 - 2);
 
-    /* Brass outer bezel, dark oil-bath recess, and machined piston track. */
-    hub_round_rect(&clip, r, 4, 0x433a28, 0x6f5e3b, 1);
-    hub_rect_t bay = {r.x + 2, r.y + 2, r.w - 4, r.h - 4};
-    hub_round_rect(&clip, bay, 3, 0x101312, 0x1a1d19, 1);
-    hub_round_rect(&clip, (hub_rect_t){r.x + 33, r.y + 7, 29, 14}, 2, 0x1b1f1d, 0x484635, 1);
-    hub_line(&clip, r.x + 34, r.y + 8, r.x + 60, r.y + 8, 0x606254);
-    hub_line(&clip, r.x + 34, r.y + 20, r.x + 60, r.y + 20, 0x060908);
-    hub_line(&clip, r.x + 6, r.y + 3, r.x + 60, r.y + 3, 0x9d895f);
+    /* Background slowly-advancing 5-spoke rhodium escapement wheel peeking under balance. */
+    unsigned esc_turn = (unsigned)((uint64_t)(phase % 4800U) * 65536ULL / 4800ULL);
+    draw_gear_circle_clip(&clip, cx, cy, clip_r2, cx, cy, land ? 15 : 19, 15, 5, esc_turn, true);
 
-    /* Smooth 6-second continuous rotation in Q16 turns. */
-    unsigned turn = (unsigned)((uint64_t)(phase % 6000U) * 65536ULL / 6000ULL);
-    int fcx = r.x + 16, fcy = r.y + 14;
-    draw_gear_masked(&clip, bay, NULL, fcx, fcy, 9, 12, 4, turn, false);
+    /* Harmonic sinusoidal watchmaker oscillation (period = 750ms -> brisk hypnotic beat, +/-125 deg). */
+    unsigned beat_arg = (unsigned)((uint64_t)(phase % 750U) * 65536ULL / 750ULL);
+    int swing_q15 = hub_sin_q15(beat_arg);
+    unsigned bal_turn = (unsigned)(swing_q15 * 22755 / 32768) & 65535U;
 
-    /* Crank pin & slider kinematics (arm=6 px, rod=22 px). */
-    int cos_q15 = hub_sin_q15(turn + 16384U);
-    int sin_q15 = hub_sin_q15(turn);
-    int dx_q8 = 6 * cos_q15 / 128;
-    int dy_q8 = 6 * sin_q15 / 128;
-    int px = fcx + (dx_q8 + (dx_q8 >= 0 ? 128 : -128)) / 256;
-    int py = fcy + (dy_q8 + (dy_q8 >= 0 ? 128 : -128)) / 256;
-    int dy_sq = (dy_q8 * dy_q8) >> 16;
-    int reach = (int)hub_isqrt((uint32_t)(22 * 22 - dy_sq) * 65536U) >> 8;
-    int sx = px + reach;
+    /* Breathing blued-steel / glacier-cyan hairspring coils in the center. */
+    int coil_breath = (swing_q15 / 16384); /* -2..+2 px radial breath */
+    hub_ring_aa(&clip, cx, cy, (land ? 11 : 14) * 256 + coil_breath * 90, 210, 0x52b6d4);
+    hub_ring_aa(&clip, cx, cy, (land ? 15 : 19) * 256 + coil_breath * 140, 190, 0x3b8ea8);
 
-    /* Reciprocating crosshead block & brass piston shaft. */
-    hub_round_rect(&clip, (hub_rect_t){sx - 3, r.y + 9, 8, 10}, 1, 0x6e7063, 0xa09e81, 1);
-    hub_line_aa(&clip, sx + 5, r.y + 14, r.x + 60, r.y + 14, 512, 0x70603d);
+    /* 3-spoke chamfered champagne-gold balance wheel arms with soft drop shadow. */
+    for (unsigned s = 0; s < 3U; s++) {
+        unsigned ang = (bal_turn + s * 21845U) & 65535U;
+        hub_point_q8_t tip = steam_polar(cx, cy, outer_r - 2, ang);
+        int tx = (tip.x + 128) / 256, ty = (tip.y + 128) / 256;
+        hub_line_aa(&clip, cx + 1, cy + 2, tx + 1, ty + 2, 620, 0x05070a);
+        hub_line_aa(&clip, cx, cy, tx, ty, 520, 0xb89658);
+        hub_line_aa(&clip, cx, cy - 1, tx, ty - 1, 200, 0xf2dba4);
+    }
 
-    /* Shaded steel connecting rod with drop shadow & top highlight. */
-    hub_line_aa(&clip, px + 1, py + 1, sx + 1, r.y + 15, 780, 0x040605);
-    hub_line_aa(&clip, px, py, sx, r.y + 14, 620, 0x6d6751);
-    hub_line_aa(&clip, px, py - 1, sx, r.y + 13, 210, 0xc1b48b);
+    /* Main champagne-gold balance rim (shadow + beveled gold ring + top specular catch-light). */
+    hub_ring_aa(&clip, cx + 1, cy + 2, outer_r * 256, 720, 0x040609);
+    hub_ring_aa(&clip, cx, cy, outer_r * 256, 680, 0xc9a86c);
+    hub_ring_aa(&clip, cx, cy, (outer_r - 1) * 256, 260, 0xf5e0ae);
 
-    /* Crank & crosshead pivot pins. */
-    hub_disk_aa(&clip, px, py, 440, 0x282f2b);
-    hub_ring_aa(&clip, px, py, 440, 180, 0xad9a6c);
-    hub_disk_aa(&clip, sx, r.y + 14, 440, 0x282f2b);
-    hub_ring_aa(&clip, sx, r.y + 14, 440, 180, 0xad9a6c);
+    /* 8 gleaming golden inertia poise weights oscillating around the balance wheel perimeter! */
+    for (unsigned w = 0; w < 8U; w++) {
+        unsigned ang = (bal_turn + w * 8192U) & 65535U;
+        hub_point_q8_t p = steam_polar(cx, cy, outer_r + 1, ang);
+        int px = (p.x + 128) / 256, py = (p.y + 128) / 256;
+        hub_disk_aa(&clip, px, py, land ? 360 : 440, 0xf5e0ae);
+    }
+
+    /* Central polished champagne-gold collet & gleaming synthetic ruby jewel! */
+    draw_ruby_pivot(&clip, cx, cy, land ? 980 : 1220);
 }
 
 void steam_mechanisms_draw(hub_canvas_t *c, const steam_motion_t *motion)
 {
     const steam_layout_t *l = steam_layout(c->s);
     prepare_wheel_geometry();
-    draw_tear_window(c, l->mechanism, motion->phase_ms);
-    draw_crank_window(c, l->crank, motion->phase_ms);
+    draw_gear_window(c, l->mechanism, motion->phase_ms);
+    draw_balance_window(c, l->crank, motion->phase_ms);
 }
-
-static const char *const gauge_label[] = {"V1", "RAM", "USB MB/S"};
 
 void steam_gauges_face(hub_canvas_t *c)
 {
-    const steam_layout_t *l = steam_layout(c->s);
-    int y = l->gauges.y;
-    for (unsigned i = 0; i < STEAM_GAUGES; i++) {
-        int x = l->gauge_x[i];
-        steam_engrave(c, x - 23, y + 10, gauge_label[i], 13, 1, 0, 0xdac297);
-        hub_line(c, x - 45, y + 25, x + 53, y + 25, 0x89653e);
-        hub_line(c, x - 45, y + 26, x + 53, y + 26, 0x080b0b);
-        for (int j = 0; j <= 20; j++) {
-            int u = x - 45 + j * 98 / 20;
-            hub_line(c, u, y + (j % 5 ? 23 : 20), u, y + 24, j % 5 ? 0x69553c : 0xab8956);
-        }
-    }
+    /* Sleek recessed obsidian-and-champagne telemetry bar wells are baked at 4x SSAA. */
+    (void)c;
 }
 
 uint32_t steam_gauge_value(const hub_ui_t *s, const steam_motion_t *motion, unsigned i)
@@ -260,31 +240,41 @@ uint32_t steam_gauge_value(const hub_ui_t *s, const steam_motion_t *motion, unsi
     const bool valid[] = {s->cpu_valid, s->heap_valid, s->rates_valid};
     if (!valid[i]) return 0;
     const unsigned value[] = {s->cpu_x10, s->heap_free / 1048576U, s->payload_bytes_s / 100000U};
-    unsigned tick = (unsigned)hub_clampi(motion->position[i], 0, 256000) * 94U / 256000U;
+    unsigned fill = (unsigned)hub_clampi(motion->position[i], 0, 256000) * 100U / 256000U;
     unsigned reading = i == 0 && value[i] > 1000U ? 1000U : value[i];
-    return (reading << 8) | (tick + 1U);
+    return (reading << 8) | (fill + 1U);
 }
 
 hub_rect_t steam_gauge_rect(const hub_ui_t *s, unsigned i)
 {
     const steam_layout_t *l = steam_layout(s);
-    return (hub_rect_t){l->gauge_x[i] - 47, l->gauges.y, 122, 30};
+    bool land = (s->rotation & 1) != 0;
+    int half = land ? 56 : 60;
+    return (hub_rect_t){l->gauge_x[i] - half, l->gauges.y + 3, half * 2, 31};
 }
 
 void steam_gauge_draw(hub_canvas_t *c, unsigned i, uint32_t value)
 {
     const steam_layout_t *l = steam_layout(c->s);
+    bool land = (c->s->rotation & 1) != 0;
     int x = l->gauge_x[i], y = l->gauges.y;
+    int half = land ? 53 : 57;
     unsigned reading = value >> 8;
     char text[16];
     if (!value) snprintf(text, sizeof(text), "--");
     else if (i == 0) snprintf(text, sizeof(text), "%u.%u%%", reading / 10U, reading % 10U);
     else if (i == 1) snprintf(text, sizeof(text), "%uM", reading);
     else snprintf(text, sizeof(text), "%u.%u", reading / 10U, reading % 10U);
-    steam_engrave(c, x + 36, y + 11, text, 16, 1, 0, 0xffdfa8);
+    steam_engrave(c, x + (land ? 28 : 30), y + 11, text, 13, 1, 0, 0xf0daa8);
     if (value) {
-        int stop = x - 45 + (int)(value & 255U);
-        hub_line_aa(c, stop, y + 20, stop, y + 27, 440, 0xf6bd68);
-        hub_pixel(c, stop, y + 21, 0xffefb9);
+        int pct = (int)((value & 255U) - 1U);
+        int bar_w = (half * 2) * pct / 100;
+        if (bar_w < 2 && pct > 0) bar_w = 2;
+        uint32_t col = (i == 2) ? 0x5cc6e0 : 0xdfc286;
+        uint32_t hi  = (i == 2) ? 0xa8e6f6 : 0xfff0c8;
+        if (bar_w > 0) {
+            hub_rect(c, x - half, y + 25, bar_w, 4, col);
+            hub_line(c, x - half, y + 25, x - half + bar_w - 1, y + 25, hi);
+        }
     }
 }

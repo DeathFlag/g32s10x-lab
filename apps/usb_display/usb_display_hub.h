@@ -33,5 +33,6 @@ usb_hub_touch_route_t usb_hub_route_touch(bool down,int x,int y);
 bool usb_hub_touch(bool down, int x, int y);
 bool usb_hub_set_theme(const char *id);
 bool usb_hub_set_orb(int mode);
+uint8_t usb_hub_get_rotation(void);
 void usb_hub_print_status(void);
 #endif

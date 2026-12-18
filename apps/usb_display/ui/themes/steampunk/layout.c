@@ -4,55 +4,56 @@
 #include "materials.h"
 #include <string.h>
 
-/* Calibrated to the photographed AETHER 2.1 chassis, chronometer arbor,
- * torn top-left gear cavity, and bottom-right flywheel/crank window. */
+/* Calibrated to AETHER 5.0 Swiss Obsidian & Champagne Openworked Skeleton Chronometer:
+ *   mechanism = 10 o'clock live meshing gear cavity inside the dial
+ *   crank     = 6 o'clock grand live oscillating balance wheel / tourbillon aperture */
 static const steam_layout_t layouts[2] = {
     {
-        .clock_x = 239, .clock_y = 234, .clock_r = 190,
-        .aperture = {190, 299, 101, 63},
-        .mechanism = {14, 32, 64, 80},
-        .crank = {385, 805, 68, 28},
-        .gauges = {28, 456, 424, 34},
-        .footer_y = HUB_THEME_BUNDLE ? 788 : 782,
-        .gauge_x = {101, 240, 379}
+        .clock_x = 240, .clock_y = 224, .clock_r = 192,
+        .aperture = {189, 246, 102, 102},
+        .mechanism = {134, 143, 92, 92},
+        .crank = {189, 246, 102, 102},
+        .gauges = {26, 440, 428, 38},
+        .footer_y = 788,
+        .gauge_x = {95, 240, 385}
     },{
-        .clock_x = 212, .clock_y = 151, .clock_r = 141,
-        .aperture = {174, 195, 75, 48},
-        .mechanism = {9, 22, 64, 80},
-        .crank = {754, 440, 68, 28},
-        .gauges = {423, HUB_THEME_BUNDLE ? 118 : 148, 400, 34},
-        .title_x = 613, .title_y = 69,
-        .footer_y = 420,
-        .gauge_x = {478, 620, 752}
+        .clock_x = 218, .clock_y = 184, .clock_r = 152,
+        .aperture = {177, 201, 82, 82},
+        .mechanism = {135, 121, 72, 72},
+        .crank = {177, 201, 82, 82},
+        .gauges = {432, 94, 394, 38},
+        .title_x = 629, .title_y = 38,
+        .footer_y = 388,
+        .gauge_x = {496, 629, 762}
     }
 };
 
 static const hub_button_t buttons[2][STEAM_BUTTONS] = {
     {
-        {25, 519, 89, 50, HUB_PREV, "上一首"},
-        {128, 519, 225, 50, HUB_PLAY, "播放暂停"},
-        {366, 519, 89, 50, HUB_NEXT, "下一首"},
-        {26, 586, 99, 52, HUB_FILES, "文件管理"},
-        {137, 586, 98, 52, HUB_NOTES, "记事本"},
-        {247, 586, 98, 52, HUB_CALC, "计算器"},
-        {357, 586, 98, 52, HUB_MUSIC, "音乐空间"},
-        {27, 657, 231, 57, HUB_SETTINGS, "副屏设置"},
-        {273, 657, 181, 57, HUB_RETURN, "返回投屏"},
+        {26, 494, 102, 50, HUB_PREV, "上一首"},
+        {138, 494, 204, 50, HUB_PLAY, "播放暂停"},
+        {352, 494, 102, 50, HUB_NEXT, "下一首"},
+        {26, 556, 100, 52, HUB_FILES, "文件管理"},
+        {136, 556, 100, 52, HUB_NOTES, "记事本"},
+        {244, 556, 100, 52, HUB_CALC, "计算器"},
+        {354, 556, 100, 52, HUB_MUSIC, "音乐空间"},
+        {26, 620, 208, 56, HUB_SETTINGS, "副屏设置"},
+        {246, 620, 208, 56, HUB_RETURN, "返回投屏"},
 #if HUB_THEME_BUNDLE
-        {112, 728, 256, 42, HUB_THEME_SWITCH, "ANCHOR"}
+        {26, 690, 428, 44, HUB_THEME_SWITCH, "ANCHOR"}
 #endif
     },{
-        {422, 246, 90, 49, HUB_PREV, "上一首"},
-        {522, 246, 199, 49, HUB_PLAY, "播放暂停"},
-        {732, 246, 94, 49, HUB_NEXT, "下一首"},
-        {421, 316, 102, 60, HUB_FILES, "文件管理"},
-        {529, 316, 99, 60, HUB_NOTES, "记事本"},
-        {631, 316, 93, 60, HUB_CALC, "计算器"},
-        {733, 316, 94, 60, HUB_MUSIC, "音乐空间"},
-        {29, 316, 197, 60, HUB_SETTINGS, "副屏设置"},
-        {240, 316, 165, 60, HUB_RETURN, "返回投屏"},
+        {432, 204, 94, 50, HUB_PREV, "上一首"},
+        {536, 204, 186, 50, HUB_PLAY, "播放暂停"},
+        {732, 204, 94, 50, HUB_NEXT, "下一首"},
+        {432, 266, 92, 54, HUB_FILES, "文件管理"},
+        {532, 266, 92, 54, HUB_NOTES, "记事本"},
+        {633, 266, 92, 54, HUB_CALC, "计算器"},
+        {734, 266, 92, 54, HUB_MUSIC, "音乐空间"},
+        {28, 360, 184, 56, HUB_SETTINGS, "副屏设置"},
+        {224, 360, 184, 56, HUB_RETURN, "返回投屏"},
 #if HUB_THEME_BUNDLE
-        {506, 174, 234, 46, HUB_THEME_SWITCH, "ANCHOR"}
+        {432, 146, 394, 44, HUB_THEME_SWITCH, "ANCHOR"}
 #endif
     }
 };

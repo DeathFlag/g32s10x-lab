@@ -248,44 +248,47 @@ static void eyelet(hub_canvas_t *canvas,hand_axis_t axis,int along,int radius,bo
     }
 }
 
+/* Swiss Haute Horlogerie Faceted Champagne-Gold & Super-LumiNova Dauphine Hands. */
 static void pomme(hub_canvas_t *c,int x,int y,unsigned angle,int length,int width,bool shadow)
 {
     hand_axis_t a=hand_axis(x,y,angle);
-    int eye=length-14, r=width+3;
-    int start=(eye-r+1)*256, end=(eye+r-1)*256;
-    int shoulder=(width*256)+(shadow?130:0);
-    uint32_t base=shadow?0x3b281d:0x172e40;
-    const hub_point_q8_t stem[]={
-        hand_point(a,-14*256,-560),hand_point(a,3*256,-shoulder),
-        hand_point(a,16*256,-shoulder),hand_point(a,start,-243),
-        hand_point(a,start,243),hand_point(a,16*256,shoulder),
-        hand_point(a,3*256,shoulder),hand_point(a,-14*256,560)
+    int shoulder=(width+2)*256+(shadow?140:0);
+    int mid_len=length*20/100;
+    const hub_point_q8_t body[]={
+        hand_point(a,-16*256,-shoulder/2),
+        hand_point(a,mid_len*256,-shoulder),
+        hand_point(a,length*256,0),
+        hand_point(a,mid_len*256,shoulder),
+        hand_point(a,-16*256,shoulder/2),
     };
-    const hub_point_q8_t tip[]={
-        hand_point(a,end,-295),hand_point(a,length*256,0),hand_point(a,end,295)
-    };
-    hub_polygon_aa(c,stem,sizeof(stem)/sizeof(stem[0]),base);
-    hub_polygon_aa(c,tip,sizeof(tip)/sizeof(tip[0]),base);
-    if(!shadow){
-        int side=a.cos+a.sin>0?-1:1;
-        const hub_point_q8_t facet[]={
-            hand_point(a,-12*256,side*301),hand_point(a,4*256,side*(shoulder-72)),
-            hand_point(a,16*256,side*(shoulder-72)),hand_point(a,start,side*219),
-            hand_point(a,start,0),hand_point(a,1*256,0)
-        };
-        const hub_point_q8_t glint[]={
-            hand_point(a,end,0),hand_point(a,end,side*256),hand_point(a,length*256,0)
-        };
-        hub_polygon_aa(c,facet,sizeof(facet)/sizeof(facet[0]),0x3f7399);
-        hub_polygon_aa(c,glint,sizeof(glint)/sizeof(glint[0]),0x5f9bb8);
+    if(shadow){
+        hub_polygon_aa(c,body,sizeof(body)/sizeof(body[0]),0x04060a);
+        return;
     }
-    eyelet(c,a,eye,r*256+(shadow?105:0),false,shadow);
+    /* Two-tone Swiss Dauphine facets: dark brushed champagne on shadow side, bright gold on lit side */
+    int side=a.cos+a.sin>0?-1:1;
+    const hub_point_q8_t lit_facet[]={
+        hand_point(a,-16*256,0),
+        hand_point(a,-16*256,side*(shoulder/2)),
+        hand_point(a,mid_len*256,side*shoulder),
+        hand_point(a,length*256,0),
+    };
+    const hub_point_q8_t lume[]={
+        hand_point(a,mid_len*256,-shoulder/3),
+        hand_point(a,(length*84/100)*256,0),
+        hand_point(a,mid_len*256,shoulder/3),
+        hand_point(a,(mid_len-6)*256,0),
+    };
+    hub_polygon_aa(c,body,sizeof(body)/sizeof(body[0]),0x8b7042);
+    hub_polygon_aa(c,lit_facet,sizeof(lit_facet)/sizeof(lit_facet[0]),0xe8cb8c);
+    hub_polygon_aa(c,lume,sizeof(lume)/sizeof(lume[0]),0xf2f6fc);
 }
 
+/* Razor-thin champagne-gold sweeping seconds hand with crimson pointer tip & open counterweight. */
 static void sweep(hub_canvas_t *c,int x,int y,unsigned angle,int length,bool shadow)
 {
     hand_axis_t a=hand_axis(x,y,angle);
-    hub_point_q8_t from=hand_point(a,-19*256,0),to=hand_point(a,length*256,0);
+    hub_point_q8_t from=hand_point(a,-22*256,0),to=hand_point(a,length*256,0);
     int dx=to.x-from.x,dy=to.y-from.y;
     bool steep=abs(dy)>abs(dx);
     if(steep){
@@ -295,10 +298,10 @@ static void sweep(hub_canvas_t *c,int x,int y,unsigned angle,int length,bool sha
     if(from.x>to.x){hub_point_q8_t p=from;from=to;to=p;}
     int run=to.x-from.x;
     int slope=(to.y-from.y)*16384/run;
-    int half=(shadow?198:110)+(shadow?60:37)*abs(slope)/16384;
+    int half=(shadow?190:108)+(shadow?56:34)*abs(slope)/16384;
     steam_map_t map=steam_map(c);
-    uint16_t core=hub_color(c->s,shadow?0x3b281d:0x8b592a);
-    uint16_t gold=hub_color(c->s,shadow?0x3b281d:0xb98642);
+    uint16_t core=hub_color(c->s,shadow?0x05070b:0xc6a468);
+    uint16_t gold=hub_color(c->s,shadow?0x05070b:0xf4dea8);
     int left=hub_clampi(from.x/256,steep?c->y0:c->x0,steep?c->y1:c->x1);
     int right=hub_clampi(to.x/256+1,steep?c->y0:c->x0,steep?c->y1:c->x1);
     for(int i=left;i<right;i++){
@@ -310,6 +313,12 @@ static void sweep(hub_canvas_t *c,int x,int y,unsigned angle,int length,bool sha
             unsigned cover=(unsigned)hub_clampi(half+128-abs(d),0,256);
             if(cover)steam_put(c,&map,steep?j:i,steep?i:j,d>0?core:gold,cover);
         }
+    }
+    if(!shadow){
+        /* Crimson-lacquered precision tip (last 18% of sweep hand) */
+        hub_point_q8_t tip0=hand_point(a,(length*80/100)*256,0);
+        hub_point_q8_t tip1=hand_point(a,length*256,0);
+        hub_line_aa(c,(tip0.x+128)/256,(tip0.y+128)/256,(tip1.x+128)/256,(tip1.y+128)/256,280,0xe83b5c);
     }
     eyelet(c,a,-22,(shadow?4*256+124:4*256+34),true,shadow);
 }
@@ -334,23 +343,22 @@ void steam_clock_hands(hub_canvas_t *c,uint32_t now)
     const steam_layout_t *l=steam_layout(c->s);
     steam_clock_time_t time=steam_clock_display_time(c->s,now);
     int x=l->clock_x,y=l->clock_y,r=l->clock_r;
-    steam_engrave(c,x,y+r/5,c->s->clock_valid?(time.pm?"PM":"AM"):"UPTIME",r/14,1,0,0x584232);
     hub_canvas_t shadow=*c;
-    shadow.opacity=shadow.opacity*66/256;
+    shadow.opacity=shadow.opacity*92/256;
     pomme(&shadow,x+2,y+3,time.hour,hand_length(r,0),4,true);
     pomme(&shadow,x+2,y+3,time.minute,hand_length(r,1),3,true);
     sweep(&shadow,x+2,y+3,time.second,hand_length(r,2),true);
     pomme(c,x,y,time.hour,hand_length(r,0),4,false);
     pomme(c,x,y,time.minute,hand_length(r,1),3,false);
     sweep(c,x,y,time.second,hand_length(r,2),false);
-    hub_disk_aa(c,x+1,y+2,7*256,0x514132);
-    hub_disk_aa(c,x,y,7*256,0x926735);
-    hub_ring_aa(c,x,y,7*256,220,0xe6bf73);
-    hub_disk_aa(c,x,y,5*256,0x213343);
-    hub_ring_aa(c,x,y,3*256,230,0xe0a863);
-    hub_disk_aa(c,x,y,420,0xe2b36b);
-    hub_line_aa(c,x-3,y-5,x-5,y-3,300,0xffefb6);
-    hub_pixel(c,x-2,y-3,0xffe7b5);
+    /* Polished obsidian & champagne-gold central cannon pinion cap */
+    hub_disk_aa(c,x+1,y+2,8*256,0x06080d);
+    hub_disk_aa(c,x,y,8*256,0x9e824c);
+    hub_ring_aa(c,x,y,8*256,240,0xf4dea8);
+    hub_disk_aa(c,x,y,5*256,0x141922);
+    hub_ring_aa(c,x,y,3*256,220,0xe0c080);
+    hub_disk_aa(c,x,y,460,0xf6e6be);
+    hub_pixel(c,x-2,y-3,0xfff6dc);
 }
 
 hub_rect_t steam_clock_bounds(const hub_ui_t *s,uint32_t now)

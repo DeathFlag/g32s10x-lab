@@ -32,6 +32,7 @@ typedef struct {
     bool cpu_valid;
     bool heap_valid;
     uint8_t  mode;       /**< USB_DISPLAY_OSD_* 。 */
+    uint8_t  rotation;   /**< 屏幕旋转方向 0=0° 1=90° 2=180° 3=270°。 */
 } usb_display_osd_info_t;
 
 /**
@@ -45,6 +46,13 @@ typedef struct {
 void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
                           uint32_t w, uint32_t h,
                           const usb_display_osd_info_t *info);
+
+/**
+ * @brief 把统计信息画进一帧 YUYV (4:2:2 打包) 帧缓冲。
+ */
+void usb_display_osd_draw_yuyv(uint8_t *yuyv, uint32_t stride_bytes,
+                               uint32_t w, uint32_t h,
+                               const usb_display_osd_info_t *info);
 
 /**
  * @brief 把统计信息画进一帧 RGB565 帧缓冲（保证 AUTO / RGB565 模式下 OSD 不消失）。

@@ -435,6 +435,7 @@ void usb_hub_note_video(void)
     os_exit_critical();
 }
 bool usb_hub_video_live(void){return ui.stream_alive;}
+uint8_t usb_hub_get_rotation(void){return (uint8_t)(ui.rotation & 3U);}
 bool usb_hub_video_expired(void)
 {
     return ui.stream_alive&&(uint32_t)(sys_time_get_ms()-ui.last_video_ms)>=2500U;
@@ -607,7 +608,7 @@ static void dim_video(fb_layer_config_t *c,unsigned level)
     }
     uint8_t lut[256];
     if(c->format==FB_PIXEL_FORMAT_NV12){
-        for(unsigned i=0;i<256;i++)lut[i]=(uint8_t)(i<=16?i:16+(i-16)*level/100);
+        for(unsigned i=0;i<256;i++)lut[i]=(uint8_t)(i*level/100);
         for(unsigned y=0;y<c->height;y++){
             uint8_t *p=(uint8_t*)c->y.addr+y*c->y.stride_bytes;
             for(unsigned x=0;x<c->width;x++)p[x]=lut[p[x]];
@@ -616,6 +617,17 @@ static void dim_video(fb_layer_config_t *c,unsigned level)
         for(unsigned y=0;y<c->height/2;y++){
             uint8_t *p=(uint8_t*)c->uv.addr+y*c->uv.stride_bytes;
             for(unsigned x=0;x<c->width;x++)p[x]=lut[p[x]];
+        }
+    }else if(c->format==FB_PIXEL_FORMAT_YUV422){
+        uint8_t lut_uv[256];
+        for(unsigned i=0;i<256;i++)lut[i]=(uint8_t)(i*level/100);
+        for(int i=0;i<256;i++)lut_uv[i]=(uint8_t)(128+(i-128)*(int)level/100);
+        for(unsigned y=0;y<c->height;y++){
+            uint8_t *p=(uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes;
+            for(unsigned x=0;x<c->width;x++,p+=2){
+                p[0]=lut[p[0]];
+                p[1]=lut_uv[p[1]];
+            }
         }
     }else{
         for(unsigned i=0;i<256;i++)lut[i]=(uint8_t)(i*level/100);
@@ -632,10 +644,16 @@ static uint16_t read565(const fb_layer_config_t *c,int x,int y)
         return ((uint16_t*)((uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes))[x];
     int r,g,b;
     if(c->format==FB_PIXEL_FORMAT_NV12){
-        int yy=((uint8_t*)c->y.addr)[y*c->y.stride_bytes+x]-16;
+        int yy=((uint8_t*)c->y.addr)[y*c->y.stride_bytes+x];
         uint8_t *uv=(uint8_t*)c->uv.addr+(y/2)*c->uv.stride_bytes+(x&~1);
         int u=(int)uv[0]-128,v=(int)uv[1]-128;
-        r=clip((298*yy+409*v+128)>>8);g=clip((298*yy-100*u-208*v+128)>>8);b=clip((298*yy+516*u+128)>>8);
+        r=clip((256*yy+359*v+128)>>8);g=clip((256*yy-88*u-183*v+128)>>8);b=clip((256*yy+454*u+128)>>8);
+    }else if(c->format==FB_PIXEL_FORMAT_YUV422){
+        const uint8_t *row=(const uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes;
+        const uint8_t *pair=row+(x&~1)*2;
+        int yy=row[x*2];
+        int u=(int)pair[1]-128,v=(int)pair[3]-128;
+        r=clip((256*yy+359*v+128)>>8);g=clip((256*yy-88*u-183*v+128)>>8);b=clip((256*yy+454*u+128)>>8);
     }else{
         uint32_t v=((uint32_t*)((uint8_t*)c->rgb.addr+y*c->rgb.stride_bytes))[x];
         r=(v>>16)&255;g=(v>>8)&255;b=v&255;
@@ -684,9 +702,9 @@ static void prepare_orb(const hub_ui_t *snap,int cx,int cy,int px,int py)
             int red=(rgb>>16)&255,green=(rgb>>8)&255,blue=rgb&255;
             orb.pixels[row][x]=(orb_pixel_t){
                 .rgb=rgb,.rgb565=(uint16_t)(((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31)),
-                .y=(uint8_t)(16+(66*red+129*green+25*blue+128)/256),
-                .u=(uint8_t)(128+(-38*red-74*green+112*blue+128)/256),
-                .v=(uint8_t)(128+(112*red-94*green-18*blue+128)/256),
+                .y=(uint8_t)((77*red+150*green+29*blue+128)>>8),
+                .u=(uint8_t)(128+((-43*red-85*green+128*blue+128)>>8)),
+                .v=(uint8_t)(128+((128*red-107*green-21*blue+128)>>8)),
             };
         }
     }
@@ -727,6 +745,19 @@ static void draw_ball(fb_layer_config_t *cfg,const hub_ui_t *snap,video_overlay_
                     uv[x+1]=pixels[x-left].v;
                 }
             }
+        }else if(cfg->format==FB_PIXEL_FORMAT_YUV422){
+            uint8_t *dst=(uint8_t*)cfg->rgb.addr+y*cfg->rgb.stride_bytes;
+            for(int x=start;x<end;x++){
+                const orb_pixel_t *px_col=&pixels[x-left];
+                dst[x*2]=px_col->y;
+                if(!(x&1)&&x+1<cfg->width){
+                    dst[x*2+1]=px_col->u;
+                    dst[x*2+3]=px_col->v;
+                }else if(x==start&&x>0){
+                    dst[(x-1)*2+1]=px_col->u;
+                    dst[(x-1)*2+3]=px_col->v;
+                }
+            }
         }else if(cfg->format==FB_PIXEL_FORMAT_RGB565){
             uint16_t *dst=(uint16_t*)((uint8_t*)cfg->rgb.addr+y*cfg->rgb.stride_bytes);
             for(int x=start;x<end;x++)dst[x]=pixels[x-left].rgb565;
@@ -764,7 +795,7 @@ static void clean_patch(const fb_layer_config_t *frame,usb_display_rect_t r)
         clean_rows(y,frame->y.stride_bytes,r.width,r.height);
         clean_rows(uv,frame->uv.stride_bytes,r.width,r.height/2);
     }else{
-        unsigned bpp=frame->format==FB_PIXEL_FORMAT_RGB565?2U:4U;
+        unsigned bpp=(frame->format==FB_PIXEL_FORMAT_RGB565||frame->format==FB_PIXEL_FORMAT_YUV422)?2U:4U;
         const uint8_t *rgb=(const uint8_t *)frame->rgb.addr+(unsigned)r.y*frame->rgb.stride_bytes+r.x*bpp;
         clean_rows(rgb,frame->rgb.stride_bytes,r.width*bpp,r.height);
     }
@@ -930,19 +961,27 @@ static void copy_live_background(uint16_t *dst,const hub_ui_t *snap)
 {
     const unsigned w=480,h=854;
     if(latest.format==FB_PIXEL_FORMAT_NV12){
-        /* One luma lookup per pixel; reuse chroma terms across each 2x2 block.
-         * A 1 KiB fixed table replaces per-pixel multiplies, not a frame cache. */
-        static int32_t luma[256];static bool ready;
-        if(!ready){for(int i=0;i<256;i++)luma[i]=298*(i-16);ready=true;}
+        /* Full-range JFIF BT.601 YUV -> RGB565 matching the DPU CSC. */
         for(unsigned y=0;y<h;y+=2){
             const uint8_t *a=(const uint8_t*)latest.y.addr+y*latest.y.stride_bytes,*b=a+latest.y.stride_bytes;
             const uint8_t *uv=(const uint8_t*)latest.uv.addr+(y/2)*latest.uv.stride_bytes;
             uint16_t *out=dst+y*w,*next=out+w;
             for(unsigned x=0;x<w;x+=2){
                 int u=(int)uv[x]-128,v=(int)uv[x+1]-128;
-                int r=409*v+128,g=-100*u-208*v+128,bl=516*u+128;
-                out[x]=yuv_pixel(luma[a[x]],r,g,bl);out[x+1]=yuv_pixel(luma[a[x+1]],r,g,bl);
-                next[x]=yuv_pixel(luma[b[x]],r,g,bl);next[x+1]=yuv_pixel(luma[b[x+1]],r,g,bl);
+                int r=359*v+128,g=-88*u-183*v+128,bl=454*u+128;
+                out[x]=yuv_pixel(a[x]*256,r,g,bl);out[x+1]=yuv_pixel(a[x+1]*256,r,g,bl);
+                next[x]=yuv_pixel(b[x]*256,r,g,bl);next[x+1]=yuv_pixel(b[x+1]*256,r,g,bl);
+            }
+        }
+    }else if(latest.format==FB_PIXEL_FORMAT_YUV422){
+        for(unsigned y=0;y<h;y++){
+            const uint8_t *src=(const uint8_t*)latest.rgb.addr+y*latest.rgb.stride_bytes;
+            uint16_t *out=dst+y*w;
+            for(unsigned x=0;x<w;x+=2,src+=4){
+                int u=(int)src[1]-128,v=(int)src[3]-128;
+                int r=359*v+128,g=-88*u-183*v+128,bl=454*u+128;
+                out[x]=yuv_pixel(src[0]*256,r,g,bl);
+                out[x+1]=yuv_pixel(src[2]*256,r,g,bl);
             }
         }
     }else if(latest.format==FB_PIXEL_FORMAT_RGB565){

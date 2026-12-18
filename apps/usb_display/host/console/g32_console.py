@@ -722,12 +722,14 @@ VDD_XML_TEMPLATE = """<?xml version='1.0' encoding='utf-8'?>
     <monitors><count>1</count></monitors>
     <gpu><friendlyname>default</friendlyname></gpu>
     <global>
-        <g_refresh_rate>50</g_refresh_rate>
         <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>50</g_refresh_rate>
     </global>
     <resolutions>
         <resolution><width>480</width><height>854</height><refresh_rate>60</refresh_rate></resolution>
         <resolution><width>854</width><height>480</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>960</width><height>1708</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1708</width><height>960</height><refresh_rate>60</refresh_rate></resolution>
         <resolution><width>480</width><height>854</height><refresh_rate>50</refresh_rate></resolution>
         <resolution><width>854</width><height>480</height><refresh_rate>50</refresh_rate></resolution>
     </resolutions>
@@ -743,6 +745,33 @@ VDD_XML_TEMPLATE = """<?xml version='1.0' encoding='utf-8'?>
     </options>
 </vdd_settings>
 """
+
+
+def vdd_current_mode():
+    """Return (width, height, hz) of the active VDD display, or (0, 0, 0)."""
+    dev = find_vdd_device()
+    if not dev:
+        return 0, 0, 0
+    dm = _DEVMODE()
+    dm.dmSize = ctypes.sizeof(_DEVMODE)
+    if ctypes.windll.user32.EnumDisplaySettingsW(dev, -1, ctypes.byref(dm)):
+        return int(dm.dmPelsWidth), int(dm.dmPelsHeight), int(dm.dmDisplayFrequency)
+    return 0, 0, 0
+
+
+def vdd_has_mode(width, height, hz):
+    """Check whether VDD currently advertises (width, height, hz)."""
+    dev = find_vdd_device()
+    if not dev:
+        return False
+    dm = _DEVMODE()
+    dm.dmSize = ctypes.sizeof(_DEVMODE)
+    i = 0
+    while ctypes.windll.user32.EnumDisplaySettingsW(dev, i, ctypes.byref(dm)):
+        if dm.dmPelsWidth == width and dm.dmPelsHeight == height and dm.dmDisplayFrequency == hz:
+            return True
+        i += 1
+    return False
 
 
 def vdd_write_config():
@@ -885,7 +914,7 @@ def _resized_vdd_position(current, width, height, neighbors):
 _vdd_mode_lock = threading.Lock()
 
 
-def set_vdd_resolution(width, height, hz=50, retries=6, delay=0.35):
+def set_vdd_resolution(width, height, hz=60, retries=6, delay=0.35):
     """选取驱动支持的模式，并确认 Windows 桌面实际生效后才返回成功。"""
     with _vdd_mode_lock:
         dev = find_vdd_device()
@@ -895,13 +924,6 @@ def set_vdd_resolution(width, height, hz=50, retries=6, delay=0.35):
         current = _read_display_mode(api, dev)
         if current is None:
             return False, "枚举当前模式失败"
-        if (current.dmPelsWidth, current.dmPelsHeight) == (width, height):
-            return (True, "已经是 %dx%d" % (width, height)) if wait_vdd_size(width, height) else (
-                False, "显示模式与桌面采集区域尚未同步")
-        integrity = process_integrity_level()
-        if integrity is not None and integrity < 0x2000:
-            return False, ("当前进程为低完整性，Windows 不允许更改分辨率。"
-                           "请关闭此窗口，使用桌面「G32 副屏控制台」启动正常安装版。")
         modes = []
         index = 0
         while True:
@@ -913,6 +935,15 @@ def set_vdd_resolution(width, height, hz=50, retries=6, delay=0.35):
             index += 1
         if not modes:
             return False, "虚拟显示驱动未提供 %d×%d 模式" % (width, height)
+        has_target_hz = any(m.dmDisplayFrequency == hz for m in modes)
+        if ((current.dmPelsWidth, current.dmPelsHeight) == (width, height)
+                and (current.dmDisplayFrequency == hz or not has_target_hz)):
+            return (True, "已经是 %dx%d @ %dHz" % (width, height, current.dmDisplayFrequency)) if wait_vdd_size(width, height) else (
+                False, "显示模式与桌面采集区域尚未同步")
+        integrity = process_integrity_level()
+        if integrity is not None and integrity < 0x2000:
+            return False, ("当前进程为低完整性，Windows 不允许更改分辨率。"
+                           "请关闭此窗口，使用桌面「G32 副屏控制台」启动正常安装版。")
         mode = min(modes, key=lambda m: (abs(m.dmDisplayFrequency - hz),
                                          m.dmBitsPerPel != current.dmBitsPerPel))
         neighbors = [m for m in _enum_monitors_win32()[1:] if m.get("name") != dev]
@@ -974,7 +1005,7 @@ Write-Output 'OK:done'
 '''
 
 
-def _set_vdd_via_powershell(width, height, hz=50, timeout=90):
+def _set_vdd_via_powershell(width, height, hz=60, timeout=90):
     """用 PowerShell 改分辨率（ctypes 走不通时的兜底）。
 
     用 -EncodedCommand 传脚本，不写临时文件 —— 某些受限环境写 TEMP 会失败。
@@ -1322,8 +1353,10 @@ class JobConfig:
     touch: bool = False
     swap_bytes: bool = False
     with_cursor: bool = False
-    fast: bool = False          # 缩动用 INTER_AREA（质量）还是 INTER_LINEAR（速度）
-    jpeg_quality: int = 95      # fmt=mjpeg 时的 JPEG 质量
+    fast: bool = False          # True=INTER_LINEAR（极速）, False=INTER_AREA（高质量缩小）
+    jpeg_quality: int = 95      # fmt=mjpeg 时的 JPEG 质量（1..95；G32S107 JPEGD 在 Q>=96 QT_Y[0]=1 时纯黑 DC=-1024 会回卷变白）
+    jpeg_422: bool = True       # fmt=mjpeg 时启用 4:2:2 高色度采样（匹配板端硬件 YUYV）
+    sharpen: bool = True        # 动态微锐化（轻量 3x3 滤波，消除缩放发糊）
     osd: int = 0                # 板端 OSD 位置，0 表示关
     fill: bool = False          # 主屏模式：裁剪铺满 vs 等比加黑边
     source: str = "main"        # "main"=主屏缩放, "virtual"=虚拟屏 1:1
@@ -1507,13 +1540,52 @@ class Sender(threading.Thread):
         img[:, :, 3] = 0xFF
         return img
 
+    _CAS_CROSS = (np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+                  if np is not None else None)
+    _SHARP_KERNEL = (np.array([[0.0, -0.08, 0.0],
+                               [-0.08, 1.32, -0.08],
+                               [0.0, -0.08, 0.0]], dtype=np.float32)
+                     if np is not None else None)
+    _JPEG_SOFT_BUDGET = 220 * 1024  # 60 FPS 满帧安全码流上限，超标自动微调质量不掉帧
+
     def _encode_jpeg(self, bgr):
+        if cv2 is not None and bgr.ndim == 3 and bgr.shape[2] == 4:
+            # 转连续 3 通道 BGR，让 OpenCV SIMD 路径快约 2 倍
+            src = cv2.cvtColor(bgr, cv2.COLOR_BGRA2BGR)
+        else:
+            src = bgr[:, :, :3] if bgr.ndim == 3 and bgr.shape[2] == 4 else bgr
+        if (self.cfg.sharpen and cv2 is not None and
+                self._SHARP_KERNEL is not None and self._CAS_CROSS is not None):
+            # 整数 SIMD 局部 min/max 钳位版无振铃 CAS（~2.8 ms/帧）：
+            # 数学上限制锐化结果不越出 3x3 十字邻域 [mn, mx]，彻底消除文字/硬边白边与振铃
+            mn = cv2.erode(src, self._CAS_CROSS)
+            mx = cv2.dilate(src, self._CAS_CROSS)
+            sharp = cv2.filter2D(src, -1, self._SHARP_KERNEL)
+            src = cv2.min(cv2.max(sharp, mn), mx)
+        # G32S107 硬件 JPEGD 芯片特性：Q>=96 时亮度 DC 量化步长 QT_Y[0]=1，
+        # 纯黑块 (Y=0, DC=-1024) 会触发 Huffman DC Category 11 导致硬件累加器回卷成纯白块。
+        # 上限锁在 Q95 (QT_Y[0]=2) 可从数学上杜绝 Category 11（max |ΔDC|=1020 < 1024），同时 AC 仍为 1。
         q = max(1, min(95, int(self.cfg.jpeg_quality)))
-        params = [int(cv2.IMWRITE_JPEG_QUALITY), q]
-        ok, buf = cv2.imencode(".jpg", bgr, params)
-        if not ok:
-            raise RuntimeError("JPEG 编码失败")
-        data = buf.tobytes()
+        use_422 = bool(self.cfg.jpeg_422 and hasattr(cv2, "IMWRITE_JPEG_SAMPLING_FACTOR")
+                       and hasattr(cv2, "IMWRITE_JPEG_SAMPLING_FACTOR_422"))
+        def _enc(qual):
+            params = [int(cv2.IMWRITE_JPEG_QUALITY), int(qual)]
+            if use_422:
+                params += [int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR),
+                           int(cv2.IMWRITE_JPEG_SAMPLING_FACTOR_422)]
+            ok, buf = cv2.imencode(".jpg", src, params)
+            if not ok:
+                raise RuntimeError("JPEG 编码失败")
+            return buf.tobytes()
+
+        data = _enc(q)
+        # 极端复杂/噪点画面超出 220 KB 时静默小幅降档，稳锁 60 FPS 不丢帧
+        if len(data) > self._JPEG_SOFT_BUDGET and q > 92:
+            data = _enc(min(q - 4, 94))
+            if len(data) > 260 * 1024:
+                data = _enc(90)
+        if len(data) > JPEG_MAX_BYTES:
+            data = _enc(82)
         if len(data) > JPEG_MAX_BYTES:
             raise RuntimeError(
                 "JPEG 帧 %d 字节超过板端上限 %d，请降低质量"
@@ -1618,8 +1690,14 @@ class Sender(threading.Thread):
         if img.shape[1] == w and img.shape[0] == h:
             return img
         if cv2 is not None:
-            # INTER_AREA 是缩小场景下质量最好的插值
-            return cv2.resize(img, (w, h), interpolation=self._interp)
+            if self.cfg.fast:
+                interp = cv2.INTER_LINEAR
+            elif w < img.shape[1] or h < img.shape[0]:
+                # 缩小场景用 INTER_AREA，抗锯齿且细节最锐利
+                interp = cv2.INTER_AREA
+            else:
+                interp = cv2.INTER_CUBIC
+            return cv2.resize(img, (w, h), interpolation=interp)
         im = Image.frombuffer("RGB", (img.shape[1], img.shape[0]),
                               img.tobytes(), "raw", "BGRX", 0, 1)
         im = im.resize((w, h), Image.Resampling.BILINEAR)
@@ -1762,16 +1840,25 @@ class Sender(threading.Thread):
                     timer_hi = True
             except Exception:
                 pass
-            # 插值方式：测试图案以外才用得上
-            self._interp = cv2.INTER_AREA if self.cfg.fast else cv2.INTER_LINEAR
+            # 插值方式：fast=True 极速双线性，fast=False 缩小走 INTER_AREA
+            self._interp = cv2.INTER_LINEAR if self.cfg.fast else cv2.INTER_AREA
 
             if self.music is not None:
                 self.music.claim_video()
                 self._music_claimed = True
             self._open()
             self._configure()
-            self.log('AUTO：静止 300 ms 后补 RGB565，局部变化发送矩形' if self.cfg.fmt == "auto"
-                     else '投屏引擎：独立光标刷新，静止画面复用')
+            if self.cfg.fmt == "auto":
+                self.log('AUTO：静止 300 ms 后补 RGB565，局部变化发送矩形')
+            elif self.cfg.fmt == "mjpeg":
+                sub = "4:2:2" if self.cfg.jpeg_422 else "4:2:0"
+                sh = " + CAS 锐化" if self.cfg.sharpen else ""
+                ss = ""
+                if self.cfg.source == "virtual" and (self.cfg.source_width > 900 or self.cfg.source_height > 900):
+                    ss = " + 2× SSAA"
+                self.log(f'动态画质引擎：MJPEG {sub} Q{min(95, int(self.cfg.jpeg_quality))}{ss}{sh} · 全量程色彩')
+            else:
+                self.log('投屏引擎：独立光标刷新，静止画面复用')
 
             region = None
             if not self.cfg.test_pattern:
@@ -1947,32 +2034,29 @@ class Sender(threading.Thread):
             self.stats(0.0, 0.0, self._frames, done=True)
 
 
-# ---------- 视觉主题：舰桥战术 HUD (Anchorage Naval Bridge) ----------
-#
-# 深海钢蓝底色、黄铜罗盘高亮与战术青色读数，配套 anchorage_scene.py 使用。
-# 所有图形由代码绘制，无外部图片、版权素材或网络依赖。
+# ---------- 视觉主题：深邃曜石 × 暖香槟金（Obsidian & Champagne） ----------
 
 class TH:
-    BG0 = "#0c1721"
-    BG1 = "#09131c"
-    BG2 = "#132636"
-    BG3 = "#183044"
-    BG4 = "#1e3b52"
-    BG5 = "#284e6b"
-    LINE = "#2a4c64"
-    LINE_HI = "#5ec7d4"
-    LINE_YL = "#b5954f"
-    TXT = "#e7eff5"
-    TXT_MID = "#bdd1df"
-    TXT_DIM = "#8ba6ba"
-    TXT_OFF = "#648196"
-    YEL = "#e6c373"
-    YEL_HI = "#f4d993"
-    YEL_DK = "#9c8248"
-    RED = "#e86f52"
-    TEAL = "#5ec7d4"
-    PAPER = "#d9e4ec"
-    INK = "#0e1d2a"
+    BG0 = "#0c1016"
+    BG1 = "#090c11"
+    BG2 = "#131922"
+    BG3 = "#19222e"
+    BG4 = "#212c3b"
+    BG5 = "#2b394c"
+    LINE = "#253243"
+    LINE_HI = "#58c4dc"
+    LINE_YL = "#d8b46c"
+    TXT = "#edf2f7"
+    TXT_MID = "#b8c5d4"
+    TXT_DIM = "#7f92a6"
+    TXT_OFF = "#566778"
+    YEL = "#e4c27a"
+    YEL_HI = "#f5dc9f"
+    YEL_DK = "#9e8146"
+    RED = "#e86e5c"
+    TEAL = "#58c4dc"
+    PAPER = "#e2e8f0"
+    INK = "#0e131a"
     F_UI = "Microsoft YaHei UI"
     F_MONO = "Consolas"
     F_DISPLAY = "Bahnschrift"
@@ -2242,7 +2326,7 @@ class App:
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("THE HUB · 舰桥副屏控制台 V3 (ANCHORAGE)")
+        root.title("THE HUB · 副屏控制台 V3")
         root.geometry("1440x810")
         root.minsize(1120, 630)
         icon = os.path.join(_bundle_dir(), 'app.ico')
@@ -2284,6 +2368,9 @@ class App:
         self.v_swap = tk.BooleanVar(value=False)
         self.v_fast = tk.BooleanVar(value=False)
         self.v_fill = tk.BooleanVar(value=False)   # 主屏镜像时裁剪铺满
+        self.v_jpeg422 = tk.BooleanVar(value=True) # 4:2:2 硬件 YUYV 高色度
+        self.v_sharpen = tk.BooleanVar(value=True) # 无振铃 CAS 自适应锐化
+        self.v_ssaa = tk.BooleanVar(value=True)    # 2x 超采样虚拟屏 (1708x960 / 960x1708)
         self.v_source = tk.StringVar(value="virtual")
         self.v_osd = tk.IntVar(value=0)    # 0=关 1=左上 2=右上 3=左下 4=右下
 
@@ -2328,7 +2415,7 @@ class App:
         self.v_fps_readout=tk.StringVar(value='—')
         self.v_rate_readout=tk.StringVar(value='—')
         self.v_frame_readout=tk.StringVar(value='—')
-        self.v_latest_event=tk.StringVar(value='◆  THE HUB V3 / 等待建立副屏连接')
+        self.v_latest_event=tk.StringVar(value='◆  THE HUB V3 · 等待建立连接')
         self.hub=AnchorageScene(self.root,self,TH)
         self.hub.pack(fill='both',expand=True)
         self.lbl_preview=tk.Label(self.hub,bg=TH.BG1,bd=0)
@@ -2465,6 +2552,44 @@ class App:
         bridge.request_orb("off" if cur_on else "on")
         self.v_board_orb.set("已隐藏" if cur_on else "显示中")
         self.log("已切换板端悬浮球：%s" % ("隐藏" if cur_on else "显示"))
+
+    def _toggle_ssaa(self):
+        """主界面实时切换 2× 超采样虚拟屏，点击后立即生效。"""
+        nxt = not bool(self.v_ssaa.get())
+        self.v_ssaa.set(nxt)
+        if nxt:
+            base = (854, 480) if self.v_orient.get() == "landscape" else (480, 854)
+            hi = (base[0] * 2, base[1] * 2)
+            if not (vdd_has_mode(*hi, 60) or vdd_has_mode(*hi, 50)):
+                vdd_write_config()
+                self.log("已开启 2× 超采样（当前虚拟屏驱动尚未载入 %d×%d，请点一次「修复启用」激活）" % hi)
+            else:
+                self.log("已开启 2× 超采样（%d×%d @ 60Hz → 480×854）" % hi)
+        else:
+            self.log("已切换为 1× 原生分辨率虚拟屏")
+        self._refresh_ui()
+        if self._running:
+            self._apply_live()
+        elif self.v_source.get() == "virtual" and self.v_mode.get() == "screen":
+            threading.Thread(target=self._ensure_vdd_matches, daemon=True).start()
+
+    def _toggle_cas(self):
+        """主界面实时切换无振铃 CAS 锐化，下一帧立即生效无需重启投屏。"""
+        nxt = not bool(self.v_sharpen.get())
+        self.v_sharpen.set(nxt)
+        if self.sender is not None:
+            self.sender.cfg.sharpen = nxt
+        self.log("实时画质：CAS 锐化 → %s（下一帧立即生效）" % ("开启" if nxt else "关闭"))
+        self._refresh_ui()
+
+    def _toggle_jpeg422(self):
+        """主界面实时切换 4:2:2 YUYV / 4:2:0 NV12 色度编码，下一帧立即生效无需重启。"""
+        nxt = not bool(self.v_jpeg422.get())
+        self.v_jpeg422.set(nxt)
+        if self.sender is not None:
+            self.sender.cfg.jpeg_422 = nxt
+        self.log("实时画质：色度编码 → %s（下一帧立即生效）" % ("4:2:2 YUYV" if nxt else "4:2:0 NV12"))
+        self._refresh_ui()
 
     def _parse_vid_pid(self):
         try:
@@ -2630,7 +2755,7 @@ class App:
         ttk.Button(foot, text="修复 / 启用虚拟屏", command=self.enable_vdd).pack(side="left", padx=(0, 6))
         ttk.Button(foot, text="免驱「桌面镜像」开始",
                    command=lambda: (self._set_mode("mirror"), _finish_wizard())).pack(side="left", padx=(0, 6))
-        ttk.Button(foot, text="完成并返回舰桥", command=_finish_wizard).pack(side="right")
+        ttk.Button(foot, text="完成并返回", command=_finish_wizard).pack(side="right")
 
         self._open_dialog(w)
         self._refresh_wizard()
@@ -2803,7 +2928,7 @@ class App:
                     if old.is_alive() or not old.cap_closed:
                         self._post(lambda: finish(False, "旧投屏尚未完全停止，请稍后重试。"))
                         return
-                ok, message = (set_vdd_resolution(*want, 50) if virtual else (True, ""))
+                ok, message = (set_vdd_resolution(*want, 60) if virtual else (True, ""))
             except Exception as exc:
                 ok, message = False, "切换失败：%s" % exc
             self._post(lambda ok=ok, message=message: finish(ok, message))
@@ -2961,21 +3086,32 @@ class App:
         return self._set_layout("land_rot")
 
     def _want_vdd_size(self):
-        """当前方向需要的虚拟屏分辨率。"""
-        return (854, 480) if self.v_orient.get() == "landscape" else (480, 854)
+        """当前方向与超采样开关需要的虚拟屏分辨率（若驱动尚未注册 2× 模式则平滑回退 1×）。"""
+        base = (854, 480) if self.v_orient.get() == "landscape" else (480, 854)
+        if getattr(self, "v_ssaa", None) is not None and self.v_ssaa.get():
+            hi = (base[0] * 2, base[1] * 2)
+            if vdd_has_mode(*hi, 60) or vdd_has_mode(*hi, 50):
+                return hi
+        return base
 
     def _ensure_vdd_matches(self):
-        """真实桌面尺寸不匹配时不启动，避免旋转竖屏后补出大片黑边。"""
+        """真实桌面尺寸或刷新率不匹配时自动切到目标分辨率 @ 60Hz。"""
         if self.v_mode.get() == "test" or self.v_source.get() != "virtual":
             return True
+        base = (854, 480) if self.v_orient.get() == "landscape" else (480, 854)
         want = self._want_vdd_size()
-        if find_virtual_screen(*want, strict=True)[1] is not None:
+        if getattr(self, "v_ssaa", None) is not None and self.v_ssaa.get() and want == base:
+            vdd_write_config()
+            self.log("提示：虚拟屏尚未载入 2× 超采样分辨率 (%d×%d)，当前暂用 1×；点一次「修复虚拟屏」即可激活 2× 超采样。" % (base[0] * 2, base[1] * 2))
+        cw, ch, chz = vdd_current_mode()
+        if (cw, ch) == want and (chz >= 60 or not vdd_has_mode(*want, 60)):
             return True
-        ok, message = set_vdd_resolution(*want, 50)
-        self.log("虚拟屏 → %d×%d：%s" % (*want, message))
+        ok, message = set_vdd_resolution(*want, 60)
+        self.log("虚拟屏 → %d×%d @ 60Hz：%s" % (*want, message))
         if not ok:
             self.v_hint.set(message)
             return False
+        self._post(self.check_vdd)
         return find_virtual_screen(*want, strict=True)[1] is not None
 
     def _refresh_ui(self):
@@ -2999,11 +3135,13 @@ class App:
             b.set_selected(k == cur)
 
         if hasattr(self, "lbl_orient_note"):
+            ww, wh = self._want_vdd_size()
             if cur == "land_rot":
                 deg = int(self.v_rotate.get())
+                ss_tag = " · 2×超采样" if ww > 900 else ""
                 self.lbl_orient_note.configure(
-                    text="横屏桌面 · 854 × 480 · 旋转 %d°\n再点「横屏旋转」可切换至 %d°。" % (
-                        deg, 270 if deg == 90 else 90))
+                    text="横屏桌面 · %d × %d%s · 旋转 %d°\n再点「横屏旋转」可切换至 %d°。" % (
+                        ww, wh, ss_tag, deg, 270 if deg == 90 else 90))
             else:
                 self.lbl_orient_note.configure(text=self.LAYOUT_NOTES.get(cur, ""))
         if hasattr(self, "hub"):
@@ -3111,26 +3249,21 @@ class App:
         self.v_vdd.set("正在修复…")
         self.log("开始修复虚拟显示器…")
 
+        want = self._want_vdd_size()
         def work():
             admin = is_admin()
 
-            # --- 1) 写配置（需要管理员才能写 C:VirtualDisplayDriver）---
-            ok = False
-            msg = ""
-            if admin:
-                ok, msg = vdd_write_config()
-                self.log("写入分辨率配置：%s" % ("成功" if ok else msg))
-            else:
-                ok = False
-                msg = "需要管理员权限"
+            # --- 1) 写配置（优先 60Hz；先直接尝试写，无权限再走提权）---
+            ok, msg = vdd_write_config()
+            self.log("写入 60Hz 分辨率配置：%s" % ("成功" if ok else msg))
 
-            # --- 2) 启用设备 ---
+            # --- 2) 启用并重启设备使 60Hz XML 生效 ---
             if admin:
                 ok2, out = vdd_enable()
                 self.log("启用驱动：%s" % ("成功" if ok2 else "失败"))
                 vdd_restart()
             else:
-                # 非管理员：一次性提权，把所有需要权限的事情做完
+                # 非管理员：一次性提权，同时写入配置并重启驱动
                 self.log("需要管理员权限，正在请求提权（请点「是」）…")
                 script = (
                     "$ErrorActionPreference='SilentlyContinue'; "
@@ -3144,11 +3277,17 @@ class App:
                 launched = elevated_powershell(script)
                 if launched:
                     self.log("已发起提权请求。请在 UAC 窗口点「是」，"
-                             "然后等 6 秒再点「重新检测」。")
+                             "然后等 6 秒自动切换至 60Hz。")
+                    time.sleep(5.5)
                 else:
                     self.log("提权被取消。")
 
-            time.sleep(3.0)
+            time.sleep(1.5)
+            # --- 3) 主动把虚拟屏切换到目标分辨率 @ 60Hz ---
+            dev = find_vdd_device()
+            if dev is not None:
+                ok_hz, msg_hz = set_vdd_resolution(*want, 60)
+                self.log("应用 60Hz 模式：%s" % msg_hz)
             self._post(self.check_vdd)
 
             # 给用户明确的下一步
@@ -3249,6 +3388,8 @@ class App:
                 swap_bytes=self.v_swap.get(),
                 fast=self.v_fast.get(),
                 jpeg_quality=int(self.v_quality.get() or 95),
+                jpeg_422=bool(self.v_jpeg422.get()),
+                sharpen=bool(self.v_sharpen.get()),
                 osd=self._osd_mode(),
                 fill=bool(self.v_fill.get()),
                 source=self.v_source.get(),
@@ -3364,17 +3505,17 @@ def _selftest():
     out("")
     out("=== PowerShell 兜底单测 ===")
     try:
-        okp, msgp = _set_vdd_via_powershell(854, 480, 50)
+        okp, msgp = _set_vdd_via_powershell(854, 480, 60)
         out("  兜底切横屏: %s %s" % (okp, msgp))
     except Exception as ex:
         out("  兜底异常: %s" % ex)
 
     out("")
     out("=== 切换测试 ===")
-    ok, msg = set_vdd_resolution(854, 480, 50)
+    ok, msg = set_vdd_resolution(854, 480, 60)
     out("  切横屏: %s %s" % (ok, msg))
     time.sleep(1.5)
-    ok2, msg2 = set_vdd_resolution(480, 854, 50)
+    ok2, msg2 = set_vdd_resolution(480, 854, 60)
     out("  切竖屏: %s %s" % (ok2, msg2))
 
     out("")
@@ -3442,7 +3583,7 @@ def main():
             spec = sys.argv[i + 1].lower()
             try:
                 w, h = spec.split("x")
-                ok, msg = set_vdd_resolution(int(w), int(h), 50)
+                ok, msg = set_vdd_resolution(int(w), int(h), 60)
                 print("SETRES %s -> %s %s" % (spec, ok, msg))
                 return 0 if ok else 1
             except Exception as ex:

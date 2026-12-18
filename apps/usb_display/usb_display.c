@@ -21,6 +21,7 @@
 #include "im_time.h"
 #include "im_cache.h"
 #include "fb.h"
+#include "hal_dpu.h"
 #include "os/os.h"
 #include "usb/usb.h"
 #include "usb_display_uac_compat.h"
@@ -163,6 +164,9 @@ typedef struct {
     uint32_t nv12_stride;      /* = 对齐后的宽度 */
     uint32_t nv12_uv_offset;   /* UV 平面相对 Y 的偏移 */
     uint32_t nv12_total;       /* 一帧 NV12 总字节 */
+    uint32_t yuyv_stride;      /* YUYV 行字节数 = 对齐后宽度 * 2 */
+    uint32_t yuyv_total;       /* 一帧 YUYV 总字节 */
+    bool     last_jpeg_422;    /* 最近一帧成功解码的 JPEG 是否为 4:2:2 YUYV */
     bool     jpegd_inited;
 
     uint16_t panel_w;
@@ -424,16 +428,21 @@ static error_code_t usb_display_apply_config(void)
 
     if (usb_display_is_mjpeg() || s_ud.format == USB_DISPLAY_FMT_AUTO) {
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
-        /* JPEGD 会把宽高按 16 向上对齐成 MCU 边界，输出布局必须照它的算。
-         * 480x854 -> 480x864，stride 480，Y=414720，UV 紧随其后。 */
+        /* JPEGD 会把宽高按 MCU 边界向上对齐：
+         *   4:2:0 NV12: 16x16 对齐 -> 480x864，Y=414720，UV 紧随其后，总计 622080 B
+         *   4:2:2 YUYV: 16x8  对齐 -> 480x856，stride=960，总计 821760 B
+         * 缓冲按两者较大值分配，每帧根据 SOF0 采样因子自动选择硬件通路。 */
         uint32_t aw = usb_display_align_up(s_ud.req_w, USB_DISPLAY_JPEGD_ALIGN_W);
         uint32_t ah = usb_display_align_up(s_ud.req_h, USB_DISPLAY_JPEGD_ALIGN_H);
+        uint32_t yuyv_ah = usb_display_align_up(s_ud.req_h, 8U);
 
         stride = aw;
         s_ud.nv12_stride    = aw;
         s_ud.nv12_uv_offset = aw * ah;
         s_ud.nv12_total     = aw * ah * 3U / 2U;
-        need = s_ud.nv12_total;
+        s_ud.yuyv_stride    = aw * 2U;
+        s_ud.yuyv_total     = s_ud.yuyv_stride * yuyv_ah;
+        need = (s_ud.yuyv_total > s_ud.nv12_total) ? s_ud.yuyv_total : s_ud.nv12_total;
         if (s_ud.format == USB_DISPLAY_FMT_AUTO) {
             stride = s_ud.req_w * 2U;
             uint32_t rgb_bytes = stride * s_ud.req_h;
@@ -502,28 +511,81 @@ static error_code_t usb_display_apply_config(void)
 
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
 /**
- * @brief 把工作线程独占的码流解码到当前写缓冲（NV12）。
- * @return IM_OK 表示 fb_buf[write_idx] 已是有效 NV12 帧。
+ * @brief 快速扫描 JPEG SOF0 头，识别是否为 4:2:2 (Y=2x1, Cb=1x1, Cr=1x1) 码流。
+ *        识别到 4:2:2 走硬件 YUYV -> DPU YUV422 通路；其余走原有 4:2:0 NV12 通路。
  */
-static error_code_t usb_display_decode_mjpeg(const uint8_t *jpeg, uint32_t size)
+static bool usb_display_jpeg_is_422(const uint8_t *jpeg, uint32_t size)
+{
+    uint32_t pos = 2U;
+
+    if ((jpeg == NULL) || (size < 20U) || (jpeg[0] != 0xFFU) || (jpeg[1] != 0xD8U)) {
+        return false;
+    }
+
+    while (pos + 4U <= size) {
+        while ((pos < size) && (jpeg[pos] != 0xFFU)) {
+            pos++;
+        }
+        while ((pos < size) && (jpeg[pos] == 0xFFU)) {
+            pos++;
+        }
+        if (pos >= size) {
+            break;
+        }
+        uint8_t marker = jpeg[pos++];
+        if ((marker == 0xD9U) || (marker == 0xDAU)) {
+            break;
+        }
+        if ((marker == 0x00U) || (marker == 0x01U) ||
+            ((marker >= 0xD0U) && (marker <= 0xD8U))) {
+            continue;
+        }
+        if (pos + 2U > size) {
+            break;
+        }
+        uint32_t seg_len = ((uint32_t)jpeg[pos] << 8) | jpeg[pos + 1U];
+        if ((seg_len < 2U) || (pos + seg_len > size)) {
+            break;
+        }
+        if ((marker == 0xC0U) || (marker == 0xC1U)) {
+            if ((seg_len >= 17U) && (jpeg[pos + 7U] == 3U)) {
+                uint8_t hv0 = jpeg[pos + 9U];
+                uint8_t hv1 = jpeg[pos + 12U];
+                uint8_t hv2 = jpeg[pos + 15U];
+                return (hv0 == 0x21U) && (hv1 == 0x11U) && (hv2 == 0x11U);
+            }
+            return false;
+        }
+        pos += seg_len;
+    }
+    return false;
+}
+
+/**
+ * @brief 把工作线程独占的码流解码到当前写缓冲（4:2:2 -> YUYV 或 4:2:0 -> NV12）。
+ * @return IM_OK 表示 fb_buf[write_idx] 已是有效 YUV 帧。
+ */
+static error_code_t usb_display_decode_mjpeg(const uint8_t *jpeg, uint32_t size, bool *out_yuyv)
 {
     im_jpegd_job_t job;
     im_jpegd_frame_t frame;
     error_code_t ret;
+    bool is_422 = usb_display_jpeg_is_422(jpeg, size);
+    uint32_t expected_size = is_422 ? s_ud.yuyv_total : s_ud.nv12_total;
 
     im_jpegd_job_struct_init(&job);
-    job.out_format = HAL_JPEGD_PIX_FMT_NV12;
+    job.out_format = is_422 ? HAL_JPEGD_PIX_FMT_YUYV : HAL_JPEGD_PIX_FMT_NV12;
 
     memset(&frame, 0, sizeof(frame));
     frame.jpeg_addr    = jpeg;
     frame.jpeg_size    = size;
     frame.dst_y_addr   = s_ud.fb_buf[s_ud.write_idx];
-    frame.dst_uv_addr  = NULL;              /* 连续布局：UV 紧跟 Y */
-    frame.dst_buf_size = s_ud.nv12_total;
+    frame.dst_uv_addr  = NULL;              /* 连续布局：YUYV 单平面 / NV12 UV 紧跟 Y */
+    frame.dst_buf_size = expected_size;
 
     ret = im_jpegd_decode(&job, &frame);
     if (ret == IM_OK && (frame.width != s_ud.req_w || frame.height != s_ud.req_h ||
-                        frame.output_size != s_ud.nv12_total)) {
+                        frame.output_size != expected_size)) {
         ret = IM_ERR_INVALID_PARAM;
     }
     if (ret != IM_OK) {
@@ -531,6 +593,10 @@ static error_code_t usb_display_decode_mjpeg(const uint8_t *jpeg, uint32_t size)
         return ret;
     }
 
+    s_ud.last_jpeg_422 = is_422;
+    if (out_yuyv != NULL) {
+        *out_yuyv = is_422;
+    }
     usb_perf_add(UP_DECODED, 1U);
     return IM_OK;
 }
@@ -562,18 +628,26 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
 
     if (format == USB_DISPLAY_FMT_MJPEG) {
 #if defined(CONFIG_MIDDLEWARE_JPEGD)
+        bool is_yuyv = false;
         s_ud.rgb_slots[s_ud.write_idx].valid = false;
-        /* 先把码流解开，再按 NV12 双平面上屏。 */
+        /* 先把码流解开：4:2:2 走硬件 YUYV 打包直出，4:2:0 走 NV12 双平面直出。 */
         uint64_t decode_start = sys_time_get_us();
-        ret = usb_display_decode_mjpeg(jpeg, jpeg_size);
+        ret = usb_display_decode_mjpeg(jpeg, jpeg_size, &is_yuyv);
         usb_perf_record(UP_DECODE, sys_time_get_us() - decode_start);
         if (ret != IM_OK) return false;
-        cfg.y.addr         = s_ud.fb_buf[s_ud.write_idx];
-        cfg.y.stride_bytes = s_ud.nv12_stride;
-        cfg.uv.addr        = s_ud.fb_buf[s_ud.write_idx] + s_ud.nv12_uv_offset;
-        cfg.uv.stride_bytes = s_ud.nv12_stride;
+        if (is_yuyv) {
+            cfg.format           = FB_PIXEL_FORMAT_YUV422;
+            cfg.rgb.addr         = s_ud.fb_buf[s_ud.write_idx];
+            cfg.rgb.stride_bytes = s_ud.yuyv_stride;
+        } else {
+            cfg.format          = FB_PIXEL_FORMAT_NV12;
+            cfg.y.addr          = s_ud.fb_buf[s_ud.write_idx];
+            cfg.y.stride_bytes  = s_ud.nv12_stride;
+            cfg.uv.addr         = s_ud.fb_buf[s_ud.write_idx] + s_ud.nv12_uv_offset;
+            cfg.uv.stride_bytes = s_ud.nv12_stride;
+        }
 
-        /* OSD 直接烧在刚解出来的 Y 平面上：不占 USB 带宽，
+        /* OSD 直接烧在刚解出来的帧缓冲上：不占 USB 带宽，
          * 也不用主机配合，开关由 0x31 命令控制。 */
         uint8_t osd_mode = usb_display_get_osd();
         if (osd_mode != USB_DISPLAY_OSD_OFF) {
@@ -592,10 +666,17 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
             osd.cpu_valid = metrics.cpu_valid;
             osd.heap_valid = metrics.heap_valid;
             osd.mode     = osd_mode;
+            osd.rotation = usb_hub_get_rotation();
 
-            usb_display_osd_draw(s_ud.fb_buf[s_ud.write_idx],
-                                 s_ud.nv12_stride,
-                                 s_ud.req_w, s_ud.req_h, &osd);
+            if (is_yuyv) {
+                usb_display_osd_draw_yuyv(s_ud.fb_buf[s_ud.write_idx],
+                                          s_ud.yuyv_stride,
+                                          s_ud.req_w, s_ud.req_h, &osd);
+            } else {
+                usb_display_osd_draw(s_ud.fb_buf[s_ud.write_idx],
+                                     s_ud.nv12_stride,
+                                     s_ud.req_w, s_ud.req_h, &osd);
+            }
             usb_perf_record(UP_OSD, sys_time_get_us() - osd_start);
         }
 #else
@@ -639,6 +720,7 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
             osd.cpu_valid = metrics.cpu_valid;
             osd.heap_valid = metrics.heap_valid;
             osd.mode = osd_mode;
+            osd.rotation = usb_hub_get_rotation();
             usb_display_osd_draw_rgb565((uint16_t *)cfg.rgb.addr,
                                         cfg.rgb.stride_bytes,
                                         s_ud.req_w, s_ud.req_h, &osd);
@@ -1334,6 +1416,27 @@ static error_code_t usb_display_fb_open(void)
         return ret;
     }
 
+    /* JFIF JPEG 使用全量程 BT.601 (Y 0..255, Cb/Cr 0..255)。
+     * SDK 默认 DPU CSC 系数为 Limited-Range 增益 1.164 且 sub_y=0，会导致高光 Y>=219 裁切、
+     * 中间调偏白 +16.4%。此处改配为精确 JFIF Full-Range BT.601，零性能开销还原全动态色彩。 */
+    {
+        static const hal_dpu_csc_config_t s_jfif_full_range_csc = {
+            .mult_y  = 0x400U, /* 1.00000 * 1024 */
+            .mult_rv = 0x59CU, /* 1.40200 * 1024 */
+            .mult_gu = 0x160U, /* 0.34414 * 1024 */
+            .mult_gv = 0x2DBU, /* 0.71414 * 1024 */
+            .mult_bu = 0x717U, /* 1.77200 * 1024 */
+            .sub_y   = 0x00U,  /* full-range black = 0 */
+            .sub_uv  = 0x80U,  /* chroma centered on 128 */
+        };
+        error_code_t csc_ret = hal_dpu_config_csc(DPU, &s_jfif_full_range_csc);
+        if (csc_ret == IM_OK) {
+            IM_LOGI("usb_display: DPU CSC = JFIF Full-Range BT.601");
+        } else {
+            IM_LOGW("usb_display: DPU CSC config failed ret=%d", (int)csc_ret);
+        }
+    }
+
     /* 缓冲不在这里分配：尺寸/格式要等 PC 发来配置才知道，
      * 由 usb_display_apply_config() 惰性分配（三块）。 */
     for (uint32_t i = 0U; i < USB_DISPLAY_BUF_COUNT; i++) {
@@ -1609,10 +1712,12 @@ void usb_display_print_status(void)
     im_shell_printf("usb_display: running=%u sample=%u age_ms=%llu\r\n",
                     (unsigned)s_ud.running, (unsigned)p.sequence,
                     (unsigned long long)((sys_time_get_us() - p.at_us) / 1000U));
-    im_shell_printf("  panel=%ux%u input=%ux%u fmt=%s connect=%d osd=%u touch_rotate=%u\r\n",
+    im_shell_printf("  panel=%ux%u input=%ux%u fmt=%s jpeg=%s connect=%d osd=%u touch_rotate=%u\r\n",
                     (unsigned)s_ud.panel_w, (unsigned)s_ud.panel_h,
                     (unsigned)s_ud.req_w, (unsigned)s_ud.req_h,
-                    usb_display_format_name(s_ud.format), gadget_display_get_connect_status(),
+                    usb_display_format_name(s_ud.format),
+                    s_ud.last_jpeg_422 ? "422/yuyv" : "420/nv12",
+                    gadget_display_get_connect_status(),
                     (unsigned)usb_display_get_osd(), (unsigned)s_ud.touch_rotate);
     if (!p.osd.rates_valid) {
         im_shell_printf("  performance: waiting for first sample\r\n");

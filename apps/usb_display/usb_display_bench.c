@@ -59,7 +59,8 @@ void usb_display_bench_video(const fb_layer_config_t *frame, uint32_t sequence, 
                 sys_cache_data_invalidate_by_addr(uv, 2);
                 pixel = ((uint32_t)*luma << 16) | ((uint32_t)uv[0] << 8) | uv[1];
             } else {
-                unsigned bpp = frame->format == FB_PIXEL_FORMAT_RGB565 ? 2U : 4U;
+                unsigned bpp = (frame->format == FB_PIXEL_FORMAT_RGB565 ||
+                                frame->format == FB_PIXEL_FORMAT_YUV422) ? 2U : 4U;
                 const uint8_t *rgb = (const uint8_t *)frame->rgb.addr + y * frame->rgb.stride_bytes + x * bpp;
                 sys_cache_data_invalidate_by_addr(rgb, bpp);
                 pixel = bpp == 2U ? *(const uint16_t *)rgb : *(const uint32_t *)rgb;
