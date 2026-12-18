@@ -15,6 +15,18 @@
 
 #include <stddef.h>
 
+#ifndef GRAPHICS565_ALLOW_TRIPLE
+#if defined(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0) || defined(RATED_SPL_792_SELECTED)
+#define GRAPHICS565_ALLOW_TRIPLE 0
+#else
+#define GRAPHICS565_ALLOW_TRIPLE 1
+#endif
+#endif
+
+extern error_code_t fb_dpu_register_buffers(const lcd_panel_t *, unsigned)
+    __attribute__((weak));
+extern error_code_t hal_dpu_clock_use_mpll(bool) __attribute__((weak));
+
 static lcd_panel_t panel;
 static fb_handle_t *display;
 static im_input_handle_t *touch;
@@ -41,6 +53,8 @@ uint32_t lab_now_us(void)
 
 int lab_display_init_clocked(bool allow_triple_buffer, bool use_mpll)
 {
+    /* The rated profile defaults to two pages. Triple buffering needs a capable SDK. */
+    allow_triple_buffer = allow_triple_buffer && GRAPHICS565_ALLOW_TRIPLE;
     const lcd_tft050_v30a05t_pin_config_t pins = {
         .rst = BOARD_LCD_RST,
         .pwr = BOARD_LCD_PWREN,
@@ -52,13 +66,19 @@ int lab_display_init_clocked(bool allow_triple_buffer, bool use_mpll)
     panel.default_fb_format = FB_PIXEL_FORMAT_RGB565;
 
     if (use_mpll) {
-        if (hal_dpu_clock_use_mpll(true) != IM_OK)
+        if (!hal_dpu_clock_use_mpll || hal_dpu_clock_use_mpll(true) != IM_OK)
             return -1;
         panel.timing.pixclock_hz = 25806451U;
     }
-    const error_code_t registered = fb_dpu_register_buffers(&panel, allow_triple_buffer ? 3U : 2U);
-    if (registered != IM_OK && registered != IM_ERR_ALREADY_REGISTERED)
-        return -1;
+    if (fb_dpu_register_buffers) {
+        const error_code_t registered = fb_dpu_register_buffers(&panel, allow_triple_buffer ? 3U : 2U);
+        if (registered != IM_OK && registered != IM_ERR_ALREADY_REGISTERED)
+            return -1;
+    } else {
+        const error_code_t registered = fb_dpu_register(&panel);
+        if (registered != IM_OK && registered != IM_ERR_ALREADY_REGISTERED)
+            return -1;
+    }
     if (fb_open("fb0", &display) != IM_OK)
         return -1;
     fb_info_t info;

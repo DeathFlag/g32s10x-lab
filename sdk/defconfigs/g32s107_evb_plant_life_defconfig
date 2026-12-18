@@ -1,9 +1,9 @@
 # G32S107 触屏植物生命箱 defconfig
 #
-# 基线取 anime_gen 已验证的 APS256XXN 800MHz NAND SPL 与显示/触摸配置，
+# 基线取 anime_gen 已验证的 SFC NAND EFUSE 792 UART0 SPL 与显示/触摸配置，
 # 去掉 TNPU/音频等 plant_life 不需要的部分，加上 DFS/SD 存档所需的开关。
 CONFIG_BOARD_G32S107_EVB=y
-CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training-pad.bin"
+CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0=y
 CONFIG_SDK_OPTIMIZATION_O2=y
 CONFIG_SDK_LOG_QUEUE_DEPTH=8
 CONFIG_SDK_LOG_COMPILETIME_LEVEL=3

@@ -36,10 +36,27 @@ if rate:
         raise SystemExit("GARDEN_LCD_HZ must be an integer between 25 and 50")
     k.syms["LCD_TFT050_V30A05T_REFRESH_HZ"].set_value(rate)
 checks={"BOARD_G32S107_EVB":"y","MIDDLEWARE_LVGL_V9":"y","DFS_ELMFAT":"y",
-        "G32S10_V1_MEM_SIZE":"0x2000000",
-        "SPL_BIN_FILE":"code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training-pad.bin"}
+        "G32S10_V1_MEM_SIZE":"0x2000000"}
 for key,value in checks.items():
     assert k.syms[key].str_value==value,(key,k.syms[key].str_value,value)
+spl_option="SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0"
+spl_symbol=k.syms.get(spl_option)
+if spl_symbol is None or spl_symbol.str_value!="y":
+    raise SystemExit("SPL selection rejected: %s must be y" % spl_option)
+for key,value in {
+    "SPL_BIN_FILE":"code/soc/g32s10/spl/g32s10-spl-sfcnand-efuse-792-uart0.bin",
+    "FIRMWARE_PREPEND_SPL":"y",
+}.items():
+    symbol=k.syms.get(key)
+    if symbol is None or symbol.str_value!=value:
+        raise SystemExit("SPL configuration mismatch: %s is %r, expected %r" % (
+            key, None if symbol is None else symbol.str_value, value))
+spl_source=sdk/"code/soc/g32s10/spl/g32s10-spl-sfcnand-efuse-792-uart0.bin"
+if not spl_source.is_file():
+    raise SystemExit("Selected SPL file not found: %s" % spl_source)
+spl_bytes=spl_source.read_bytes()
+if len(spl_bytes)!=32768:
+    raise SystemExit("Selected SPL file size mismatch: %s has %d bytes, expected 32768" % (spl_source, len(spl_bytes)))
 if rate and k.syms["LCD_TFT050_V30A05T_REFRESH_HZ"].str_value!=rate:
     raise SystemExit("The panel configuration rejected GARDEN_LCD_HZ")
 k.write_config(str(sdk/".config"))
@@ -49,4 +66,24 @@ imde="$proj/tools/imde/imde.py"
 "$runner" "$imde" -C "$sdk" -B "$out/build" --no-preset -D SDK_APP_DIR=app/plant_life -D CMAKE_BUILD_TYPE=Release -D GARDEN_IMAGE_ACCEL="${GARDEN_IMAGE_ACCEL:-OFF}" \
     -D IMAGE_ACCEL_V0_SHARED_PSRAM="${IMAGE_ACCEL_V0_SHARED_PSRAM:-OFF}" configure
 "$runner" "$imde" -C "$sdk" -B "$out/build" --no-preset build
+python3 - "$sdk" "$out/build/artifacts/spl_with_zero.bin" <<'PY'
+import sys
+from pathlib import Path
+sdk=Path(sys.argv[1])
+artifact=Path(sys.argv[2])
+spl_source=sdk/"code/soc/g32s10/spl/g32s10-spl-sfcnand-efuse-792-uart0.bin"
+if not spl_source.is_file():
+    raise SystemExit("Selected SPL file not found after build: %s" % spl_source)
+spl_bytes=spl_source.read_bytes()
+if len(spl_bytes)!=32768:
+    raise SystemExit("Selected SPL file size mismatch: %s has %d bytes, expected 32768" % (spl_source, len(spl_bytes)))
+if not artifact.is_file():
+    raise SystemExit("SPL artifact not found: %s" % artifact)
+with artifact.open("rb") as handle:
+    data=handle.read()
+if len(data)<len(spl_bytes) or data[:len(spl_bytes)]!=spl_bytes:
+    raise SystemExit("SPL artifact prefix mismatch: %s does not begin with the selected SPL %s" % (artifact, spl_source))
+if len(data)<=len(spl_bytes):
+    raise SystemExit("SPL artifact has no payload after the selected SPL: %s" % artifact)
+PY
 sha256sum "$out/build/artifacts/spl_with_zero.bin"

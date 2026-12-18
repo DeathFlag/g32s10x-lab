@@ -58,6 +58,7 @@ static volatile int16_t s_touch_last_y;
 static lv_display_t *s_display;
 static uint8_t *s_direct[2];
 static int s_pending=-1;
+static int s_pan_fault;
 static unsigned s_presented, s_present_fail, s_pan_us, s_input_us, s_touch_us;
 static unsigned s_waiting_input_us, s_submitted_input_us;
 enum { SAMPLE_COUNT=128 };
@@ -76,6 +77,10 @@ static void display_worker(void *unused)
     for(;;){
         int frame=__atomic_load_n(&s_pending,__ATOMIC_ACQUIRE);
         if(frame<0){os_msleep(1U);continue;}
+        if(__atomic_load_n(&s_pan_fault,__ATOMIC_ACQUIRE)){
+            __atomic_store_n(&s_pending,-1,__ATOMIC_RELEASE);
+            continue;
+        }
         uint32_t start=garden_board_us();
         error_code_t rc=fb_pan_display(s_fb,(uint32_t)frame);
         __atomic_store_n(&s_pan_us,garden_board_us()-start,__ATOMIC_RELAXED);
@@ -97,8 +102,11 @@ static void display_worker(void *unused)
             }
             s_last_present_us=now;
             __atomic_add_fetch(&s_presented,1U,__ATOMIC_RELEASE);
-        }else __atomic_add_fetch(&s_present_fail,1U,__ATOMIC_RELAXED);
-        lv_display_flush_ready(s_display);
+            lv_display_flush_ready(s_display);
+        }else{
+            __atomic_store_n(&s_pan_fault,1,__ATOMIC_RELEASE);
+            __atomic_add_fetch(&s_present_fail,1U,__ATOMIC_RELEASE);
+        }
         __atomic_store_n(&s_pending,-1,__ATOMIC_RELEASE);
     }
 }
@@ -106,6 +114,10 @@ static void display_worker(void *unused)
 static void display_flush(lv_display_t *display,const lv_area_t *area,uint8_t *pixels)
 {
     (void)area;
+    if(__atomic_load_n(&s_pan_fault,__ATOMIC_ACQUIRE)){
+        __atomic_add_fetch(&s_present_fail,1U,__ATOMIC_RELAXED);
+        return;
+    }
     if(!lv_display_flush_is_last(display)){lv_display_flush_ready(display);return;}
     int frame=pixels==s_direct[0]?0:pixels==s_direct[1]?1:-1;
     if(frame<0 || __atomic_load_n(&s_pending,__ATOMIC_ACQUIRE)>=0){
@@ -164,7 +176,8 @@ void garden_board_touch_metrics(uint32_t *samples, uint32_t *p95, uint32_t *fram
 int garden_board_busy(void){return __atomic_load_n(&s_pending,__ATOMIC_ACQUIRE)>=0;}
 void garden_board_refresh(void)
 {
-    if(!s_display || garden_board_busy())return;
+    if(!s_display || garden_board_busy() ||
+       __atomic_load_n(&s_pan_fault,__ATOMIC_ACQUIRE))return;
     unsigned previous=garden_board_front_frame();
     unsigned start=garden_board_us();
     lv_refr_now(s_display);
@@ -257,6 +270,13 @@ int garden_board_init(void)
     lv_display_set_buffers_with_stride(s_display,s_direct[0],s_direct[1],bytes,stride,LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(s_display,display_flush);
     lv_display_set_flush_wait_cb(s_display,display_wait);
+    /* LVGL 9 依赖：lv_display_create() 成功即创建该显示的 refr_timer；
+     * lv_refr_now() 直接以该 timer 对象调用 lv_display_refr_timer()，
+     * 不经过 timer_cb，因此不能删除定时器，否则手工刷新会失效。
+     * lv_timer_pause(lv_timer_t *) 与 lv_timer_cb_t 签名一致：这里仅把
+     * 自动刷新回调换成自暂停，使 LV_EVENT_REFR_REQUEST 在同轮唤醒
+     * refr_timer 时只再次暂停而不会绕过 garden_board_refresh() 门禁。 */
+    lv_timer_set_cb(lv_display_get_refr_timer(s_display), lv_timer_pause);
     if(!os_thread_create("habitat_lcd",6144,display_worker,NULL))return -1;
     IM_LOGI("GARDEN direct RGB565 stride=%u buffers=%u",(unsigned)stride,(unsigned)s_fb_info.frame_count);
     if (board_touch_init() == IM_OK) {
@@ -425,7 +445,8 @@ int garden_board_snapshot_frame(void)
 
 int garden_board_present(void)
 {
-    if(!s_diag_pixels || garden_board_busy())return -1;
+    if(!s_diag_pixels || garden_board_busy() ||
+       __atomic_load_n(&s_pan_fault,__ATOMIC_ACQUIRE))return -1;
     unsigned frame=garden_board_front_frame()^1U;
     for(unsigned y=0;y<GARDEN_HEIGHT;y++){
         uint16_t *row=pixel_row(frame,y);
@@ -435,7 +456,12 @@ int garden_board_present(void)
         }
     }
     error_code_t rc=fb_pan_display(s_fb,frame);
+    __atomic_store_n(&s_panel_status,(int)rc,__ATOMIC_RELAXED);
     if(rc==IM_OK)__atomic_store_n(&s_panel_slot,frame,__ATOMIC_RELEASE);
+    else{
+        __atomic_store_n(&s_pan_fault,1,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&s_present_fail,1U,__ATOMIC_RELEASE);
+    }
     return (int)rc;
 }
 

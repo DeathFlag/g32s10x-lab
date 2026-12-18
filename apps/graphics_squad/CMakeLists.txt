@@ -13,7 +13,11 @@ graphics3d_link(${SDK_FIRMWARE_TARGET})
 set_source_files_properties("${graphics3d}/graphics3d.c"
     PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
 
-set(SQUAD_CLOCK_PROFILE 2 CACHE STRING "Glassline clock profile")
+if(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0)
+    set(SQUAD_CLOCK_PROFILE 0 CACHE STRING "Glassline clock profile" FORCE)
+else()
+    set(SQUAD_CLOCK_PROFILE 0 CACHE STRING "Glassline clock profile")
+endif()
 if(NOT SQUAD_CLOCK_PROFILE MATCHES "^[0-4]$")
     message(FATAL_ERROR "SQUAD_CLOCK_PROFILE must be between 0 and 4")
 endif()
@@ -68,6 +72,9 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/squad_render.c"
     PROPERTIES COMPILE_OPTIONS "-O3")
 target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE
     SQUAD_IDENTITY="${SQUAD_IDENTITY}" SQUAD_CLOCK_PROFILE=${SQUAD_CLOCK_PROFILE})
+if(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0)
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE RATED_SPL_792_SELECTED=1)
+endif()
 
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/student_art.S" PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/assets/sd-actors.lz4;${CMAKE_CURRENT_LIST_DIR}/assets/faces.rgb565;${CMAKE_CURRENT_LIST_DIR}/assets/sky.rgb565"

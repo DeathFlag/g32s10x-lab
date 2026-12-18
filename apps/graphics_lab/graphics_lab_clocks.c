@@ -6,6 +6,13 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0) || \
+    defined(RATED_SPL_792_SELECTED)
+#define LAB_SPL_792_SELECTED 1
+#else
+#define LAB_SPL_792_SELECTED 0
+#endif
+
 enum {
     CLOCK_V1_STOCK=800000000U,
     CLOCK_V1_FAST=1000000000U,
@@ -13,6 +20,10 @@ enum {
     CLOCK_V0_FAST=500000000U,
     CLOCK_PSRAM=250000000U,
     CLOCK_BUS=200000000U,
+    CLOCK_RATED_V1=792000000U,
+    CLOCK_RATED_L2=396000000U,
+    CLOCK_RATED_V0=396000000U,
+    CLOCK_RATED_BUS=198000000U,
 };
 
 struct lab_clock_set {
@@ -60,8 +71,31 @@ static int matching(const struct lab_clock_set *c,unsigned p)
            c->v0_parent==(fast_v0?HAL_CPM_ID_CLK_MPLL:HAL_CPM_ID_CLK_SCLK_A);
 }
 
+static int rated_792_domain(const struct lab_clock_set *c)
+{
+    return c->v1==CLOCK_RATED_V1 || c->l2==CLOCK_RATED_L2 ||
+           c->v0==CLOCK_RATED_V0 || c->apll==CLOCK_RATED_V1 ||
+           c->h1==CLOCK_RATED_BUS || c->h2==CLOCK_RATED_BUS;
+}
+
+static int rated_792(const struct lab_clock_set *c)
+{
+    return c->v1==CLOCK_RATED_V1 && c->l2==CLOCK_RATED_L2 &&
+           c->v0==CLOCK_RATED_V0 && c->psram==CLOCK_PSRAM &&
+           c->h1==CLOCK_RATED_BUS && c->h2==CLOCK_RATED_BUS &&
+           c->apll==CLOCK_RATED_V1 && c->mpll==CLOCK_V1_FAST &&
+           c->cpu_parent==HAL_CPM_ID_CLK_SCLK_A &&
+           c->v0_parent==HAL_CPM_ID_CLK_SCLK_A;
+}
+
 static const char *active_profile(const struct lab_clock_set *c)
 {
+    if(c->v1==CLOCK_RATED_V1 || c->l2==CLOCK_RATED_L2 ||
+       c->v0==CLOCK_RATED_V0 || c->apll==CLOCK_RATED_V1 ||
+       c->h1==CLOCK_RATED_BUS || c->h2==CLOCK_RATED_BUS)
+        return rated_792(c) ? "stock" : "unknown";
+    if(LAB_SPL_792_SELECTED)
+        return "unknown";
     for(unsigned p=0;p<sizeof(profiles)/sizeof(profiles[0]);p++)
         if(matching(c,p))return profiles[p].name;
     return "unknown";
@@ -119,7 +153,17 @@ int graphics_lab_clock_command(int argc,char **argv)
     int rc=read_clocks(&current)?-1:0;
     int rollback_rc=0;
     const char *requested=argc>1?argv[1]:"read";
-    if(!rc && argc>1){
+    if(!rc && (LAB_SPL_792_SELECTED || rated_792(&current) ||
+               rated_792_domain(&current))){
+        /* 792 rated clocks are read-only: never enter the legacy switch or
+         * rollback path. Only an exact stock verification is accepted. */
+        if(argc>1){
+            if(argc==2 && !strcmp(requested,"stock") && rated_792(&current))
+                rc=0;
+            else
+                rc=-2;
+        }
+    }else if(!rc && argc>1){
         unsigned n=sizeof(profiles)/sizeof(profiles[0]),p=0;
         for(;p<n;p++)if(!strcmp(requested,profiles[p].name))break;
         if(argc!=2 || p==n || !fixed_clocks(&current) ||

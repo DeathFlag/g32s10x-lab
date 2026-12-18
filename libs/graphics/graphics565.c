@@ -1,4 +1,5 @@
 #include "graphics565.h"
+#include "graphics565_mask.h"
 
 #include "graphics565_copy.h"
 #include "image_accel.h"
@@ -250,13 +251,6 @@ static const uint8_t *coverage(const graphics565_command_t *cmd, uint32_t x, uin
     return mask->pixels + (size_t)(y + cmd->mask_y) * mask->stride + x + cmd->mask_x;
 }
 
-static inline unsigned scale_alpha(unsigned op, unsigned a)
-{
-    /* Exact for all op in 0..32 and a in 0..255 (t <= 8287 < 65535). */
-    const unsigned t = op * a + 127U;
-    return (t + (t >> 8) + 1U) >> 8;
-}
-
 static void fill_span(uint16_t *dst, uint16_t color, uint32_t count)
 {
 #if defined(__riscv_xingenicaie) && __RISCV_FEATURE_AIE_BITS == 128
@@ -308,10 +302,7 @@ static void fill_span(uint16_t *dst, uint16_t color, uint32_t count)
 static uint16_t mix_pixel(uint16_t base, uint16_t tint, unsigned alpha)
 {
     /* Same per-channel round-down as image_accel_blend_cpu(). */
-    const unsigned inverse = 32U - alpha;
-    const unsigned rb = ((base & 0xf81fU) * inverse + (tint & 0xf81fU) * alpha) >> 5;
-    const unsigned green = ((base & 0x07e0U) * inverse + (tint & 0x07e0U) * alpha) >> 5;
-    return (uint16_t)((rb & 0xf81fU) | (green & 0x07e0U));
+    return graphics565_mix_q5(base, tint, alpha);
 }
 
 int graphics565_dim(const graphics565_surface_t *surface, unsigned scale)
@@ -401,15 +392,7 @@ static void cpu_span(const graphics565_command_t *cmd, uint32_t x, uint32_t y, u
         for (; i < count; ++i)
             dst[i] = mix_pixel(dst[i], src[i], value);
     } else {
-        const unsigned op = cmd->opacity;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint8_t a = mask[i];
-            if (!a)
-                continue;
-            const unsigned value = scale_alpha(op, a);
-            if (value)
-                dst[i] = value == 32U ? src[i] : mix_pixel(dst[i], src[i], value);
-        }
+        graphics565_mask_blend_a8(dst, src, mask, count, cmd->opacity);
     }
 }
 
@@ -467,7 +450,7 @@ static void sprite_span(const graphics565_command_t *cmd, uint32_t destination_x
     for (uint32_t i = 0; i < count; ++i) {
         const uint16_t color = *s_ptr;
         if (!keyed || color != key_color) {
-            const unsigned value = m_ptr ? scale_alpha(base_op, *m_ptr) : base_op;
+            const unsigned value = m_ptr ? graphics565_scale_alpha(base_op, *m_ptr) : base_op;
             if (value)
                 dst[i] = value == 32U ? color : mix_pixel(dst[i], color, value);
         }
@@ -554,7 +537,7 @@ static void copy_tile(const graphics565_command_t *cmd, size_t offset, uint32_t 
             if (mask) {
                 const unsigned op = cmd->opacity;
                 for (uint32_t i = 0; i < n; ++i)
-                    tile->alpha[done + i] = (uint8_t)scale_alpha(op, mask[i]);
+                    tile->alpha[done + i] = (uint8_t)graphics565_scale_alpha(op, mask[i]);
             } else {
                 memset(tile->alpha + done, cmd->opacity, n);
             }

@@ -87,7 +87,7 @@ CONFIG_SAVE_FPU_CONTEXT=y
 # aps256 SPL 已把镜像/堆上界放开到 0x82000000;这里必须用同一个 SPL,
 # 否则 SPL 会以"镜像越界"拒绝启动。
 CONFIG_FIRMWARE_PREPEND_SPL=y
-CONFIG_SPL_BIN_FILE="code/soc/g32s10/spl/spl_APS256XXN_apll800m_nand_dll_training_no_hs-pad.bin"
+CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0=y
 
 #
 # OS

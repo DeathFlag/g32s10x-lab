@@ -11,7 +11,25 @@
 #error "SQUAD_CLOCK_PROFILE must be 0, 1, 2, 3 or 4"
 #endif
 
-enum { MHZ = 1000000U, SWITCH_TIMEOUT_US = 20000U };
+#if defined(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0) || \
+    defined(RATED_SPL_792_SELECTED)
+#define SQUAD_SPL_792_SELECTED 1
+#else
+#define SQUAD_SPL_792_SELECTED 0
+#endif
+
+enum {
+    MHZ = 1000000U,
+    SWITCH_TIMEOUT_US = 20000U,
+    RATED_792_V1_HZ = 792U * MHZ,
+    RATED_792_L2_HZ = 396U * MHZ,
+    RATED_792_V0_HZ = 396U * MHZ,
+    RATED_792_BUS_HZ = 198U * MHZ,
+    RATED_792_PERIPH_HZ = 99U * MHZ,
+    RATED_792_PSRAM_HZ = 250U * MHZ,
+    RATED_792_MPLL_HZ = 1000U * MHZ,
+    RATED_792_LCD_HZ = 26400000U,
+};
 
 typedef struct {
     const char *name;
@@ -70,15 +88,74 @@ int squad_clocks_read(squad_clock_status_t *status)
     return status->v1_hz && status->l2_hz && status->v0_hz && status->sfc_hz ? 0 : -1;
 }
 
+static bool rated_792_domain(const squad_clock_status_t *status)
+{
+    return status->v1_hz == RATED_792_V1_HZ ||
+           status->l2_hz == RATED_792_L2_HZ ||
+           status->v0_hz == RATED_792_V0_HZ ||
+           status->apll_hz == RATED_792_V1_HZ ||
+           status->h1_hz == RATED_792_BUS_HZ ||
+           status->h2_hz == RATED_792_BUS_HZ ||
+           status->pclk_hz == RATED_792_PERIPH_HZ ||
+           status->hmclk_hz == RATED_792_PERIPH_HZ ||
+           status->pmclk_hz == RATED_792_PERIPH_HZ ||
+           status->sfc_hz == RATED_792_PERIPH_HZ ||
+           status->lcd_hz == RATED_792_LCD_HZ;
+}
+
+static bool rated_792_system(const squad_clock_status_t *status)
+{
+    return status->v1_hz == RATED_792_V1_HZ &&
+           status->l2_hz == RATED_792_L2_HZ &&
+           status->v0_hz == RATED_792_V0_HZ &&
+           status->apll_hz == RATED_792_V1_HZ &&
+           status->mpll_hz == RATED_792_MPLL_HZ &&
+           status->psram_hz == RATED_792_PSRAM_HZ &&
+           status->h1_hz == RATED_792_BUS_HZ &&
+           status->h2_hz == RATED_792_BUS_HZ &&
+           status->pclk_hz == RATED_792_PERIPH_HZ &&
+           status->hmclk_hz == RATED_792_PERIPH_HZ &&
+           status->pmclk_hz == RATED_792_PERIPH_HZ &&
+           /* Cold boot before the first NAND access runs SFC at SCLK_A/5
+            * (158.4 MHz); after the first access it is SCLK_A/8 (99 MHz). */
+           (status->sfc_hz == RATED_792_PERIPH_HZ ||
+            status->sfc_hz == 158400000U) &&
+           using_parent(HAL_CPM_ID_CLK_CCLK, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_CPU_V0, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_H1CLK, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_H2CLK, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_HMCLK, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_CGU_SFC, HAL_CPM_ID_CLK_SCLK_A) &&
+           using_parent(HAL_CPM_ID_CLK_SCLK_A, HAL_CPM_ID_CLK_APLL) &&
+           using_parent(HAL_CPM_ID_CLK_CGU_PSRAM, HAL_CPM_ID_CLK_MPLL);
+}
+
+static bool rated_792_lcd(const squad_clock_status_t *status)
+{
+    return status->lcd_enabled &&
+           status->lcd_hz == RATED_792_LCD_HZ &&
+           !status->lcd_mpll &&
+           using_parent(HAL_CPM_ID_CLK_CGU_LCD, HAL_CPM_ID_CLK_SCLK_A);
+}
+
 int squad_clocks_validate_panel(bool expect_mpll)
 {
     const hal_cpm_id_t parent = expect_mpll ? HAL_CPM_ID_CLK_MPLL : HAL_CPM_ID_CLK_SCLK_A;
     const uint32_t expected = expect_mpll ? 1000U * MHZ / 39U : 800U * MHZ / 31U;
     bool gate_enabled = false, clock_enabled = false;
-    return !hal_cpm_clk_is_enabled(HAL_CPM_ID_GATE_LCD, &gate_enabled) && gate_enabled &&
-           !hal_cpm_clk_is_enabled(HAL_CPM_ID_CLK_CGU_LCD, &clock_enabled) && clock_enabled &&
-           using_parent(HAL_CPM_ID_CLK_CGU_LCD, parent) && rate(HAL_CPM_ID_CLK_CGU_LCD) == expected ?
-           0 : -1;
+    squad_clock_status_t status;
+    if (hal_cpm_clk_is_enabled(HAL_CPM_ID_GATE_LCD, &gate_enabled) || !gate_enabled ||
+        hal_cpm_clk_is_enabled(HAL_CPM_ID_CLK_CGU_LCD, &clock_enabled) || !clock_enabled)
+        return -1;
+    const int read_ok = !squad_clocks_read(&status);
+    if (SQUAD_SPL_792_SELECTED || (read_ok && rated_792_domain(&status))) {
+        if (SQUAD_CLOCK_PROFILE != SQUAD_CLOCK_STOCK || expect_mpll ||
+            !read_ok || !rated_792_system(&status) || !rated_792_lcd(&status))
+            return -1;
+        return 0;
+    }
+    return using_parent(HAL_CPM_ID_CLK_CGU_LCD, parent) &&
+           rate(HAL_CPM_ID_CLK_CGU_LCD) == expected ? 0 : -1;
 }
 
 static int exact(hal_cpm_id_t id, uint32_t hz)
@@ -185,7 +262,7 @@ static int route_buses(hal_cpm_id_t h1, hal_cpm_id_t h2, hal_cpm_id_t hm, hal_cp
                        uint32_t sfc_hz)
 {
     /* These staging divisors keep the buses at or below their nominal rates
-     * while DPU and peripheral clients are still idle. */
+       while DPU and peripheral clients are still idle. */
     return route_clock(HAL_CPM_ID_CLK_H1CLK, h1, 5U, 200U * MHZ) ||
            route_h2_pclk(h2) ||
            route_clock(HAL_CPM_ID_CLK_HMCLK, hm, 10U, 100U * MHZ) ||
@@ -270,6 +347,14 @@ int squad_clocks_apply(void)
     rollback_result = 0;
     apply_result = -1;
     if (squad_clocks_read(&initial)) return apply_result=-11;
+    if (SQUAD_SPL_792_SELECTED || rated_792_domain(&initial)) {
+        /* The 792 rated system is read-only: return before any legacy switch,
+         * adjustment or rollback path can run. The LCD domain is not yet
+         * initialized here and is validated later by validate_panel(). */
+        if (!rated_792_system(&initial) || SQUAD_CLOCK_PROFILE != SQUAD_CLOCK_STOCK)
+            return apply_result = -17;
+        return apply_result = 0;
+    }
     if (initial.sfc_hz!=50U*MHZ && initial.sfc_hz!=100U*MHZ) return apply_result=-12;
     if (!fixed_domains(&initial,initial.sfc_hz)) return apply_result=-13;
     if (matches(&initial,profile)) return apply_result=0;
