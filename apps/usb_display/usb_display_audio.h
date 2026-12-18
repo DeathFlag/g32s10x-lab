@@ -3,8 +3,9 @@
 #include "im_error.h"
 #include <stdbool.h>
 #include <stdint.h>
-struct uac1_params;
-struct uac1_params *usb_display_audio_params(void);
+#include "usb_display_uac_compat.h"
+USB_DISPLAY_UAC_PARAMS;
+USB_DISPLAY_UAC_PARAMS *usb_display_audio_params(void);
 error_code_t usb_display_audio_start(void);
 /* Bounded task-context wait, before USB enumeration; failure does not stop video. */
 bool usb_display_audio_wait_ready(uint32_t timeout_ms);

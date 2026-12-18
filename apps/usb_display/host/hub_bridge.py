@@ -5,7 +5,6 @@ optional TouchInjector, while fixed button IDs are dispatched to the UI queue.
 """
 from __future__ import annotations
 import ctypes
-from hub_hid import vendor_path
 import json
 import os
 from pathlib import Path
@@ -37,6 +36,10 @@ def decode_report(raw):
             return "music_features", data[3]
         if data[2] == 0x44 and data[3] == 1:
             return "video_auto", True
+        if data[2] == 0x45 and data[3] in (0, 1):
+            return "theme", ("steampunk" if data[3] == 1 else "anchor")
+        if data[2] == 0x46 and data[3] in (0, 1):
+            return "orb", (data[3] == 0)
         if data[2] == 0x40 and data[3] <= 100:
             return "volume", data[3]
         if data[2] == 0x41 and data[3] < 60:
@@ -85,15 +88,17 @@ class ClockSync:
 
 
 class HubBridge(threading.Thread):
-    def __init__(self, hid_module, on_action, on_log, vid=0xA108, pid=0xAD13):
+    def __init__(self, hid_module, on_action, on_log, vid=0xA108, pid=0xAD13, on_state=None):
         super().__init__(name="G32-Hub-HID", daemon=True)
         self.hid = hid_module
-        self.on_action, self.log = on_action, on_log
+        self.on_action, self.log, self.on_state = on_action, on_log, on_state
         self.vid, self.pid = vid, pid
         self.stop_event = threading.Event()
         self.supported = threading.Event()
         self.video_auto = threading.Event()
         self.protocol_version = 0
+        self.active_theme = ""
+        self.orb_visible = True
         self.clock = ClockSync()
         self._status_at = 0.0
         self._rotation = 0
@@ -103,12 +108,32 @@ class HubBridge(threading.Thread):
         self._touch_queue = None
         self.music = None
         self._music_page_request = None
+        self._theme_request = None
+        self._orb_request = None
 
     def request_music_page(self, page):
         if page not in (0, 1, 2):
             raise ValueError('Invalid music page')
         with self._lock:
             self._music_page_request = page
+
+    def request_theme(self, target="toggle"):
+        mapping = {"anchor": 0, "endfield": 0, 0: 0,
+                   "steampunk": 1, "aether": 1, 1: 1,
+                   "toggle": 2, 2: 2}
+        if target not in mapping:
+            raise ValueError("Invalid theme target")
+        with self._lock:
+            self._theme_request = mapping[target]
+
+    def request_orb(self, target="toggle"):
+        mapping = {"on": 0, True: 0, 0: 0,
+                   "off": 1, False: 1, 1: 1,
+                   "toggle": 2, 2: 2}
+        if target not in mapping:
+            raise ValueError("Invalid orb target")
+        with self._lock:
+            self._orb_request = mapping[target]
 
     def set_rotation(self, degrees):
         if degrees in (0, 90, 180, 270):
@@ -130,8 +155,16 @@ class HubBridge(threading.Thread):
         with self._lock:
             page = self._music_page_request
             self._music_page_request = None
+            theme_req = self._theme_request
+            self._theme_request = None
+            orb_req = self._orb_request
+            self._orb_request = None
         if page is not None and self.protocol_version >= 3:
             self._write_control(dev, 3, page, 0, 0)
+        if theme_req is not None and self.protocol_version >= 2:
+            self._write_control(dev, 5, theme_req, 0, 0)
+        if orb_req is not None and self.protocol_version >= 2:
+            self._write_control(dev, 6, orb_req, 0, 0)
         if self.clock.due(now, mono):
             self._write_control(dev, 1, now.hour, now.minute, now.second)
             self.clock.sent(now, mono)
@@ -164,6 +197,14 @@ class HubBridge(threading.Thread):
             self.supported.set()
         elif kind == "video_auto":
             self.video_auto.set()
+        elif kind == "theme":
+            self.active_theme = payload
+            if self.on_state is not None:
+                self.on_state("theme", payload)
+        elif kind == "orb":
+            self.orb_visible = bool(payload)
+            if self.on_state is not None:
+                self.on_state("orb", bool(payload))
         elif kind == "clock_ack":
             if self.clock.acknowledge(payload):
                 self.log("THE HUB 已校准电脑时间；下次校对：%s" % self.clock.next_due.strftime("%m-%d 02:00"))
@@ -203,12 +244,13 @@ class HubBridge(threading.Thread):
         while not self.stop_event.is_set():
             dev = None
             try:
-                path = vendor_path(self.hid, self.vid, self.pid)
-                if path is None:
+                candidates = [d for d in self.hid.enumerate(self.vid, self.pid)
+                              if d.get("usage_page") in (None, 0, 0xFF00)]
+                if not candidates:
                     self.stop_event.wait(1)
                     continue
                 dev = self.hid.device()
-                dev.open_path(path)
+                dev.open_path(candidates[0]["path"])
                 self.log("THE HUB 快捷控制已连接")
                 self.clock = ClockSync()
                 self._status_at = 0.0

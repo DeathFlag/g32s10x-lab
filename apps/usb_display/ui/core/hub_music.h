@@ -6,7 +6,7 @@
 #define HUB_MUSIC_TYPE 0x70U
 #define HUB_MUSIC_LIMIT (3U*1024U*1024U)
 #define HUB_MUSIC_LINES 256U
-#define HUB_MUSIC_JPEG_LIMIT (96U*1024U)
+#define HUB_MUSIC_JPEG_LIMIT (160U*1024U)
 
 /* The RX owner serializes packet handling, decoding, rendering and release. */
 /* A failed decoder leaves the caller's RGB565 data untouched. */

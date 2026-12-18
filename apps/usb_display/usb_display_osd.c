@@ -148,78 +148,49 @@ static void osd_put_hms(char *buf, uint32_t *pos, uint32_t secs)
 
 /* ---------- 主入口 ---------- */
 
-void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
-                          uint32_t w, uint32_t h,
-                          const usb_display_osd_info_t *info)
+static bool osd_prepare_layout(uint32_t w, uint32_t h,
+                               const usb_display_osd_info_t *info,
+                               uint32_t *out_x0, uint32_t *out_y0,
+                               uint32_t *out_box_w, uint32_t *out_box_h,
+                               uint32_t *out_glyph_end)
 {
     char lines[OSD_LINES][OSD_LINE_MAX] = {{0}};
     uint32_t max_cols = 0U;
-    uint32_t box_w;
-    uint32_t box_h;
-    uint32_t x0;
-    uint32_t y0;
-    uint32_t i;
-    uint32_t pos;
+    uint32_t box_w, box_h, x0, y0, i, pos;
 
-    if ((y_plane == NULL) || (info == NULL)) {
-        return;
-    }
-    if ((info->mode == USB_DISPLAY_OSD_OFF) || (info->mode > USB_DISPLAY_OSD_MODE_MAX)) {
-        return;
-    }
-    if ((w < 120U) || (h < 90U)) {
-        return;
+    if ((info == NULL) || (info->mode == USB_DISPLAY_OSD_OFF) ||
+        (info->mode > USB_DISPLAY_OSD_MODE_MAX) || (w < 120U) || (h < 90U)) {
+        return false;
     }
 
-    /* 第一行：分辨率 + 帧率 */
     pos = 0U;
-    lines[0][0] = '\0';
-    osd_puts(lines[0], &pos, "G32 ");
+    osd_puts(lines[0], &pos, "FPS ");
+    if (info->rates_valid) osd_put_fixed1(lines[0], &pos, info->fps_x10);
+    else osd_puts(lines[0], &pos, "--");
+    osd_puts(lines[0], &pos, "  ");
     osd_putu(lines[0], &pos, info->width);
     osd_putc(lines[0], &pos, 'x');
     osd_putu(lines[0], &pos, info->height);
-    osd_putc(lines[0], &pos, ' ');
-    if (info->rates_valid) {
-        osd_put_fixed1(lines[0], &pos, info->fps_x10);
-    } else {
-        osd_puts(lines[0], &pos, "--");
-    }
-    osd_puts(lines[0], &pos, "sub/s");
 
-    /* 第二行：USB 速率 + CPU 占用 */
     pos = 0U;
-    lines[1][0] = '\0';
     osd_puts(lines[1], &pos, "USB ");
-    if (info->rates_valid) {
-        osd_put_fixed1(lines[1], &pos, info->kbps / 100U);
-    } else {
-        osd_puts(lines[1], &pos, "--");
-    }
-    osd_puts(lines[1], &pos, "MB/s V1 ");
-    if (info->cpu_valid) {
-        osd_putu(lines[1], &pos, info->cpu_x10 / 10U);
-    } else {
-        osd_puts(lines[1], &pos, "--");
-    }
+    if (info->rates_valid) osd_put_fixed1(lines[1], &pos, info->kbps / 100U);
+    else osd_puts(lines[1], &pos, "--");
+    osd_puts(lines[1], &pos, "MB/s CPU ");
+    if (info->cpu_valid) osd_putu(lines[1], &pos, info->cpu_x10 / 10U);
+    else osd_puts(lines[1], &pos, "--");
     osd_putc(lines[1], &pos, '%');
 
-    /* 第三行：堆余量 + 运行时长 */
     pos = 0U;
-    lines[2][0] = '\0';
-    osd_puts(lines[2], &pos, "heap ");
-    if (info->heap_valid) {
-        osd_putu(lines[2], &pos, info->ram_free_k);
-    } else {
-        osd_puts(lines[2], &pos, "--");
-    }
+    osd_puts(lines[2], &pos, "RAM ");
+    if (info->heap_valid) osd_putu(lines[2], &pos, info->ram_free_k);
+    else osd_puts(lines[2], &pos, "--");
     osd_puts(lines[2], &pos, "KiB ");
     osd_put_hms(lines[2], &pos, info->uptime_s);
 
     for (i = 0U; i < OSD_LINES; i++) {
         uint32_t n = osd_strlen(lines[i]);
-        if (n > max_cols) {
-            max_cols = n;
-        }
+        if (n > max_cols) max_cols = n;
     }
 
     box_w = max_cols * USB_DISPLAY_FONT_W + OSD_PAD_X * 2U + OSD_ACCENT_W;
@@ -251,7 +222,6 @@ void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
         }
         memcpy(cached_lines, lines, sizeof(lines));
         memset(mask, 0, sizeof(mask));
-        /* Preserve the legacy text clipping on narrow planes. */
         for (i = 0U; i < OSD_LINES; i++) {
             osd_text(OSD_ACCENT_W + OSD_PAD_X, OSD_PAD_Y + i * OSD_LINE_H, lines[i]);
         }
@@ -266,12 +236,48 @@ void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
                 ((box_w - OSD_ACCENT_W - OSD_PAD_X) / USB_DISPLAY_FONT_W) * USB_DISPLAY_FONT_W;
         }
     }
+    *out_x0 = x0;
+    *out_y0 = y0;
+    *out_box_w = box_w;
+    *out_box_h = box_h;
+    *out_glyph_end = glyph_end;
+    return true;
+}
+
+void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
+                          uint32_t w, uint32_t h,
+                          const usb_display_osd_info_t *info)
+{
+    uint32_t x0, y0, box_w, box_h, glyph_end;
+    if (y_plane == NULL) return;
+    if (!osd_prepare_layout(w, h, info, &x0, &y0, &box_w, &box_h, &glyph_end)) return;
     for (uint32_t row = 0; row < box_h; row++) {
         uint8_t *dst = y_plane + (y0 + row) * stride + x0;
         for (uint32_t x = 0; x < box_w; x++) {
             if (x < OSD_ACCENT_W) dst[x] = OSD_ACCENT_Y;
             else if (x < glyph_end && mask[row][x]) dst[x] = OSD_FG_Y;
             else dst[x] = dimmed[dst[x]];
+        }
+    }
+}
+
+void usb_display_osd_draw_rgb565(uint16_t *fb, uint32_t stride_bytes,
+                                 uint32_t w, uint32_t h,
+                                 const usb_display_osd_info_t *info)
+{
+    uint32_t x0, y0, box_w, box_h, glyph_end;
+    if (fb == NULL || stride_bytes < w * 2U) return;
+    if (!osd_prepare_layout(w, h, info, &x0, &y0, &box_w, &box_h, &glyph_end)) return;
+    uint32_t stride_px = stride_bytes / 2U;
+    const uint16_t bg_rgb565 = 0x10A2U;
+    const uint16_t accent_rgb565 = 0xE7EAU;
+    const uint16_t fg_rgb565 = 0xFFFFU;
+    for (uint32_t row = 0; row < box_h; row++) {
+        uint16_t *dst = fb + (y0 + row) * stride_px + x0;
+        for (uint32_t x = 0; x < box_w; x++) {
+            if (x < OSD_ACCENT_W) dst[x] = accent_rgb565;
+            else if (x < glyph_end && mask[row][x]) dst[x] = fg_rgb565;
+            else dst[x] = hub_blend(dst[x], bg_rgb565, 180U);
         }
     }
 }

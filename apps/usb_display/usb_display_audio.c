@@ -9,7 +9,8 @@
 #include "im_time.h"
 #include "os/os.h"
 #include "audio/audio.h"
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 #include "usb_display_audio.h"
 #include "usb_display_audio_pcm.h"
 #include "usb_display_spectrum.h"
@@ -152,14 +153,14 @@ static int32_t gain_target(int16_t db,bool mute)
 }
 
 static u32 rates[]={USB_AUDIO_RATE};
-static struct uac1_params params={
+static USB_DISPLAY_UAC_PARAMS params={
     .p_chmask=0x03U, .p_ssize=2U, .p_srate_num=1U, .p_srates=rates,
     .p_srate=USB_AUDIO_RATE,
     .p_feature=3U, .p_feature_callback=master_control, .start_playback_callback=playback_start,
     .stop_playback_callback=playback_stop,
     .c_chmask=0U, .c_ssize=2U, .buffer_size_ms=32U, .connect_cb=audio_connect,
 };
-struct uac1_params *usb_display_audio_params(void){return &params;}
+USB_DISPLAY_UAC_PARAMS *usb_display_audio_params(void){return &params;}
 
 static error_code_t close_stream(void)
 {
@@ -238,7 +239,7 @@ static void audio_worker(void *unused)
 
         /* Bound each drain so a busy USB source cannot monopolize the CPU. */
         for(unsigned i=0;active&&i<4;i++){
-            int n=gadget_uac1_playback_read(usb_bytes,sizeof(usb_bytes));
+            int n=USB_DISPLAY_UAC_PLAYBACK_READ(usb_bytes,sizeof(usb_bytes));
             if(n<=0){
                 if(n<0){os_enter_critical();status.read_errors++;os_exit_critical();}
                 break;

@@ -33,7 +33,7 @@ def load_theme(app, theme=None):
 
 def sources(app, data):
     app=Path(app)
-    paths=[app/'hub_ui.c',app/'ui/core/hub_state.c',app/'ui/core/hub_draw.c',app/'ui/core/hub_music.c']
+    paths=[app/'hub_ui.c',app/'ui/core/hub_state.c',app/'ui/core/hub_draw.c',app/'ui/core/hub_music.c',app/'ui/core/hub_jpeg_decode.c']
     paths += [app/'ui/themes'/member['id']/name
               for member in data.get('members',[data]) for name in member['sources']]
     paths += [app/'ui/widgets'/('hub_'+w+'.c') for w in dict.fromkeys(data['widgets'])]

@@ -13,8 +13,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 
 MAX_ASSET = 3 * 1024 * 1024
-JPEG_TARGET = 40 * 1024
-JPEG_LIMIT = 96 * 1024
+JPEG_TARGET = 110 * 1024
+JPEG_LIMIT = 156 * 1024
 HEADER = struct.Struct('<4sBBHHHI')
 STAMP = re.compile(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]')
 
@@ -199,7 +199,7 @@ def _assemble_asset(magic,dimensions,background,masks):
 def _jpeg_background(background,rotation):
     pixels=np.ascontiguousarray(np.rot90(np.clip(background,0,255).astype(np.uint8),-rotation))
     image=Image.fromarray(pixels)
-    for quality in (88,82,75,66,54,42,32):
+    for quality in (95,92,88,82,75,66,54,42):
         buffer=BytesIO()
         image.save(buffer,format='JPEG',quality=quality,subsampling=2,progressive=False)
         jpeg=buffer.getvalue()

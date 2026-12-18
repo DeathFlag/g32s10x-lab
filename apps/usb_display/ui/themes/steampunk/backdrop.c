@@ -1,13 +1,10 @@
 #include "backdrop.h"
+#include "assets/steam_photo_data.h"
+#include "ui/core/hub_jpeg_decode.h"
 #include "ui/core/hub_simd.h"
 #include "hub_theme_config.h"
 #include <string.h>
 
-enum { PANEL_W=480, PANEL_H=854, TILE_PIXELS=STEAM_TILE_W*STEAM_TILE_H, PALETTE_LIMIT=112 };
-
-/* A local palette preserves exact RGB565, including the Bayer pattern.
- * A tile whose palette costs more than its pixels uses literal RGB565.
- * Offsets are in halfwords. Indexed rows are whole multiples of four bytes. */
 #if HUB_THEME_BUNDLE
 #include "ui/hub_theme_workspace.h"
 #define backdrop hub_theme_workspace.steampunk
@@ -15,133 +12,129 @@ enum { PANEL_W=480, PANEL_H=854, TILE_PIXELS=STEAM_TILE_W*STEAM_TILE_H, PALETTE_
 static steam_backdrop_t backdrop;
 #endif
 
-static unsigned encode_tile(const uint16_t *pixels,unsigned rows,unsigned offset,steam_tile_t *tile)
+static void flip_180(uint16_t *pixels)
 {
-    uint16_t colors[PALETTE_LIMIT];
-    uint8_t slots[256],indices[TILE_PIXELS];
-    memset(slots,255,sizeof(slots));
-    unsigned count=0;
-    for(unsigned y=0;y<rows&&count<=PALETTE_LIMIT;y++){
-        const uint16_t *row=pixels+y*PANEL_W;
-        uint8_t *encoded=indices+y*STEAM_TILE_W;
-        for(unsigned x=0;x<STEAM_TILE_W;x++){
-            uint16_t v=row[x];
-            if(x>=4&&row[x-4]==v){
-                encoded[x]=encoded[x-4];
-                continue;
-            }
-            unsigned h=(((uint32_t)v*0x9e37U)>>8)&255U;
-            while(slots[h]!=255U&&colors[slots[h]]!=v)h=(h+1U)&255U;
-            if(slots[h]==255U){
-                if(count==PALETTE_LIMIT){count++;break;}
-                slots[h]=(uint8_t)count;
-                colors[count++]=v;
-            }
-            encoded[x]=slots[h];
-        }
+    uint32_t n = STEAM_PANEL_W * STEAM_PANEL_H;
+    for (uint32_t i = 0; i < n / 2U; i++) {
+        uint16_t t = pixels[i];
+        pixels[i] = pixels[n - 1U - i];
+        pixels[n - 1U - i] = t;
     }
-    unsigned bits=0;
-    while(bits<8&&(1U<<bits)<count)bits++;
-    unsigned pixels_in_tile=rows*STEAM_TILE_W;
-    unsigned size=count+pixels_in_tile*bits/16U;
-    bool literal=count>PALETTE_LIMIT||size>=pixels_in_tile;
-    if(literal)size=pixels_in_tile;
-    /* Two halfwords of padding permit the decoder's last 32-bit lookahead. */
-    if(offset+size+2U>sizeof(backdrop.background)/sizeof(backdrop.background[0]))return 0;
-    *tile=(steam_tile_t){.offset=offset,.colors=literal?0:count,.bits=bits};
-    uint16_t *out=backdrop.background+offset;
-    if(literal){
-        for(unsigned y=0;y<rows;y++)
-            hub_ui_copy_pixels(out+y*STEAM_TILE_W,pixels+y*PANEL_W,STEAM_TILE_W);
-    }else{
-        memcpy(out,colors,count*sizeof(colors[0]));
-        uint8_t *code=(uint8_t *)(out+count);
-        if(bits){
-            unsigned word=0,filled=0;
-            for(unsigned i=0;i<pixels_in_tile;i++){
-                word|=(unsigned)indices[i]<<filled;
-                filled+=bits;
-                if(filled>=8){
-                    *code++=(uint8_t)word;
-                    word>>=8;
-                    filled-=8;
-                }
-            }
-        }
-    }
-    return size;
 }
 
-unsigned steam_backdrop_save(const uint16_t *pixels)
+void steam_backdrop_reset(void)
 {
-    unsigned offset=0;
-    for(unsigned ty=0;ty<STEAM_TILE_ROWS;ty++){
-        unsigned y=ty*STEAM_TILE_H,rows=PANEL_H-y;
-        if(rows>STEAM_TILE_H)rows=STEAM_TILE_H;
-        for(unsigned tx=0;tx<STEAM_TILE_COLS;tx++){
-            unsigned words=encode_tile(pixels+y*PANEL_W+tx*STEAM_TILE_W,rows,offset,&backdrop.tiles[ty][tx]);
-            if(!words)return 0;
-            offset+=words;
-        }
-    }
-    return offset*2U;
+    backdrop.modal_rotation = -1;
 }
 
-static void decode_span(uint16_t *dst,const steam_tile_t *tile,unsigned x,unsigned y,unsigned count)
+bool steam_backdrop_decode_home(uint8_t rotation, uint16_t *dst_native)
 {
-    const uint16_t *palette=backdrop.background+tile->offset;
-    if(!tile->colors){
-        hub_ui_copy_pixels(dst,palette+y*STEAM_TILE_W+x,count);
-    }else if(tile->bits==0){
-        hub_blend_span(dst,NULL,palette[0],count,256);
-    }else{
-        unsigned bits=tile->bits,mask=(1U<<bits)-1U;
-        const uint8_t *code=(const uint8_t *)(palette+tile->colors)+y*(STEAM_TILE_W/8)*bits;
-        unsigned i=0,start=x*bits;
-        /* A four-pixel group beginning on a nibble boundary fits within
-         * 32 bits. The first and last clipped pixels use a short lookup. */
-        for(;i<count&&((x+i)&3U);i++,start+=bits){
-            const uint8_t *p=code+(start>>3);
-            unsigned word=(unsigned)p[0]|(unsigned)p[1]<<8;
-            dst[i]=palette[(word>>(start&7U))&mask];
+    const uint8_t *jpg = (rotation & 1U) ? steam_jpg_home_1 : steam_jpg_home_0;
+    uint32_t sz = (rotation & 1U) ? STEAM_JPG_HOME_1_SIZE : STEAM_JPG_HOME_0_SIZE;
+    if (!hub_jpeg_decode_480x854_rgb565(jpg, sz, dst_native)) return false;
+    /* home_1 is stored 90 CCW (matching rot=3); rot=1 and rot=2 need a 180 flip. */
+    if (rotation == 1U || rotation == 2U) flip_180(dst_native);
+    return true;
+}
+
+unsigned steam_backdrop_save(const uint16_t *src_native)
+{
+    hub_ui_copy_pixels(backdrop.home, src_native, STEAM_PANEL_W * STEAM_PANEL_H);
+    return STEAM_PANEL_W * STEAM_PANEL_H * 2U;
+}
+
+void steam_backdrop_copy(const hub_canvas_t *c, hub_rect_t native)
+{
+    if (native.w <= 0 || native.h <= 0) return;
+    int x0 = hub_clampi(native.x, 0, STEAM_PANEL_W);
+    int y0 = hub_clampi(native.y, 0, STEAM_PANEL_H);
+    int x1 = hub_clampi(native.x + native.w, 0, STEAM_PANEL_W);
+    int y1 = hub_clampi(native.y + native.h, 0, STEAM_PANEL_H);
+    if (x0 >= x1 || y0 >= y1) return;
+    uint32_t count = (uint32_t)(x1 - x0);
+    unsigned opacity = c->opacity;
+    uint8_t brightness = c->s->brightness;
+
+    if (opacity == 256U && brightness == 100U) {
+        for (int y = y0; y < y1; y++) {
+            uint32_t off = (uint32_t)y * STEAM_PANEL_W + (uint32_t)x0;
+            hub_ui_copy_pixels(c->p + off, backdrop.home + off, count);
         }
-        for(;i+3U<count;i+=4U,start+=4U*bits){
-            const uint8_t *p=code+(start>>3);
-            uint32_t word=(uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
-            word>>=start&7U;
-            dst[i]=palette[word&mask];
-            dst[i+1]=palette[(word>>bits)&mask];
-            dst[i+2]=palette[(word>>(2U*bits))&mask];
-            dst[i+3]=palette[(word>>(3U*bits))&mask];
+        return;
+    }
+    if (opacity == 256U) {
+        for (int y = y0; y < y1; y++) {
+            uint32_t off = (uint32_t)y * STEAM_PANEL_W + (uint32_t)x0;
+            hub_ui_copy_brightness(c->p + off, backdrop.home + off, count, brightness, 100U);
         }
-        for(;i<count;i++,start+=bits){
-            const uint8_t *p=code+(start>>3);
-            unsigned word=(unsigned)p[0]|(unsigned)p[1]<<8;
-            dst[i]=palette[(word>>(start&7U))&mask];
+        return;
+    }
+    uint16_t red[32], green[64], blue[32];
+    for (unsigned i = 0; i < 64U; i++) {
+        green[i] = (uint16_t)((i * brightness / 100U) << 5);
+        if (i < 32U) {
+            blue[i] = (uint16_t)(i * brightness / 100U);
+            red[i] = (uint16_t)(blue[i] << 11);
+        }
+    }
+    for (int y = y0; y < y1; y++) {
+        uint32_t off = (uint32_t)y * STEAM_PANEL_W + (uint32_t)x0;
+        const uint16_t *src = backdrop.home + off;
+        uint16_t *dst = c->p + off;
+        for (uint32_t i = 0; i < count; i++) {
+            uint16_t v = src[i];
+            if (brightness != 100U) v = red[v >> 11] | green[(v >> 5) & 63U] | blue[v & 31U];
+            dst[i] = hub_blend(dst[i], v, opacity);
         }
     }
 }
 
-void steam_backdrop_copy(const hub_canvas_t *c,hub_rect_t native)
+bool steam_backdrop_blit_modal(hub_canvas_t *c, hub_rect_t p)
 {
-    _Alignas(16) uint16_t row[PANEL_W+8];
-    bool opaque=c->opacity==256&&c->s->brightness==100;
-    uint16_t *scaled=row+(native.x&7);
-    for(int y=native.y;y<native.y+native.h;y++){
-        uint16_t *out=c->p+y*PANEL_W+native.x;
-        uint16_t *dst=opaque?out:scaled;
-        const steam_tile_t *band=backdrop.tiles[y/STEAM_TILE_H];
-        for(int x=native.x;x<native.x+native.w;){
-            unsigned tx=(unsigned)x/STEAM_TILE_W,within=(unsigned)x%STEAM_TILE_W;
-            int count=STEAM_TILE_W-(int)within,remaining=native.x+native.w-x;
-            if(count>remaining)count=remaining;
-            decode_span(dst,&band[tx],within,(unsigned)y%STEAM_TILE_H,(unsigned)count);
-            x+=count;
-            dst+=count;
-        }
-        if(!opaque){
-            hub_ui_copy_brightness(scaled,scaled,(unsigned)native.w,c->s->brightness,100);
-            hub_blend_span(out,scaled,0,(unsigned)native.w,c->opacity);
+    uint8_t rot = c->s->rotation;
+    bool land = (rot & 1U) != 0U;
+    if (backdrop.modal_rotation != (int)(rot & 1U)) {
+        const uint8_t *jpg = land ? steam_jpg_reg_1 : steam_jpg_reg_0;
+        uint32_t sz = land ? STEAM_JPG_REG_1_SIZE : STEAM_JPG_REG_0_SIZE;
+        if (!hub_jpeg_decode_480x854_rgb565(jpg, sz, backdrop.modal)) return false;
+        backdrop.modal_rotation = (int)(rot & 1U);
+    }
+
+    int x0 = p.x > c->x0 ? p.x : c->x0;
+    int x1 = p.x + p.w < c->x1 ? p.x + p.w : c->x1;
+    int y0 = p.y > c->y0 ? p.y : c->y0;
+    int y1 = p.y + p.h < c->y1 ? p.y + p.h : c->y1;
+    if (x0 >= x1 || y0 >= y1) return true;
+
+    uint16_t red[32], green[64], blue[32];
+    unsigned brightness = c->s->brightness;
+    if (brightness != 100U) {
+        for (unsigned i = 0; i < 64U; i++) {
+            green[i] = (uint16_t)((i * brightness / 100U) << 5);
+            if (i < 32U) {
+                blue[i] = (uint16_t)(i * brightness / 100U);
+                red[i] = (uint16_t)(blue[i] << 11);
+            }
         }
     }
+
+    /* Portrait reg_0 is stored unrotated at (0..415, 0..525) in modal[480*854].
+     * Landscape reg_1 was rotated 90 CCW (560x380 -> 380x560): logical (lx, ly)
+     * sits at source (mx = ly, my = 559 - lx) inside modal[480*854]. */
+    for (int y = y0; y < y1; y++) {
+        int ly = y - p.y;
+        for (int x = x0; x < x1; x++) {
+            int lx = x - p.x;
+            int mx = land ? ly : lx;
+            int my = land ? (STEAM_REG_L_W - 1 - lx) : ly;
+            if (mx < 0 || mx >= STEAM_PANEL_W || my < 0 || my >= STEAM_PANEL_H) continue;
+            uint16_t v = backdrop.modal[my * STEAM_PANEL_W + mx];
+            if (brightness != 100U) v = red[v >> 11] | green[(v >> 5) & 63U] | blue[v & 31U];
+            int px, py;
+            hub_ui_to_panel(c->s, x, y, &px, &py);
+            uint16_t *dst = c->p + py * c->s->panel_w + px;
+            *dst = (c->opacity == 256U) ? v : hub_blend(*dst, v, c->opacity);
+        }
+    }
+    return true;
 }

@@ -7,9 +7,10 @@ def run(src,sdk):
     from theme_manifest import load_theme,sources
     cmake=sdk/'tools/cmake/linux/cmake-3.28.6-linux-x86_64/bin/cmake'
     with tempfile.TemporaryDirectory(prefix='g32_theme_select_') as directory:
-        temp=Path(directory);app=temp/'app'
+        temp=Path(directory);app=temp/'app/usb_display'
+        shutil.copytree(sdk/'code/middleware/graphics/include',temp/'code/middleware/graphics/include')
         shutil.copytree(src,app,ignore=shutil.ignore_patterns('hub_tests','perf_tests','__pycache__'))
-        (temp/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.28)\nproject(theme_probe C)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nset(SDK_FIRMWARE_TARGET theme_probe)\nadd_library(theme_probe STATIC "${CMAKE_CURRENT_SOURCE_DIR}/app/hub_ui.c")\ninclude("${CMAKE_CURRENT_SOURCE_DIR}/app/ui/theme_build.cmake")\n')
+        (temp/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.28)\nproject(theme_probe C)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nset(SDK_FIRMWARE_TARGET theme_probe)\nadd_library(theme_probe STATIC "${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/hub_ui.c")\ninclude("${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/ui/theme_build.cmake")\n')
         build=temp/'build'
         def configure(theme,success=True):
             result=subprocess.run([str(cmake),'-S',str(temp),'-B',str(build),'-DHUB_THEME='+theme],capture_output=True,text=True)

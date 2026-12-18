@@ -80,11 +80,22 @@ static int usb_display_cmd(int argc, char *argv[], void *user_ctx)
     } else if (strcmp(sub, "bench") == 0) {
         return usb_display_bench_command(argc - 2, argv + 2);
 #endif
+    } else if (strcmp(sub, "theme") == 0) {
+        const char *id = (argc >= 3) ? argv[2] : "toggle";
+        bool ok = usb_hub_set_theme(id);
+        im_shell_printf("usb_display theme: %s %s\r\n", id, ok ? "ok" : "failed");
+        if (!ok) return -1;
+    } else if (strcmp(sub, "orb") == 0) {
+        const char *v = (argc >= 3) ? argv[2] : "toggle";
+        int mode = strcmp(v, "on") == 0 ? 0 : strcmp(v, "off") == 0 ? 1 : 2;
+        bool ok = usb_hub_set_orb(mode);
+        im_shell_printf("usb_display orb: %s %s\r\n", v, ok ? "ok" : "failed");
+        if (!ok) return -1;
     } else if (strcmp(sub, "status") == 0) {
         usb_display_print_status();
         usb_hub_print_status();
     } else {
-        im_shell_printf("usage: usb_display [start|stop|restart|status|perf|osd on|off|0-4]\r\n");
+        im_shell_printf("usage: usb_display [start|stop|restart|status|perf|osd on|off|0-4|theme anchor|steampunk|toggle|orb on|off|toggle]\r\n");
         return -1;
     }
 

@@ -23,7 +23,8 @@
 #include "fb.h"
 #include "os/os.h"
 #include "usb/usb.h"
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 #include "im_shell.h"
 
 #include "usb_display.h"
@@ -619,6 +620,34 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
                                    &s_ud.rgb_slots[s_ud.write_idx], patch);
     } else {
         hidden = usb_hub_video(&cfg);
+    }
+    if (format == USB_DISPLAY_FMT_RGB565) {
+        uint8_t osd_mode = usb_display_get_osd();
+        if (osd_mode != USB_DISPLAY_OSD_OFF) {
+            usb_display_osd_info_t osd;
+            usb_perf_osd_t metrics;
+            uint64_t osd_start = sys_time_get_us();
+            usb_perf_osd(&metrics);
+            osd.width = (uint16_t)s_ud.req_w;
+            osd.height = (uint16_t)s_ud.req_h;
+            osd.fps_x10 = metrics.submit_fps_x10;
+            osd.kbps = metrics.payload_bytes_s / 1000U;
+            osd.cpu_x10 = metrics.cpu_busy_x10;
+            osd.ram_free_k = metrics.heap_free / 1024U;
+            osd.uptime_s = metrics.uptime_s;
+            osd.rates_valid = metrics.rates_valid;
+            osd.cpu_valid = metrics.cpu_valid;
+            osd.heap_valid = metrics.heap_valid;
+            osd.mode = osd_mode;
+            usb_display_osd_draw_rgb565((uint16_t *)cfg.rgb.addr,
+                                        cfg.rgb.stride_bytes,
+                                        s_ud.req_w, s_ud.req_h, &osd);
+            /* Force next AUTO partial rect on this slot to refresh from clean rgb_base. */
+            if (s_ud.format == USB_DISPLAY_FMT_AUTO) {
+                s_ud.rgb_slots[s_ud.write_idx].valid = false;
+            }
+            usb_perf_record(UP_OSD, sys_time_get_us() - osd_start);
+        }
     }
     /* The link may have disappeared during JPEGD or composition. */
     if (!usb_display_live()) return false;

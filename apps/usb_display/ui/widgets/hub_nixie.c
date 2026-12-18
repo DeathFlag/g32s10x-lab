@@ -73,15 +73,15 @@ static void nixie_expand(const nixie_layout_t *layout,uint16_t *dst,
             continue;
         }
         int x=0;
-#ifdef HUB_DRAW_VECTOR
+#ifdef GRAPHICS565_PIXEL_VECTOR
         for(;x+8<=layout->w;x+=8){
             _Alignas(16) uint16_t a[8],b[8];
             for(int lane=0;lane<8;lane++,pos+=layout->dx){
                 a[lane]=palette[old[pos]];
                 b[lane]=palette[target[pos]];
             }
-            *(hub_vec16_t *)(dst+x)=hub_vector_blend(*(const hub_vec16_t *)a,
-                                                    *(const hub_vec16_t *)b,alpha/8);
+            *(graphics565_u16x8_t *)(dst+x)=graphics565_mix_uniform8_q5(
+                *(const graphics565_u16x8_t *)a,*(const graphics565_u16x8_t *)b,alpha/8);
         }
 #endif
         for(;x<layout->w;x++,pos+=layout->dx)dst[x]=hub_blend(palette[old[pos]],palette[target[pos]],alpha);
@@ -123,29 +123,6 @@ static void nixie_prepare(const hub_ui_t *s,uint32_t now)
     nixie_cache.valid=true;
 }
 
-static void nixie_span(uint16_t *dst,const uint16_t *src,const uint16_t *mask,int count,unsigned opacity)
-{
-#ifdef HUB_DRAW_VECTOR
-    while(count>=8){
-        hub_vec16_t weights,pixels,under;
-        /* A clipped sprite and its destination can have different alignment.
-         * Loads stay inside the clipped row, even for an unaligned viewport. */
-        __builtin_memcpy(&weights,mask,16);
-        if(opacity!=256)weights=(weights*hub_splat16(opacity))>>8;
-        weights=(weights+4)>>3;
-        __builtin_memcpy(&pixels,src,16);
-        __builtin_memcpy(&under,dst,16);
-        pixels=hub_vector_blend_lanes(under,pixels,weights);
-        __builtin_memcpy(dst,&pixels,16);
-        count-=8;
-        dst+=8;
-        src+=8;
-        mask+=8;
-    }
-#endif
-    for(int i=0;i<count;i++)if(mask[i])dst[i]=hub_blend(dst[i],src[i],mask[i]*opacity/256);
-}
-
 static void nixie_cell(hub_canvas_t *c,int x,int y,const uint16_t *src)
 {
     int x0=x<c->x0?c->x0:x,y0=y<c->y0?c->y0:y;
@@ -163,8 +140,8 @@ static void nixie_cell(hub_canvas_t *c,int x,int y,const uint16_t *src)
     int stride=NIXIE_ROW(layouts[c->s->rotation&3].w);
     for(int row=top;row<=bottom;row++){
         int offset=(row-oy)*stride+left-ox;
-        nixie_span(c->p+row*c->s->panel_w+left,src+offset,nixie_cache.mask+offset,
-                   right-left+1,c->opacity);
+        graphics565_mask_blend_q8(c->p+row*c->s->panel_w+left,src+offset,
+                                  nixie_cache.mask+offset,right-left+1,c->opacity);
     }
 }
 void hub_nixie_draw(hub_canvas_t *c,int cx,int cy,uint32_t now,uint32_t muted,uint32_t accent)

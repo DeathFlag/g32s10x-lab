@@ -29,7 +29,7 @@ if(HUB_SELECTED_THEME STREQUAL "bundle")
     set(_hub_members steampunk endfield)
 endif()
 
-set(HUB_UI_SOURCES "${HUB_APP_DIR}/ui/core/hub_state.c" "${HUB_APP_DIR}/ui/core/hub_draw.c" "${HUB_APP_DIR}/ui/core/hub_music.c")
+set(HUB_UI_SOURCES "${HUB_APP_DIR}/ui/core/hub_state.c" "${HUB_APP_DIR}/ui/core/hub_draw.c" "${HUB_APP_DIR}/ui/core/hub_music.c" "${HUB_APP_DIR}/ui/core/hub_jpeg_decode.c")
 foreach(_hub_member IN LISTS _hub_members)
     set(_hub_dir "${HUB_APP_DIR}/ui/themes/${_hub_member}")
     if(NOT EXISTS "${_hub_dir}/theme.json")

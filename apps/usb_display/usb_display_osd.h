@@ -46,4 +46,11 @@ void usb_display_osd_draw(uint8_t *y_plane, uint32_t stride,
                           uint32_t w, uint32_t h,
                           const usb_display_osd_info_t *info);
 
+/**
+ * @brief 把统计信息画进一帧 RGB565 帧缓冲（保证 AUTO / RGB565 模式下 OSD 不消失）。
+ */
+void usb_display_osd_draw_rgb565(uint16_t *fb, uint32_t stride_bytes,
+                                 uint32_t w, uint32_t h,
+                                 const usb_display_osd_info_t *info);
+
 #endif /* USB_DISPLAY_OSD_H */

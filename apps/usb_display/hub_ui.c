@@ -13,8 +13,8 @@ const hub_theme_ops_t *hub_theme_active=HUB_DEFAULT_THEME;
 
 const hub_theme_ops_t *hub_theme_find(const char *id)
 {
-    if(strcmp(id,steampunk_ops.info->id)==0)return &steampunk_ops;
-    if(strcmp(id,endfield_ops.info->id)==0)return &endfield_ops;
+    if(strcmp(id,steampunk_ops.info->id)==0||strcmp(id,"aether")==0)return &steampunk_ops;
+    if(strcmp(id,endfield_ops.info->id)==0||strcmp(id,"endfield")==0)return &endfield_ops;
     return NULL;
 }
 

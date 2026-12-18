@@ -28,7 +28,8 @@
 #include "usb_display.h"
 #include "usb_display_hub.h"
 #include "usb_display_input.h"
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 
 #if defined(CONFIG_DEVICE_TOUCH_GT9XX)
 

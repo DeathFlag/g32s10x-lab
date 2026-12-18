@@ -7,7 +7,8 @@
  */
 #include <stdint.h>
 
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 
 /* LNX 1920x1080，单块 128 字节，checksum = 0xce。 */
 static const uint8_t s_display_edid_blob[128] = {

@@ -1,0 +1,13 @@
+# THE HUB V3 PC Console (Anchorage Bridge) runtime & build dependencies
+pyusb>=1.2.1
+libusb-package>=1.0.26
+hidapi>=0.14.0
+numpy>=1.26.0
+Pillow>=10.0.0
+opencv-python-headless>=4.9.0
+mss>=9.0.1
+bettercam>=1.0.0
+comtypes>=1.4.0
+
+# Optional: only needed to build the standalone single-file .exe
+pyinstaller>=6.10.0

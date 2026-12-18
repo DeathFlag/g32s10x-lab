@@ -1,10 +1,12 @@
 """Music-space service. Owns data processing; shares one USB writer with Sender."""
 from __future__ import annotations
 import json
+import os
 from pathlib import Path
 import queue
 import struct
 import subprocess
+import sys
 import threading
 import time
 import numpy as np
@@ -63,7 +65,10 @@ class Spectrum:
         except (OSError,ValueError):pass
 
     def run(self):
-        helper=Path(__file__).with_name('G32MusicCapture.exe')
+        bundle_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+        helper = bundle_root / 'G32MusicCapture.exe'
+        if not helper.is_file():
+            helper = Path(sys.executable).with_name('G32MusicCapture.exe')
         while not self.stopped.is_set():
             if not self.active.wait(.2):continue
             pid=self.process_id()
@@ -114,13 +119,20 @@ class MusicService:
         self._transfer=0;self._iterator=None;self._using_jpeg=False;self._jpeg_attempted=False
         self._transfer_bytes=0
         self._retry_build=0.;self._last_status=0.;self._ack_deadline=0.;self._build_key=None;self._sent_key=None
-        self.config_path=Path(__file__).with_name('hub_music.json')
+        if getattr(sys, 'frozen', False):
+            cfg_dir = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'G32_Console'
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            self.config_path = cfg_dir / 'hub_music.json'
+        else:
+            self.config_path = Path(__file__).with_name('hub_music.json')
         try:self.config=json.loads(self.config_path.read_text(encoding='utf-8'))
         except (OSError,ValueError):self.config={}
         try:
             self.offset=int(max(-5000,min(5000,float(self.config.get('offset_ms',0)))))
             self.opacity=float(max(.15,min(.75,float(self.config.get('background_opacity',.5)))))
-        except (ValueError,TypeError,AttributeError):self.config={};self.offset=0;self.opacity=.5
+            self.prefer_lossless=bool(self.config.get('prefer_lossless',False))
+        except (ValueError,TypeError,AttributeError):
+            self.config={};self.offset=0;self.opacity=.5;self.prefer_lossless=False
         self._audio_pid=0
         self.spectrum=Spectrum(self._capture_spectrum,self.stop,lambda:self._audio_pid);self.jobs=queue.Queue(maxsize=1)
         self.threads=[threading.Thread(target=f,name=n,daemon=True) for f,n in (
@@ -187,11 +199,17 @@ class MusicService:
         if self._waiting_ack:return '素材已发送，等待副屏确认'
         return '正在传输封面和歌词：%d%%'%min(100,self.sent_bytes*100//(self._transfer_bytes or len(self.blob)))
 
-    def configure(self,offset=None,opacity=None):
+    def configure(self,offset=None,opacity=None,prefer_lossless=None):
         with self.lock:
             if offset is not None:self.offset=int(max(-5000,min(5000,offset)))
             if opacity is not None:self.opacity=float(max(.15,min(.75,opacity)))
-            self.config.update(offset_ms=self.offset,background_opacity=self.opacity)
+            if prefer_lossless is not None:
+                val=bool(prefer_lossless)
+                if val!=self.prefer_lossless:
+                    self.prefer_lossless=val
+                    self.ack=0;self._transfer=0;self._jpeg_attempted=False;self._waiting_ack=False
+            self.config.update(offset_ms=self.offset,background_opacity=self.opacity,
+                               prefer_lossless=self.prefer_lossless)
             self.config_path.write_text(json.dumps(self.config,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 
     def claim_video(self):
@@ -259,7 +277,8 @@ class MusicService:
                 self._last_status=now
             if not self.active.is_set() or not blob or ack==seq:return
             if seq!=self._transfer or (self._iterator is None and now>=self._ack_deadline):
-                self._using_jpeg=bool(self.jpeg_blob and self._features & MUSIC_JPEG
+                self._using_jpeg=bool(not self.prefer_lossless and self.jpeg_blob
+                                      and self._features & MUSIC_JPEG
                                       and not self._jpeg_attempted)
                 selected=self.jpeg_blob if self._using_jpeg else blob
                 self._transfer=seq;self._iterator=iter(asset_packets(seq,selected))
@@ -316,25 +335,36 @@ def open_music_window(app):
     old=getattr(app,'music_window',None)
     if old and old.winfo_exists():old.deiconify();old.lift();return
     music=app._music;w=tk.Toplevel(app.root);app.music_window=w
-    w.title('THE HUB / 音乐空间');w.geometry('540x480');w.configure(bg='#1b2224')
-    def label(text,size,color='#e4e8dd'):
-        item=tk.Label(w,text=text,bg='#1b2224',fg=color,font=('Microsoft YaHei UI',size),wraplength=460)
-        item.pack(pady=8,padx=24);return item
-    label('音乐空间',18,'#e3ee91')
+    w.title('THE HUB · 音乐空间 / MUSIC DECK');w.geometry('560x530');w.configure(bg='#0d1822')
+    def label(text,size,color='#e2edf4'):
+        item=tk.Label(w,text=text,bg='#0d1822',fg=color,font=('Microsoft YaHei UI',size),wraplength=490)
+        item.pack(pady=7,padx=24);return item
+    label('THE HUB · 音乐空间',17,'#e6c373')
     status=label('正在读取网易云音乐…',12)
-    detail=label('',9,'#a8b5b5')
-    row=tk.Frame(w,bg='#1b2224');row.pack(pady=9)
-    for text,page in [('在副屏打开',1),('返回 THE HUB',0),('返回投屏',2)]:
+    detail=label('',9,'#8ca8bc')
+    row=tk.Frame(w,bg='#0d1822');row.pack(pady=9)
+    for text,page in [('在副屏打开',1),('返回副屏主页',0),('返回投屏画面',2)]:
         ttk.Button(row,text=text,command=lambda p=page:music.request_page(p)).pack(side='left',padx=5)
-    label('歌词同步偏移（毫秒，正值让歌词提前）',10)
-    off=tk.Scale(w,from_=-3000,to=3000,resolution=100,orient='horizontal',length=440,bg='#1b2224',fg='#e4e8dd',highlightthickness=0)
+    qrow=tk.Frame(w,bg='#0d1822');qrow.pack(pady=6)
+    v_lossless=tk.BooleanVar(value=music.prefer_lossless)
+    tk.Checkbutton(qrow,text='无损封面模式（USB 2.0 高速直传 RGB565；取消则为高画质 Q95 JPEG）',
+                   variable=v_lossless,bg='#0d1822',fg='#cde0ec',selectcolor='#142636',
+                   activebackground='#0d1822',activeforeground='#e6c373',
+                   font=('Microsoft YaHei UI',9),
+                   command=lambda:music.configure(prefer_lossless=v_lossless.get())).pack()
+    label('歌词同步偏移（毫秒，正值让歌词提前）',10,'#b8d0e0')
+    off=tk.Scale(w,from_=-3000,to=3000,resolution=100,orient='horizontal',length=460,
+                 bg='#0d1822',fg='#e2edf4',troughcolor='#162a3a',highlightthickness=0)
     off.set(music.offset);off.pack();off.bind('<ButtonRelease-1>',lambda e:music.configure(offset=off.get()))
-    label('封面背景强度',10)
-    bg=tk.Scale(w,from_=20,to=70,resolution=5,orient='horizontal',length=440,bg='#1b2224',fg='#e4e8dd',highlightthickness=0)
+    label('封面背景强度（%）',10,'#b8d0e0')
+    bg=tk.Scale(w,from_=20,to=70,resolution=5,orient='horizontal',length=460,
+                bg='#0d1822',fg='#e2edf4',troughcolor='#162a3a',highlightthickness=0)
     bg.set(round(music.opacity*100));bg.pack();bg.bind('<ButtonRelease-1>',lambda e:music.configure(opacity=bg.get()/100))
     def refresh():
         if not w.winfo_exists():return
         status.configure(text=music.message)
-        detail.configure(text=music.connection_text()+'\n'+music.asset_info+('\n频谱：'+music.spectrum.error if music.spectrum.error else ('\n'+music.spectrum.device if music.spectrum.device else '')))
+        mode_tag='无损 RGB565' if music.prefer_lossless else '高画质 Q95 JPEG'
+        detail.configure(text=music.connection_text()+'\n封面模式：'+mode_tag+' · '+music.asset_info+
+                         ('\n频谱：'+music.spectrum.error if music.spectrum.error else ('\n'+music.spectrum.device if music.spectrum.device else '')))
         w.after(500,refresh)
     refresh()

@@ -4,109 +4,13 @@
 #include <string.h>
 void hub_ui_copy_pixels(uint16_t *dst,const uint16_t *src,uint32_t pixels)
 {
-    if(dst==src||!pixels)return;
-#ifdef HUB_DRAW_VECTOR
-    if((((uintptr_t)dst^(uintptr_t)src)&15U)==0){
-        while(pixels&&((uintptr_t)dst&15U)){*dst++=*src++;pixels--;}
-        while(pixels>=8){
-            *(hub_vec16_t*)dst=*(const hub_vec16_t*)src;
-            dst+=8;src+=8;pixels-=8;
-        }
-        if(!pixels)return;
-    }
-#endif
-    typedef uint32_t alias_word_t __attribute__((may_alias));
-    if((((uintptr_t)dst^(uintptr_t)src)&3U)==0){
-        if((uintptr_t)dst&3U){*dst++=*src++;pixels--;}
-        alias_word_t *d=(alias_word_t *)dst;
-        const alias_word_t *s=(const alias_word_t *)src;
-        while(pixels>=16){
-            d[0]=s[0];d[1]=s[1];d[2]=s[2];d[3]=s[3];
-            d[4]=s[4];d[5]=s[5];d[6]=s[6];d[7]=s[7];
-            d+=8;s+=8;pixels-=16;
-        }
-        while(pixels>=2){*d++=*s++;pixels-=2;}
-        dst=(uint16_t *)d;src=(const uint16_t *)s;
-    }
-    while(pixels>=4){dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];dst[3]=src[3];dst+=4;src+=4;pixels-=4;}
-    while(pixels--)*dst++=*src++;
+    graphics565_copy_pixels(dst,src,pixels);
 }
-
-#ifdef HUB_DRAW_VECTOR
-/* Q16 gives exact floor(channel * level / cached) for RGB565. The error
- * from rounding the ratio up is <63/65536, below the smallest possible
- * nonzero distance to the next integer (1/100). A product fits in 32 bits.
- * When a channel exceeds its limit, unsigned subtraction wraps and sets
- * all upper 16 bits. Clamp before packing so it cannot bleed into its peer. */
-static inline hub_vec32_t brighten_channel(hub_vec32_t color,hub_vec32_t scale,unsigned limit)
-{
-    hub_vec32_t scaled=((color&limit)*scale)>>16;
-    return (scaled|((limit-scaled)>>16))&limit;
-}
-static inline hub_vec32_t brighten_rgb565(hub_vec32_t v,hub_vec32_t scale)
-{
-    return (brighten_channel(v>>11,scale,31)<<11)|
-           (brighten_channel(v>>5,scale,63)<<5)|brighten_channel(v,scale,31);
-}
-#endif
 
 void hub_ui_copy_brightness(uint16_t *dst,const uint16_t *src,uint32_t pixels,
                             unsigned brightness,unsigned cached_brightness)
 {
-    if(brightness==cached_brightness||!cached_brightness){hub_ui_copy_pixels(dst,src,pixels);return;}
-#ifdef HUB_DRAW_VECTOR
-    if(brightness>cached_brightness&&brightness<=100&&pixels>=8&&
-       (((uintptr_t)dst|(uintptr_t)src)&15U)==0){
-        unsigned factor=((brightness<<16)+cached_brightness-1)/cached_brightness;
-        hub_vec32_t scale={factor,factor,factor,factor};
-        while(pixels>=8){
-            hub_vec32_t v=*(const hub_vec32_t*)src;
-            *(hub_vec32_t*)dst=brighten_rgb565(v,scale)|(brighten_rgb565(v>>16,scale)<<16);
-            dst+=8;src+=8;pixels-=8;
-        }
-        if(!pixels)return;
-    }
-    if(brightness<=cached_brightness&&cached_brightness<=100&&
-       (((uintptr_t)dst^(uintptr_t)src)&15U)==0){
-        /* ceil(2^24/d) gives exact floor(channel*b/d) over every supported
-         * channel and brightness. The largest product fits uint32_t. */
-        unsigned factor=brightness*((0x1000000U+cached_brightness-1)/cached_brightness);
-        while(pixels&&((uintptr_t)dst&15U)){
-            unsigned v=*src++;
-            *dst++=(uint16_t)(((v>>11)*brightness/cached_brightness<<11)|
-                ((((v>>5)&63)*brightness/cached_brightness)<<5)|((v&31)*brightness/cached_brightness));
-            pixels--;
-        }
-        hub_vec32_t scale={factor,factor,factor,factor};
-        while(pixels>=8){
-            hub_vec32_t v=*(const hub_vec32_t*)src;
-            hub_vec32_t low=((((v>>11)&31)*scale)>>24)<<11;
-            low|=(((((v>>5)&63)*scale)>>24)<<5)|(((v&31)*scale)>>24);
-            hub_vec32_t high=((((v>>27)&31)*scale)>>24)<<11;
-            high|=(((((v>>21)&63)*scale)>>24)<<5)|((((v>>16)&31)*scale)>>24);
-            *(hub_vec32_t*)dst=low|(high<<16);
-            dst+=8;src+=8;pixels-=8;
-        }
-        if(!pixels)return;
-    }
-#endif
-    /* 256 bytes of tables on the renderer stack, not another image cache.
-     * No divides or multiplies in the full-frame hub_pixel loop. Always map from
-     * the untouched cache, so repeated slider motion cannot accumulate loss. */
-    uint16_t red[32],green[64],blue[32];
-    for(unsigned i=0;i<64;i++){
-        unsigned v=i*brightness/cached_brightness;
-        green[i]=(uint16_t)((v>63?63:v)<<5);
-        if(i<32){blue[i]=(uint16_t)(v>31?31:v);red[i]=(uint16_t)(blue[i]<<11);}
-    }
-#define MAP_PIXEL(v) (red[(v)>>11]|green[((v)>>5)&63]|blue[(v)&31])
-    while(pixels>=4){
-        uint16_t a=src[0],b=src[1],c=src[2],d=src[3];
-        dst[0]=MAP_PIXEL(a);dst[1]=MAP_PIXEL(b);dst[2]=MAP_PIXEL(c);dst[3]=MAP_PIXEL(d);
-        src+=4;dst+=4;pixels-=4;
-    }
-    while(pixels--){uint16_t v=*src++;*dst++=MAP_PIXEL(v);}
-#undef MAP_PIXEL
+    graphics565_copy_brightness(dst,src,pixels,brightness,cached_brightness);
 }
 
 void hub_ui_init(hub_ui_t *s, uint16_t w, uint16_t h)
@@ -190,23 +94,24 @@ static bool inside(hub_rect_t r,int x,int y)
 {return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 
 enum { EDGE_TOP=1, EDGE_RIGHT, EDGE_BOTTOM };
-enum { EDGE_BAND=18, EDGE_TRAVEL=48, EDGE_JITTER=8, EDGE_TIMEOUT_MS=300 };
+enum { EDGE_BAND=14, EDGE_TRAVEL=48, EDGE_JITTER=8, EDGE_TIMEOUT_MS=160 };
 
 static uint8_t edge_side(const hub_ui_t *s,int x,int y)
 {
     int w,h;
     hub_ui_size(s,&w,&h);
     if(x<0||y<0||x>=w||y>=h)return 0;
-    if(y<=EDGE_BAND)return EDGE_TOP;
-    if(w-1-x<=EDGE_BAND)return EDGE_RIGHT;
-    if(h-1-y<=EDGE_BAND)return EDGE_BOTTOM;
+    /* Only reserve center bands on right & bottom when the floating orb is
+     * hidden, so taskbar corners, close X buttons, and scrollbars stay instant. */
+    if(w-1-x<=EDGE_BAND && y>=h/4 && y<=3*h/4)return EDGE_RIGHT;
+    if(h-1-y<=EDGE_BAND && x>=w/4 && x<=3*w/4)return EDGE_BOTTOM;
     return 0;
 }
 
 uint8_t hub_ui_hit(const hub_ui_t *s,int x,int y)
 {
     if(!s->home){
-        if(s->orb_hidden||(s->video_valid&&edge_side(s,x,y)))return HUB_NONE;
+        if(s->orb_hidden)return HUB_NONE;
         int cx,cy,r;hub_ui_ball(s,&cx,&cy,&r);
         return (x-cx)*(x-cx)+(y-cy)*(y-cy)<=(r+7)*(r+7)?HUB_OPEN:HUB_NONE;
     }
@@ -260,6 +165,10 @@ bool hub_ui_touch(hub_ui_t *s,bool down,int px,int py,uint8_t *action)
 
 void hub_ui_edge_begin(hub_edge_touch_t *e,const hub_ui_t *s,int px,int py,uint32_t now)
 {
+    if(!s->orb_hidden){
+        *e=(hub_edge_touch_t){0};
+        return;
+    }
     int x,y;
     hub_ui_from_panel(s,px,py,&x,&y);
     *e=(hub_edge_touch_t){.x=x,.y=y,.started_ms=now,.side=edge_side(s,x,y),.rotation=s->rotation};

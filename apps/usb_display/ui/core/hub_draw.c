@@ -171,14 +171,12 @@ static void coverage_pixel(hub_canvas_t *c,int x,int y,uint16_t color,unsigned c
 static void coverage_span(hub_canvas_t *c,int y,int left_q8,int right_q8,uint32_t color)
 {
     if(y<c->y0||y>=c->y1||left_q8>=right_q8)return;
-    int left=left_q8/256,right=right_q8/256;
-    if(left_q8<0&&left_q8%256)left--;
-    if(right_q8<0&&right_q8%256)right--;
+    graphics565_coverage_t span=graphics565_coverage_q8(left_q8,right_q8);
     uint16_t ink=hub_color(c->s,color);
-    if(left==right){coverage_pixel(c,left,y,ink,(unsigned)(right_q8-left_q8));return;}
-    coverage_pixel(c,left,y,ink,(unsigned)((left+1)*256-left_q8));
-    hub_rect(c,left+1,y,right-left-1,1,color);
-    coverage_pixel(c,right,y,ink,(unsigned)(right_q8-right*256));
+    coverage_pixel(c,span.left,y,ink,span.left_alpha);
+    if(span.left==span.right)return;
+    hub_rect(c,span.left+1,y,span.right-span.left-1,1,color);
+    coverage_pixel(c,span.right,y,ink,span.right_alpha);
 }
 
 void hub_disk_aa(hub_canvas_t *c,int cx,int cy,unsigned radius_q8,uint32_t color)

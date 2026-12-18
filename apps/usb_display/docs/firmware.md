@@ -10,7 +10,7 @@
 
 **公开 SDK 需要核对适配差异。** 2026-12-16 查阅的[官方复合设备头文件](https://github.com/ingenic-official/MCU-IMDE-SDK/blob/main/code/include/usb/gadget_display_uac_hid.h)名为 `gadget_display_uac_hid.h`。本应用引用 `usb/gadget_display_uac1_hid.h`，还调用前者未声明的 `gadget_std_hid_status`、`gadget_std_hid_write` 和 `gadget_std_hid_idle`。仅重命名头文件无法补齐实现和描述符。未确认这些依赖时，不能假定公开 SDK 可直接构建公测固件。
 
-在单独的 SDK 工作副本中，按[仓库集成说明](../../../sdk/README.md)把整个 `apps/usb_display/` 映射为 `app/usb_display/`。下面的资源路径相对于应用目录。
+在单独的 SDK 工作副本中，按[仓库集成说明](../../../sdk/README.md)把整个 `apps/usb_display/` 映射为 `app/usb_display/`。同时把 [公共图形库](../../../libs/graphics/) 映射为 `code/middleware/graphics/`，保留 `include/` 目录结构。THE HUB 只用其中的像素处理头文件，原有视频帧缓冲管理和 JPEGD 解码流程保持不变。下面的资源路径相对于应用目录。
 
 - **板级和启动**　以 [EVB 配置](../g32s107_evb_usb_display_defconfig)为起点，核对 32 MiB 内存布局、APS256XXN 对应 SPL、实际存储与启动介质。保留配套 SDK 的启动文件校验。
 - **显示与音频**　对照 [CMake 检查](../CMakeLists.txt)核对 TFT050_V30A05T、DPU、DSI、帧缓冲、Shell、Audio Core、应用接管的 EVB 音频板级实现、PWMA 和 DMA。另查板级配置中的 GT9XX 触摸。

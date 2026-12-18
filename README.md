@@ -28,7 +28,7 @@
 
 ## 快速开始
 
-> **我只想用 THE HUB 投屏**　[下载 Windows x64 公测包](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip) · [第一次投屏图解](apps/usb_display/docs/first-share.md) · [空白板或版本不明](apps/usb_display/docs/board.md) · [认识 THE HUB](apps/usb_display/README.md)。已有配套固件的用户可以跳过下面的编译步骤。
+> **我只想用 THE HUB 投屏**　[下载 Windows 单文件控制台 V3（免安装）](https://github.com/DeathFlag/g32s10x-lab/releases/download/the-hub-v2.26.0/THE_HUB_Console_V3.exe) · [Release 发行页与校验值](https://github.com/DeathFlag/g32s10x-lab/releases/tag/the-hub-v2.26.0) · [控制台源码](apps/usb_display/host/console/README.md) · [认识 THE HUB](apps/usb_display/README.md)。已有配套固件的用户下载单个 `.exe` 双击即用。
 
 ### 下载源码与运行主机回归
 
@@ -72,7 +72,7 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 
 | 项目 | 从哪里读起 |
 | --- | --- |
-| [THE HUB](apps/usb_display/) | USB 副屏、触控和音频。[双主题固件 2.25.2](apps/usb_display/README.md#主题) 默认显示 Endfield 1.2，可切换 AETHER 4.1。[Windows 连接中心公测](apps/usb_display/host/display/README.md) 支持窗口与屏幕镜像、连接检测和实验性手动扩展。 |
+| [THE HUB](apps/usb_display/) | USB 2.0 高速副屏、触控、音频与音乐空间。[双主题固件 2.26.0-hslo](apps/usb_display/README.md#主题) 默认进入 **ANCHOR 1.3.0**，可切换实拍压缩版 **AETHER 4.2.0**。[Windows 舰桥控制台 V3](apps/usb_display/host/console/README.md) 提供单文件免安装 `.exe` 与完整 Python 源码，支持扩展副屏、桌面镜像、90°/270° 旋转、60 FPS 精确定时、远程切换板端主题与首次安装向导。 |
 | [掌上光追](apps/usb_display/ui/themes/handheld_rt/) | 镜面、软阴影、交互视角与双球到八球的屏保，作为 THE HUB 的主题构建。 |
 | [植物生命箱](apps/plant_life/) | 触屏种植与经营，包含植物生命周期、土壤、水分、环境模拟和存档。 |
 | [山景](apps/mountain/) | 地形渲染、场景模拟与音频，V0 射线任务放在同项目的 [rays_v0](apps/mountain/rays_v0/)。 |

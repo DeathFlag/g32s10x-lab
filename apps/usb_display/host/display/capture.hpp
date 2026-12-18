@@ -151,7 +151,7 @@ inline void recordFrames(const Target& target,FrameSlot& slot){
     constexpr auto format=dx::DirectXPixelFormat::B8G8R8A8UIntNormalized;
     auto pool=wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(gpu.bridge,format,2,size);
     auto session=pool.CreateCaptureSession(item);
-    session.IsCursorCaptureEnabled(false);
+    session.IsCursorCaptureEnabled(true);
     if(target->chartId && (!chartGuard.visible() || size.Width!=480 || size.Height!=854 ||
                           target->chartId!=chartGuard.current()))throw E_ACCESSDENIED;
     if(target->live())session.StartCapture();

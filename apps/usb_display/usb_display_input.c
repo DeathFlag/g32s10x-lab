@@ -1,7 +1,8 @@
 /* A single MI_04 request. Only a successful completion retires a report.
  * All producers use short critical sections and never wait for USB. */
 #include "usb_display_input.h"
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 #include "im_time.h"
 #include "im_shell.h"
 #include "os/os.h"

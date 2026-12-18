@@ -2,13 +2,13 @@
 
 用 USB 连接电脑和 G32S107 开发板，在电脑上选一个窗口，小屏就能跟着显示。回到小屏主页，可以看时钟、调亮度、切歌，或打开音乐空间看歌词和频谱。
 
-**[下载 Windows x64 连接中心 1.0.16.0 公测版](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/THE-HUB-Windows-x64-1.0.16.0.zip)** · [SHA-256 校验值](https://github.com/DeathFlag/g32s10x-lab/releases/download/hubdisplay-v1.0.16.0-beta.1/SHA256SUMS.txt) · [发行说明](https://github.com/DeathFlag/g32s10x-lab/releases/tag/hubdisplay-v1.0.16.0-beta.1)
+**[下载 Windows 单文件舰桥控制台 V3 (`THE_HUB_Console_V3.exe`)](https://github.com/DeathFlag/g32s10x-lab/releases/download/the-hub-v2.26.0/THE_HUB_Console_V3.exe)** · [板端固件 `2.26.0-hslo`](https://github.com/DeathFlag/g32s10x-lab/releases/download/the-hub-v2.26.0/THE-HUB-v2.26.0-hslo-spl_with_zero.bin) · [SHA-256 校验值](https://github.com/DeathFlag/g32s10x-lab/releases/download/the-hub-v2.26.0/SHA256SUMS.txt) · [发行说明](https://github.com/DeathFlag/g32s10x-lab/releases/tag/the-hub-v2.26.0)
 
-**已预装 THE HUB**　完整解压后双击 `HubDisplay.exe`。[第一次投屏图解](docs/first-share.md) · [故障排查](docs/help.md)
+**已预装 THE HUB**　下载单个 `THE_HUB_Console_V3.exe` 双击即用（免装 Python、内置 MS OS 1.0 免 Zadig、首次启动自动弹出安装向导）。[单文件与源码说明](host/console/README.md) · [故障排查](docs/help.md)
 
 **空白板或版本不明**　[固件烧录与恢复](docs/board.md)
 
-**我要改源码**　[板端与主题](docs/firmware.md)　·　[Windows 程序](host/display/DEVELOPMENT.md)
+**我要改源码**　[板端与主题](docs/firmware.md)　·　[Windows 舰桥控制台源码 (`host/console`)](host/console/README.md)　·　[C++ 极简连接中心 (`host/display`)](host/display/DEVELOPMENT.md)
 
 <p align="center">
   <a href="docs/images/ready.png"><img src="docs/images/ready.png" width="42%" alt="连接就绪。视频接口已绑定，可以选择窗口或屏幕"></a>
@@ -28,18 +28,18 @@
 
 | 项目 | 本版使用范围 |
 | --- | --- |
-| 电脑 | Windows 11 x64，连接中心 HubDisplay 1.0.16.0。可选音乐助手 HubMusic 2.26.0 |
+| 电脑 | Windows 10/11 x64，单文件舰桥控制台 `THE_HUB_Console_V3.exe`（完整源码见 [`host/console/`](host/console/)）。也保留实验性 C++ 连接中心 [`host/display/`](host/display/) |
 | 板和屏 | 一块配套 G32S107。公开配置面向 G32S107 EVB、480 × 854 的 TFT050_V30A05T 和 GT9XX 触摸。其他板型或屏幕需另行核对 |
-| 板内程序 | THE HUB `2.25.2-hslo` 高速版，视频支持 AUTO。主题操作以双主题版为例 |
-| 连接 | 按板卡说明供电，使用 USB 数据线。电脑要能打开视频接口。[首次连接或安装帮助](docs/help.md#视频接口没有就绪) |
+| 板内程序 | THE HUB `2.26.0-hslo` 高速版，内置 MS OS 1.0 自动 WinUSB，支持 MJPEG / RGB565 / AUTO 全格式 FPS OSD、0 ms 触摸直通与 HID 远程主题/浮球控制 |
+| 连接 | 按板卡说明供电，使用 USB 数据线。Win10/11 自动免驱绑定。[首次连接或安装帮助](docs/help.md#视频接口没有就绪) |
 
 ## 主题
 
-双主题版每次开机先显示 **Endfield 1.2.0**，点「切换主题」可换成 **AETHER 4.1.0**。还没收到电脑时间时，`UPTIME` 表示本次开机经过的时间。
+双主题版每次开机默认进入 **ANCHOR 1.3.0**，可在板端设置页或 PC 舰桥控制台一键切换为实拍压缩版 **AETHER 4.2.0**（内置硬件 JPEGD 解码、9.5 MiB 压缩至 355 KiB，完整保留实拍机械表盘与右下曲柄连杆动画）。还没收到电脑时间时，`UPTIME` 表示本次开机经过的时间。
 
-- [Endfield](ui/themes/endfield/) 用带余辉的数字管显示时间，分区显示读数。
-- [AETHER](ui/themes/steampunk/) 使用象牙色表盘、烤蓝钢指针和开放式摆轮。悬浮球和音乐空间随主题换色。
-- [掌上光追](ui/themes/handheld_rt/)和[基础模板](ui/themes/template/)各自独立构建，不在双主题切换列表里。
+- [ANCHOR 1.3.0](ui/themes/endfield/) 舰桥战术风格，带余辉的数字管显示时间，分区显示读数。
+- [AETHER 4.2.0](ui/themes/steampunk/) 实拍压缩机械表盘、烤蓝钢指针、开放式摆轮与右下曲柄连杆。悬浮球和音乐空间随主题换色。
+- [基础模板](ui/themes/template/)供独立主题二次开发参考。
 
 AETHER 的衬线数字源自 Baskervville。字体与衍生字形适用 [SIL Open Font License 1.1 和随附版权声明](ui/themes/steampunk/Baskervville-OFL.txt)。
 

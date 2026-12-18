@@ -16,7 +16,8 @@
 #include "im_shell.h"
 #include "os/os.h"
 #include "board_lcd.h"
-#include "usb/gadget_display_uac1_hid.h"
+#include "usb_display_uac_compat.h"
+#include USB_DISPLAY_UAC_HEADER
 #include <string.h>
 #include <stdlib.h>
 #ifdef HUB_BENCH
@@ -152,6 +153,11 @@ static void release_settings_cache(void)
 
 #if HUB_THEME_BUNDLE
 static void seed_theme_background(uint32_t now);
+#endif
+static bool host_report(uint8_t code,uint8_t value,bool wait);
+static void show_toast(uint8_t action,uint8_t value,uint32_t now);
+
+#if HUB_THEME_BUNDLE
 
 static bool apply_pending_theme(uint32_t now)
 {
@@ -181,9 +187,53 @@ static bool apply_pending_theme(uint32_t now)
     if(hub_theme.home_glass&&has_latest)seed_theme_background(now);
     orb.valid=false;
     redraw=true;
+    (void)host_report(0x45,strcmp(hub_theme.id,"steampunk")==0?1U:0U,false);
     return true;
 }
 #endif
+
+bool usb_hub_set_theme(const char *id)
+{
+#if HUB_THEME_BUNDLE
+    const hub_theme_ops_t *next=NULL;
+    os_enter_critical();
+    if(display){
+        if(id&&!strcmp(id,"toggle"))
+            next=hub_theme_active==&steampunk_ops?&endfield_ops:&steampunk_ops;
+        else
+            next=hub_theme_find(id);
+        if(next)pending_theme=next;
+    }
+    bool ready=display&&next;
+    os_exit_critical();
+    if(ready)redraw=true;
+    return ready;
+#else
+    (void)id;
+    return false;
+#endif
+}
+
+bool usb_hub_set_orb(int mode)
+{
+    uint32_t now=sys_time_get_ms();
+    bool hidden=false;
+    os_enter_critical();
+    bool ready=display!=NULL;
+    if(ready){
+        bool target=mode==0?false:mode==1?true:!ui.orb_hidden;
+        if(ui.orb_hidden!=target){
+            ui.orb_hidden=target;
+            ui.ball_revision++;
+            show_toast(HUB_ORB_TOGGLE,ui.orb_hidden,now);
+            redraw=true;
+        }
+        hidden=ui.orb_hidden;
+    }
+    os_exit_critical();
+    if(ready)(void)host_report(0x46,hidden?1U:0U,false);
+    return ready;
+}
 
 static bool host_report(uint8_t code,uint8_t value,bool wait)
 {
@@ -441,7 +491,7 @@ static void receive_control(void)
     for(int i=0;i<4;i++){
         uint8_t p[6];int count=gadget_hid_read(p,6,0,0);if(count<=0)break;
         if(count!=6||p[0]!=0xa2||p[5]!=(uint8_t)(0x5a^p[0]^p[1]^p[2]^p[3]^p[4]))continue;
-        uint32_t now=sys_time_get_ms();bool ack=false;
+        uint32_t now=sys_time_get_ms();bool ack=false,orb_ack=false;uint8_t orb_ack_val=0;
         os_enter_critical();
         if(p[1]==1&&p[2]<24&&p[3]<60&&p[4]<60){
             hub_clock_set(&ui,p[2]*3600U+p[3]*60U+p[4],now);
@@ -471,9 +521,27 @@ static void receive_control(void)
         }else if(p[1]==4&&p[2]>=20&&p[2]<=100&&p[3]==0&&p[4]==0){
             if(!ui.home&&ui.brightness!=p[2])show_toast(HUB_DIM_UP,p[2],now);
             ui.brightness=p[2];
+        }else if(p[1]==5&&p[2]<=2&&p[3]==0&&p[4]==0){
+#if HUB_THEME_BUNDLE
+            const hub_theme_ops_t *next=p[2]==0?&endfield_ops:p[2]==1?&steampunk_ops:
+                (hub_theme_active==&steampunk_ops?&endfield_ops:&steampunk_ops);
+            pending_theme=next;
+            redraw=true;
+#endif
+        }else if(p[1]==6&&p[2]<=2&&p[3]==0&&p[4]==0){
+            bool target=p[2]==0?false:p[2]==1?true:!ui.orb_hidden;
+            if(ui.orb_hidden!=target){
+                ui.orb_hidden=target;
+                ui.ball_revision++;
+                show_toast(HUB_ORB_TOGGLE,ui.orb_hidden,now);
+                redraw=true;
+            }
+            orb_ack=true;
+            orb_ack_val=ui.orb_hidden?1U:0U;
         }
         os_exit_critical();
         if(ack)(void)host_report(0x41,p[4],true);
+        if(orb_ack)(void)host_report(0x46,orb_ack_val,true);
     }
 }
 usb_hub_touch_route_t usb_hub_route_touch(bool down,int x,int y)
@@ -1205,19 +1273,27 @@ static bool update_spectrum(hub_ui_t *snap,uint32_t now)
     }else spectrum_at=now;
     spectrum_checked=true;
     uint8_t levels[HUB_SPECTRUM_BANDS]={0};
-    uint64_t began=sys_time_get_us();
-    bool local=usb_display_audio_spectrum(levels);
-    if(local){
-        uint32_t cost=(uint32_t)(sys_time_get_us()-began);
-        os_enter_critical();
-        spectrum_last_us=cost;spectrum_total_us+=cost;spectrum_samples++;
-        if(cost>spectrum_max_us)spectrum_max_us=cost;
-        os_exit_critical();
+    /* Prefer high-resolution 8192-pt PC spectrum (5.86 Hz bass bins, works on
+     * headphones too); fall back to board local PCM FFT when PC spectrum is idle. */
+    bool host=hub_music_host_spectrum(levels,now);
+    bool local=false;
+    if(!host){
+        uint64_t began=sys_time_get_us();
+        local=usb_display_audio_spectrum(levels);
+        if(local){
+            uint32_t cost=(uint32_t)(sys_time_get_us()-began);
+            os_enter_critical();
+            spectrum_last_us=cost;spectrum_total_us+=cost;spectrum_samples++;
+            if(cost>spectrum_max_us)spectrum_max_us=cost;
+            os_exit_critical();
+        }
     }
-    bool active=local||hub_music_host_spectrum(levels,now);
+    bool active=host||local;
 #ifdef HUB_LOCAL_MUSIC
-    int selected=hub_sync_bands(levels,now);
-    if(selected){local=false;active=selected>0;}
+    if(!host){
+        int selected=hub_sync_bands(levels,now);
+        if(selected){local=false;active=selected>0;}
+    }
 #endif
     if(!active)memset(levels,0,sizeof(levels));
     bool changed=snap->spectrum_active!=active||snap->spectrum_local!=local||

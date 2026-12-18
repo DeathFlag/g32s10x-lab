@@ -36,7 +36,7 @@ static bool live_motion;
 void hub_theme_print_status(void)
 {
 #ifdef __riscv
-    im_shell_printf("ENDFIELD background_us=%lu\r\n",(unsigned long)chassis_us);
+    im_shell_printf("ANCHOR background_us=%lu\r\n",(unsigned long)chassis_us);
 #endif
 }
 
@@ -107,13 +107,14 @@ void endfield_mark(hub_canvas_t *c,int cx,int cy,const char *word,int height,uin
             continue;
         }
         int right=x+width-thick,bottom=y+height-thick;
-        if(strchr("EHFBRDLUN",ch))hub_rect(c,x,y,thick,height,color);
-        if(strchr("HUN",ch))hub_rect(c,right,y,thick,height,color);
-        if(strchr("TEF",ch))hub_rect(c,x,y,width,thick,color);
+        if(strchr("EHFBRDLUNC",ch))hub_rect(c,x,y,thick,height,color);
+        if(strchr("HUNO",ch))hub_rect(c,right,y,thick,height,color);
+        if(ch=='O')hub_rect(c,x,y,thick,height,color);
+        if(strchr("TEFCO",ch))hub_rect(c,x,y,width,thick,color);
         if(strchr("EHFBR",ch))hub_rect(c,x,y+mid,width-thick,thick,color);
         if(ch=='A')hub_rect(c,x+thick,y+mid+1,width-2*thick,thick,color);
 
-        if(ch=='L'||ch=='E'||ch=='U')hub_rect(c,x,bottom,width,thick,color);
+        if(ch=='L'||ch=='E'||ch=='U'||ch=='C'||ch=='O')hub_rect(c,x,bottom,width,thick,color);
         if(ch=='T')hub_rect(c,x+(width-thick)/2,y,thick,height,color);
         if(ch=='D'||ch=='B'||ch=='R'){
             int h=ch=='R'?mid+thick:height;
@@ -331,7 +332,7 @@ static void cached_stripe(hub_canvas_t *c,int shift,unsigned alpha)
     for(int y=0;y<PANEL_H;y++,row+=STRIPES_PER_ROW){
         uint16_t *dst=c->p+y*PANEL_W+column;
         int count=column<PANEL_W-(STRIPES_PER_ROW-1)*STRIPE_PITCH?STRIPES_PER_ROW:STRIPES_PER_ROW-1;
-        for(int i=0;i<count;i++)dst[i*STRIPE_PITCH]=hub_span_mix(row[i].base,row[i].stripe,weight);
+        for(int i=0;i<count;i++)dst[i*STRIPE_PITCH]=graphics565_mix_q5(row[i].base,row[i].stripe,weight);
         column+=slope;
         if(column==STRIPE_PITCH)column=0;
         if(column<0)column=STRIPE_PITCH-1;
@@ -394,7 +395,7 @@ static void fixtures(hub_canvas_t *c,int cx,int cy,int radius,
     hub_line(c,30,c->h-39,c->w-34,c->h-39,0x42534b);
     hub_line(c,30,c->h-39,70,c->h-39,YELLOW);
     hub_rect(c,28,28,4,60,YELLOW);
-    hub_text(c,42,25,"ENDFIELD  /  G32-S107",1,0xb4c4b6);
+    hub_text(c,42,25,"ANCHOR  /  G32-S107",1,0xb4c4b6);
     endfield_mark(c,139,70,"THE HUB",30,WHITE);
     for(int i=0;i<3;i++)
         hub_line_aa(c,243+7*i,84,249+7*i,67,720,i==2?YELLOW:0x647462);

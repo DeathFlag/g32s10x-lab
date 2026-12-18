@@ -1,6 +1,5 @@
 """AF mixed-format video. Arrays and rectangle coordinates are in panel order."""
 from struct import pack
-import io
 import time
 
 import numpy as np
@@ -13,25 +12,15 @@ MAX_JPEG = 512 * 1024
 MAX_CHUNK = 131063  # One byte remains for a short-packet terminator.
 
 
-def auto_fps(speed):
-    """Allow headroom below the panel's measured 48.5 Hz on high speed."""
-    return 47 if speed == 3 else 50
-
-
-def latest_slot(elapsed, fps, previous):
-    """Skip stale producer slots after a blocking transfer. Never reuse a slot."""
-    return max(previous + 1, int(elapsed * fps))
-
-
 def supports_auto(hid_module, vid, pid):
     """Probe via HID when the caller has no existing bridge."""
-    from hub_hid import vendor_path
-    path = vendor_path(hid_module, vid, pid)
-    if path is None:
+    candidates = [device for device in hid_module.enumerate(vid, pid)
+                  if device.get('usage_page') in (None, 0, 0xff00)]
+    if not candidates:
         return False
     dev = hid_module.device()
     try:
-        dev.open_path(path)
+        dev.open_path(candidates[0]['path'])
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             data = bytes(dev.read(8, timeout_ms=100))
@@ -45,26 +34,6 @@ def rgb565(image, swap=False):
     r, g, b = np.moveaxis(np.asarray(image, dtype=np.uint16), -1, 0)
     pixels = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
     return pixels.astype('>u2' if swap else '<u2', copy=False).tobytes()
-
-
-# JPEGD writes the Y and UV planes directly. Match the video-range BT.601
-# coefficients used for NV12 previews. RGB565 and RECT stay unmodified.
-_VIDEO_RANGE = ([16 + (219*i + 127)//255 for i in range(256)] +
-                [128 + (224*(i-128) + 127)//255 for i in range(256)] * 2)
-
-
-def panel_jpeg(rgb, quality=90):
-    """Baseline 4:2:0 preview. Keep the highest quality that fits the decoder."""
-    from PIL import Image
-    if not 1 <= quality <= 95:
-        raise ValueError("JPEG quality must be in 1..95")
-    yuv = Image.fromarray(rgb).convert('YCbCr').point(_VIDEO_RANGE)
-    for q in range(quality, 0, -5):
-        with io.BytesIO() as data:
-            yuv.save(data, 'JPEG', quality=q, subsampling=2, progressive=False)
-            if data.tell() <= MAX_JPEG:
-                return data.getvalue()
-    raise ValueError("Frame exceeds JPEGD capacity")
 
 
 def dirty_rect(before, after):
@@ -103,11 +72,14 @@ def frame_packets(form, sequence, data, chunk, rect=None, base=None):
 class AutoStream:
     """Select updates against the last frame whose USB transfer completed."""
 
-    def __init__(self, write, jpeg_encode=panel_jpeg, *, chunk=131040, swap=False):
+    def __init__(self, write, jpeg_encode, *, chunk=131040, swap=False,
+                 allow_rgb565=True, settle_s=0.650):
         self.write = write
         self.jpeg_encode = jpeg_encode
         self.chunk = chunk
         self.swap = swap
+        self.allow_rgb565 = bool(allow_rgb565)
+        self.settle_s = float(settle_s)
         self.sequence = 0
         self.rgb_sequence = None
         self.last_image = None
@@ -122,7 +94,8 @@ class AutoStream:
         else:
             rect = None if image is self.last_image else dirty_rect(self.last_image, image)
             if rect is None:
-                if self.rgb_sequence is None and now - self.changed_at >= 0.300:
+                if (self.allow_rgb565 and self.rgb_sequence is None
+                        and now - self.changed_at >= self.settle_s):
                     kind = 'rgb565'
                 else:
                     if now - self.pan_at >= 0.250:
@@ -131,9 +104,10 @@ class AutoStream:
                     return None, 0
             else:
                 self.changed_at = now
-                if rect[2] * rect[3] * 5 >= image.shape[0] * image.shape[1]:
+                if (not self.allow_rgb565
+                        or rect[2] * rect[3] * 5 >= image.shape[0] * image.shape[1]):
                     kind = 'mjpeg'
-                elif self.rgb_sequence is None or now - self.anchor_at >= 2.0:
+                elif self.rgb_sequence is None:
                     kind = 'rgb565'
                 else:
                     kind = 'rect'

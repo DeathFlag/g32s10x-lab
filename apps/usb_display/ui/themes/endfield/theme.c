@@ -5,7 +5,7 @@
 #include <string.h>
 #if HUB_THEME_BUNDLE
 #include "hub_theme_ball.h"
-const hub_theme_info_t hub_theme={"endfield",HUB_ENDFIELD_VERSION,BG,320,true,true,false,false};
+const hub_theme_info_t hub_theme={"anchor",HUB_ENDFIELD_VERSION,BG,320,true,true,false,false};
 const hub_theme_ops_t endfield_ops={
     .info=&hub_theme,.settings_rect=hub_theme_settings_rect,.slider_rect=hub_theme_slider_rect,
     .buttons=hub_theme_buttons,.render=hub_theme_render,.render_retained=hub_theme_render_retained,
@@ -82,7 +82,7 @@ static void settings_controls(hub_canvas_t *glass,hub_rect_t p)
 #if HUB_THEME_BUNDLE
     hub_rect_t current=endfield_segment(s,true);
     switch_plate(glass,current,true);
-    endfield_mark(glass,current.x+88,current.y+26,"ENDFIELD",15,INK);
+    endfield_mark(glass,current.x+88,current.y+26,"ANCHOR",15,INK);
 #endif
     slider(glass,true);slider(glass,false);
     for(int i=1;i<count;i++){

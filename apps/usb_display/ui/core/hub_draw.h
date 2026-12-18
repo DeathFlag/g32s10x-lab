@@ -1,12 +1,12 @@
 #ifndef HUB_DRAW_H
 #define HUB_DRAW_H
 #include "hub_ui.h"
+#include "hub_simd.h"
 typedef struct { const hub_ui_t *s; uint16_t *p; int w,h,x0,y0,x1,y1; unsigned opacity; } hub_canvas_t;
 static inline int hub_clampi(int v,int lo,int hi){return v<lo?lo:v>hi?hi:v;}
 static inline unsigned hub_bayer4(int x,int y)
 {
-    static const uint8_t threshold[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
-    return threshold[(y&3)*4+(x&3)];
+    return graphics565_bayer4(x,y);
 }
 static inline uint16_t hub_color(const hub_ui_t *s, uint32_t c)
 {
@@ -18,9 +18,7 @@ static inline uint16_t hub_color(const hub_ui_t *s, uint32_t c)
 static inline uint16_t hub_blend(uint16_t a,uint16_t b,unsigned alpha)
 {
     unsigned t=(alpha+4)/8;if(t>32)t=32;
-    unsigned rb=(((a&0xf81f)*(32-t)+(b&0xf81f)*t)>>5)&0xf81f;
-    unsigned g=(((a&0x07e0)*(32-t)+(b&0x07e0)*t)>>5)&0x07e0;
-    return (uint16_t)(rb|g);
+    return graphics565_mix_q5(a,b,t);
 }
 
 void hub_pixel(hub_canvas_t*,int,int,uint32_t);
