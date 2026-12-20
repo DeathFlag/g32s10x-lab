@@ -29,7 +29,8 @@ enum {
     HUB_MUSIC, HUB_MUSIC_HOME, HUB_MUSIC_RETURN, HUB_THEME_SWITCH, HUB_ORB_TOGGLE,
     HUB_DESK, HUB_BACK, HUB_POINTER, HUB_PAD, HUB_SHOW_DESKTOP, HUB_WIN_FILES,
     HUB_HOUR, HUB_MINUTE, HUB_SET_TIME, HUB_TURN,
-    HUB_LRC_EARLIER, HUB_LRC_LATER, HUB_ART_DIM, HUB_ART_BRIGHT
+    HUB_LRC_EARLIER, HUB_LRC_LATER, HUB_ART_DIM, HUB_ART_BRIGHT,
+    HUB_SETTINGS_OUTSIDE /* Hit target only. Dispatch CLOSE on a matching release. */
 };
 typedef struct { int x, y, w, h; uint8_t action; const char *label; } hub_button_t;
 typedef struct { int x,y,w,h; } hub_rect_t;

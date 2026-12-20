@@ -1,15 +1,37 @@
 """Configure/reconfigure the real CMake selection in an isolated host project."""
 from pathlib import Path
-import json,shutil,subprocess,tempfile,sys
+import hashlib,json,shutil,subprocess,tempfile,sys
 
 def run(src,sdk):
     sys.path.insert(0,str(src/'ui'))
-    from theme_manifest import load_theme,sources
+    from theme_manifest import build_inputs,load_theme,sources
     cmake=sdk/'tools/cmake/linux/cmake-3.28.6-linux-x86_64/bin/cmake'
     with tempfile.TemporaryDirectory(prefix='g32_theme_select_') as directory:
         temp=Path(directory);app=temp/'app/usb_display'
         shutil.copytree(sdk/'code/middleware/graphics/include',temp/'code/middleware/graphics/include')
         shutil.copytree(src,app,ignore=shutil.ignore_patterns('hub_tests','perf_tests','__pycache__'))
+        layout=app/'ui/themes/steampunk/assets/steam_layout.inc'
+        scratch=layout.with_name('local.inc')
+        scratch.write_bytes(b'not a build input')
+        inputs={}
+        for name in ('bundle','steampunk','aether','endfield'):
+            paths=build_inputs(app,load_theme(app,name))
+            assert paths==sorted(set(paths)) and scratch not in paths
+            assert paths.count(layout)==int(name!='endfield')
+            inputs[name]=paths
+        assert inputs['steampunk']==inputs['aether']
+        # Keep the original path lists, as a stale-build check would.
+        def hashes():
+            return {name:hashlib.sha256(b''.join(p.read_bytes() for p in paths)).hexdigest()
+                    for name,paths in inputs.items()}
+        original=layout.read_bytes()
+        before=hashes()
+        layout.write_bytes(original+b'\n/* dependency check */\n')
+        changed=hashes()
+        assert {k for k in before if before[k]!=changed[k]}=={'bundle','steampunk','aether'}
+        layout.write_bytes(original)
+        assert hashes()==before
+        print('Layout PASS: bundle, steampunk, aether changed and restored, endfield unchanged',before,changed)
         (temp/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.28)\nproject(theme_probe C)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nset(SDK_FIRMWARE_TARGET theme_probe)\nadd_library(theme_probe STATIC "${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/hub_ui.c")\ninclude("${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/ui/theme_build.cmake")\n')
         build=temp/'build'
         def configure(theme,success=True):
@@ -27,6 +49,12 @@ def run(src,sdk):
             assert ('frost_a' in symbols)==('glass' in data['widgets'])
         for theme in ('endfield','template','steampunk','handheld_rt','bundle','endfield'):
             configure(theme);check(theme)
+        configure('aether');check('steampunk')
+        assert load_theme(app,'aether')==load_theme(app,'steampunk')
+        subprocess.run([str(cmake),'-S',str(temp),'-B',str(build),'-DHUB_THEME=bundle',
+                        '-DHUB_HSLO=ON'],check=True,stdout=subprocess.DEVNULL)
+        selected=json.loads((build/'artifacts/hub-theme.json').read_text())
+        assert selected['theme_version']==load_theme(app,'bundle')['version']+'-hslo'
         for invalid in ('unknown_theme','../endfield','endfield;template'):configure(invalid,False)
         manifest=app/'ui/themes/template/theme.json';data=json.loads(manifest.read_text());data['api']=2;manifest.write_text(json.dumps(data))
         configure('template',False)

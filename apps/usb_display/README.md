@@ -35,13 +35,15 @@
 
 ## 主题
 
-双主题版每次开机默认进入 **ANCHOR 1.3.0**，可在板端或 PC 控制台一键切换为全新重构的 **AETHER 5.0 瑞士黑金镂空机械**（4× 超采样曜石钛表壳、日内瓦条纹暗钌镂空夹板、表盘内 10 点位双咬合骨架齿轮与 6 点位谐振摆轮常驻运转、双切面夜光太妃指针与绯红针尖扫秒针，静态资源仅 287 KiB）。还没收到电脑时间时，`UPTIME` 表示本次开机经过的时间。
+当前源码的双主题高速版候选为 THE HUB 2.26.6-hslo。开机默认进入 **ANCHOR 1.3.0**，可从板端或 PC 控制台切换到 **AETHER 5.1.1 黑金机械计时仪**。顶部下载链接仍对应已发布的 2.26.4-hslo。
 
 - [ANCHOR 1.3.0](ui/themes/endfield/) 舰桥战术风格，带余辉的数字管显示时间，分区显示读数。
-- [AETHER 5.0](ui/themes/steampunk/) 瑞士黑金镂空机械表盘、双切面太妃指针、表盘内活体咬合齿轮与谐振摆轮、低饱和暗钛按键区与配套 Regulator 弹窗。悬浮球和音乐空间随主题换色。
+- [AETHER 5.1.1](ui/themes/steampunk/) 用金色时针和银色分针读时，未校时时显示开机时长。十点位双齿轮和六点位摆轮随时间连续运动。音量和亮度可在副屏设置中拖动调节。电脑音量以百分比显示，本地增益用 dB 表示。
 - [基础模板](ui/themes/template/)供独立主题二次开发参考。
 
-AETHER 的衬线数字源自 Baskervville。字体与衍生字形适用 [SIL Open Font License 1.1 和随附版权声明](ui/themes/steampunk/Baskervville-OFL.txt)。
+构建时选择双主题 `HUB_THEME=bundle` 或独立主题 `HUB_THEME=steampunk`（别名 `aether`）。`usb_display status` 分开显示构建版本和活动主题。独立版隐藏主题切换入口。
+
+静态图、布局和读数蒙版已随源码提供。在主题目录用 Python 3.10+、Pillow、NumPy 运行 `python generate_photo_assets.py --fonts <字体目录>` 可重新生成。字体目录包含 `NotoSansSC-VF.ttf`、`NotoSerifSC-VF.ttf`。字形许可见 [Noto](ui/themes/steampunk/Noto-OFL.txt) 和 [Baskervville](ui/themes/steampunk/Baskervville-OFL.txt)。
 
 ## 接下来可以做什么
 

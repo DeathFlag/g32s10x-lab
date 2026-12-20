@@ -80,7 +80,7 @@ static void edge_contract(void)
         ui.rotation=(uint8_t)rot;
         hub_ui_set_home(&ui,false,fake_ms,false);
         hub_ui_size(&ui,&w,&h);
-        int x=w-19,y=h/2;
+        int x=w-15,y=h/2;
         assert(logical_touch(true,x-1,y)==USB_HUB_TOUCH_PC);
         assert(logical_touch(true,x-70,y)==USB_HUB_TOUCH_PC);
         assert(logical_touch(false,x-70,y)==USB_HUB_TOUCH_PC);
@@ -116,17 +116,17 @@ static void edge_contract(void)
 
         hub_ui_set_home(&ui,false,fake_ms,false);
         for(int step=-60;step<=60;step+=120){
-            assert(logical_touch(true,w/2,18)==USB_HUB_TOUCH_WAIT);
-            assert(logical_touch(true,w/2+step,21)==USB_HUB_TOUCH_LOCAL);
-            assert(logical_touch(false,w/2+step,21)==USB_HUB_TOUCH_LOCAL);
+            /* Current video policy keeps top-edge PC drags immediate. */
+            assert(logical_touch(true,w/2,0)==USB_HUB_TOUCH_PC);
+            assert(logical_touch(true,w/2+step,3)==USB_HUB_TOUCH_PC);
+            assert(logical_touch(false,w/2+step,3)==USB_HUB_TOUCH_PC);
             usb_hub_tick();
-            assert(!ui.home&&last_media_action==(step<0?HUB_PREV:HUB_NEXT));
+            assert(!ui.home&&host_count==prior);
         }
     }
-    assert(host_count==prior+8);host_count=prior;
     usb_hub_stop();
     assert(!allocations);
-    puts("Edge PASS: 4 rotations, exact 18/48 px boundaries, taps, diagonal and reversal pass-through, timeout, non-edge strokes and both track directions");
+    puts("Edge PASS: 4 rotations, exact 14/48 px boundaries, taps, diagonal and reversal pass-through, timeout, non-edge strokes and top-edge PC pass-through");
 }
 
 static void toast_contract(void)
@@ -325,15 +325,22 @@ static void music_contract(void)
         uint8_t state[49]={0xaf,0x70,4,1,0,0,0,0,0,0,0,0,0,0,0,0,5,60};
         usb_hub_music_packet(state,sizeof(state));fake_ms+=20;usb_hub_tick();
         assert(ui.spectrum_active&&!ui.spectrum_local&&ui.spectrum[0]==60);
+        /* Host data has priority until it explicitly drops MUSIC_LEVELS. */
         test_pcm_active=true;
+        test_pcm_levels[7]=12;
+        fake_ms+=20;usb_hub_tick();
+        assert(ui.spectrum_active&&!ui.spectrum_local&&ui.spectrum[0]==60);
+        state[16]=1;
+        usb_hub_music_packet(state,sizeof(state));
+        music_submits=ui_submitted;
         for(unsigned frame=1;frame<=6;frame++){
             test_pcm_levels[7]=(uint8_t)(32*frame);
             fake_ms+=20;usb_hub_tick();
             assert(ui.spectrum_local&&ui.spectrum[0]==0&&ui.spectrum[7]==32*frame);
-            assert(ui_submitted==music_submits+1+frame);
+            assert(ui_submitted==music_submits+frame);
         }
         assert(music_retained_frames>0);
-        test_pcm_active=false;
+        test_pcm_active=false;state[16]=5;usb_hub_music_packet(state,sizeof(state));
         fake_ms+=20;usb_hub_tick();
         assert(ui.spectrum_active&&!ui.spectrum_local&&ui.spectrum[0]==60);
         usb_hub_stream_start();usb_hub_note_video();assert(receive_video(&cfg));
@@ -344,6 +351,7 @@ static void music_contract(void)
         touch_action(HUB_MUSIC_HOME);usb_hub_tick();settle();assert(!ui.music&&ui.home&&!hub_music_memory());
         usb_hub_music_packet(state,sizeof(state));fake_ms+=20;usb_hub_tick();
         assert(ui.spectrum_active==hub_theme.home_spectrum&&!ui.spectrum_local);
+        state[16]=1;usb_hub_music_packet(state,sizeof(state));
         test_pcm_active=true;fake_ms+=20;usb_hub_tick();
         assert(ui.spectrum_local==hub_theme.home_spectrum);
         if(hub_theme.home_spectrum)assert(ui.spectrum[7]==192);
@@ -378,9 +386,10 @@ static void check_controls(void)
         if(b[i].action==HUB_THEME_SWITCH){
             themes++;
             if(ui.settings){
-                /* The lit segment is a read-only indicator, in the same
-                 * position on both themes. Only its peer can switch. */
-                assert(hub_ui_hit(&ui,w-(left+right)/2,(top+bottom)/2)==HUB_NONE);
+                /* ANCHOR mirrors the read-only segment. AETHER puts the
+                 * independent orb toggle in the opposite half. */
+                assert(hub_ui_hit(&ui,w-(left+right)/2,(top+bottom)/2)==
+                       (hub_theme_active==&steampunk_ops?HUB_ORB_TOGGLE:HUB_NONE));
             }
         }
         for(int y=top;y<bottom;y+=bottom-top-1)for(int x=left;x<right;x+=right-left-1)
@@ -413,6 +422,14 @@ static void bundle_contract(void)
         usb_hub_command(0x32,(uint8_t)rot);
         for(unsigned t=0;t<2;t++){
             check_controls();
+            const uint8_t tracks[] = {HUB_PREV, HUB_PLAY, HUB_NEXT};
+            for (unsigned k=0;k<sizeof(tracks);k++) {
+                int before=host_count;
+                touch_action(tracks[k]);
+                fake_ms+=21;
+                usb_hub_tick();
+                assert(host_count==before+1&&last_media_action==tracks[k]&&ui.home);
+            }
             const hub_theme_ops_t *previous=hub_theme_active;
             touch_action(HUB_THEME_SWITCH);
             fake_ms+=21;
@@ -421,7 +438,7 @@ static void bundle_contract(void)
             assert(!settings_cache.pixels&&allocations==HUB_BUFFERS);
         }
     }
-    puts("Home switch PASS: both directions, four rotations, 44 px touch targets");
+    puts("Home switch PASS: both directions, four rotations, 44 px touch targets, exact media HID reports");
     for(unsigned i=0;i<50;i++){
         usb_hub_command(0x32,(uint8_t)((i/2)%4));
         if(!ui.settings){touch_action(HUB_SETTINGS);usb_hub_tick();settle();}

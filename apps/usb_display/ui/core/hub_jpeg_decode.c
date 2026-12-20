@@ -218,7 +218,7 @@ static void idct_8x8(const int16_t in[64], uint8_t out[64])
         int s0 = in[i + 0], s1 = in[i + 8], s2 = in[i + 16], s3 = in[i + 24];
         int s4 = in[i + 32], s5 = in[i + 40], s6 = in[i + 48], s7 = in[i + 56];
         if ((s1 | s2 | s3 | s4 | s5 | s6 | s7) == 0) {
-            int dc = s0 << 2;
+            int dc = s0 * 4;
             for (int r = 0; r < 8; r++) tmp[r * 8 + i] = dc;
             continue;
         }
@@ -226,8 +226,8 @@ static void idct_8x8(const int16_t in[64], uint8_t out[64])
         int p1 = (p2 + p3) * 2217;
         int t2 = p1 + p3 * -7567;
         int t3 = p1 + p2 * 3135;
-        int t0 = (s0 + s4) << 12;
-        int t1 = (s0 - s4) << 12;
+        int t0 = (s0 + s4) * 4096;
+        int t1 = (s0 - s4) * 4096;
         int x0 = t0 + t3 + 512, x3 = t0 - t3 + 512;
         int x1 = t1 + t2 + 512, x2 = t1 - t2 + 512;
 
@@ -251,8 +251,8 @@ static void idct_8x8(const int16_t in[64], uint8_t out[64])
         int p1 = (p2 + p3) * 2217;
         int t2 = p1 + p3 * -7567;
         int t3 = p1 + p2 * 3135;
-        int t0 = (row[0] + row[4]) << 12;
-        int t1 = (row[0] - row[4]) << 12;
+        int t0 = (row[0] + row[4]) * 4096;
+        int t1 = (row[0] - row[4]) * 4096;
         int x0 = t0 + t3 + 65536 + (128 << 17);
         int x3 = t0 - t3 + 65536 + (128 << 17);
         int x1 = t1 + t2 + 65536 + (128 << 17);

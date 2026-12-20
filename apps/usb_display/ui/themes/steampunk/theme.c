@@ -1,8 +1,5 @@
-/* AETHER 4.2 Photographic Compact:
- * Combines the original AETHER 2.1 photographic brass/enamel/glass/tourbillon
- * plates (Q94 hardware-JPEGD compressed from 9.5 MiB down to ~355 KiB) with
- * 48 FPS blued-steel moon hands, top-left torn gears, bottom-right flywheel
- * linkage, and 3-slot retained dirty-rect rendering. */
+/* AETHER 5.1. Decoded plates live in the shared workspace. A retained
+ * buffer stores only the state needed to reconstruct its damaged regions. */
 #define HUB_THEME_PROVIDER steampunk_
 #include "ui/hub_theme.h"
 #include "backdrop.h"
@@ -19,7 +16,7 @@
 #include "im_time.h"
 #endif
 
-enum { GOLD = 0xf0daa8, AMBER = 0xdfc286, MUTED = 0x8896aa, GREEN = 0x5ed69e, CYAN = 0x5cc6e0 };
+enum { GOLD = 0xf0daa8, AMBER = 0xdfc286, MUTED = 0xacb5bf, GREEN = 0x97cdb9, CYAN = 0x91c8d4 };
 #if HUB_THEME_BUNDLE
 #include "hub_theme_ball.h"
 const hub_theme_info_t hub_theme = {"steampunk", HUB_STEAMPUNK_VERSION, 0x0a0d12, 360, false, false, true, true};
@@ -93,8 +90,8 @@ bool hub_theme_is_opaque(void) { return true; }
 void hub_theme_print_status(void)
 {
 #ifdef __riscv
-    im_shell_printf("AETHER photo=5.0 incremental=%u motion=%u background_builds=%u background_us=%u background_max_us=%u background_B=%u\r\n",
-                    retained_frames, live_motion, background_generation, background_us, background_max_us, background_bytes);
+    im_shell_printf("AETHER photo=%s incremental=%u motion=%u background_builds=%u background_us=%u background_max_us=%u background_B=%u\r\n",
+                    hub_theme.version, retained_frames, live_motion, background_generation, background_us, background_max_us, background_bytes);
 #endif
 }
 
@@ -103,12 +100,36 @@ static hub_rect_t button_rect(hub_button_t b)
     return (hub_rect_t){b.x, b.y, b.w, b.h};
 }
 
-static void key_feedback(hub_canvas_t *c, hub_button_t b, bool pressed)
+static void key_feedback(hub_canvas_t *canvas, hub_button_t b)
 {
-    if (!pressed) return;
-    /* All bakelite keycaps (including 切换主题·ANCHOR) are baked at 4x SSAA; warm backlit press glow when held. */
-    hub_rect_alpha(c, b.x + 6, b.y + 6, b.w - 12, b.h - 12, AMBER, 58);
-    hub_line(c, b.x + 12, b.y + b.h - 5, b.x + b.w - 12, b.y + b.h - 5, AMBER);
+    hub_canvas_t c = *canvas;
+    if (!steam_clip(&c, button_rect(b))) return;
+    const steam_map_t map = steam_map(&c);
+    const bool play = b.action == HUB_PLAY;
+    const bool link = b.action == HUB_THEME_SWITCH;
+    /* Walk bottom up so the original engraving is moved exactly once.
+     * The play bezel stays fixed. Only the circular insert travels. */
+    for (int y = c.y1-1; y >= c.y0; --y) {
+        int v = y-b.y, dy = v-b.h/2;
+        for (int x = c.x0; x < c.x1; ++x) {
+            int u = x-b.x, dx = u-b.w/2;
+            int ex = hub_clampi(9 - (u < b.w/2 ? u : b.w-1-u), 0, 9);
+            int ey = hub_clampi(9 - (v < b.h/2 ? v : b.h-1-v), 0, 9);
+            int d2 = dx*dx+dy*dy;
+            if (play ? d2 > 25*25 : ex*ex+ey*ey > 81) continue;
+            if (link && (abs(dx)>90 || abs(dy)>13)) continue;
+            uint16_t *p = steam_address(&c,&map,x,y);
+            uint16_t src = y > c.y0 ? p[-map.dy] : *p;
+            if (play) {
+                src = hub_blend(src, hub_color(c.s,0x825a29), (unsigned)(74+dy*2));
+                if (y > c.y0 && (p[-map.dy] >> 11) > 19 && d2 < 20*20) src = p[-map.dy];
+                if (d2 > 23*23) src = hub_blend(src,hub_color(c.s,GOLD),180);
+            } else if (!link) {
+                src = hub_blend(src,0,v < 5 ? 200U-30U*v : 52U);
+            }
+            steam_put(&c,&map,x,y,src,256);
+        }
+    }
 }
 
 static void paint_background(hub_canvas_t *canvas)
@@ -118,6 +139,17 @@ static void paint_background(hub_canvas_t *canvas)
     if (!steam_backdrop_decode_home(s->rotation, c.p)) {
         hub_rect(&c, 0, 0, c.w, c.h, 0x141b19);
     }
+#if HUB_THEME_BUNDLE
+    const hub_button_t b = steam_home_buttons(s)[9];
+    int x = b.x + b.w/2, y = b.y + b.h/2;
+    hub_line(&c,b.x+4,y,x-95,y,0x716550);
+    hub_line(&c,x+95,y,b.x+b.w-5,y,0x716550);
+    steam_caption(&c,x-79,y,"切换主题",0xc5c9ce);
+    steam_caption(&c,x-9,y,"ANCHOR",0xdac69f);
+    hub_line_aa(&c,x+66,y,x+80,y,280,GOLD);
+    hub_line_aa(&c,x+75,y-5,x+80,y,280,GOLD);
+    hub_line_aa(&c,x+75,y+5,x+80,y,280,GOLD);
+#endif
     steam_mechanisms_face(&c);
     steam_gauges_face(&c);
 }
@@ -163,8 +195,8 @@ static void paint_reveal(hub_canvas_t *c)
 
 static void lamp(hub_canvas_t *c, int x, int y, bool on, uint32_t color)
 {
-    hub_disk_aa(c, x + 1, y + 1, 6 * 256, 0x131714);
-    hub_ring_aa(c, x, y, 5 * 256, 256, 0x9a8050);
+    hub_disk_aa(c, x, y, 5 * 256, 0x111318);
+    hub_ring_aa(c, x, y, 5 * 256, 256, 0xb2a586);
     hub_disk_aa(c, x, y, 3 * 256, on ? color : 0x35423b);
     if (on) hub_pixel(c, x - 1, y - 1, 0xf3eccc);
 }
@@ -178,12 +210,12 @@ static uint16_t button_feedback_mask(const hub_ui_t *s)
     return mask;
 }
 
-static void draw_keys(hub_canvas_t *c, uint16_t feedback)
+static void draw_keys(hub_canvas_t *c, uint16_t feedback, bool indicator)
 {
     const hub_button_t *buttons = steam_home_buttons(c->s);
     for (unsigned i = 0; i < STEAM_BUTTONS; i++)
-        if (feedback & (1U << i)) key_feedback(c, buttons[i], true);
-    /* Subtle stream-ready green indicator jewel on Return key (original AETHER 2.1 detail). */
+        if (feedback & (1U << i)) key_feedback(c, buttons[i]);
+    if (!indicator) return;
     hub_button_t ret = buttons[8];
     lamp(c, ret.x + ret.w - 13, ret.y + 13, c->s->video_valid, GREEN);
 }
@@ -192,7 +224,7 @@ static hub_rect_t status_rect(const hub_canvas_t *c, const steam_layout_t *l)
 {
     /* Stays strictly inside the baked recessed obsidian status deck (never clips bezel). */
     bool land = (c->s->rotation & 1) != 0;
-    return (hub_rect_t){land ? 436 : 30, l->footer_y - 16, land ? 386 : 420, 32};
+    return (hub_rect_t){land ? 434 : 30, l->footer_y - 18, land ? 386 : 420, 36};
 }
 
 static uint32_t status_value(const hub_ui_t *s, uint32_t now)
@@ -218,13 +250,13 @@ static void status_rail(hub_canvas_t *c, uint32_t key)
 {
     const steam_layout_t *l = steam_layout(c->s);
     int y = l->footer_y;
-    bool land = (c->s->rotation & 1) != 0;
-    /* Portrait deck: x=26..454 (w=428, cols 98 / 240 / 382); Landscape deck: x=432..826 (w=394, cols 498 / 629 / 760) */
-    lamp(c, land ? 452 : 50, y, key & 1U, GREEN);
-    steam_engrave(c, land ? 510 : 112, y, key & 1U ? "PC LINK" : "LOCAL", 12, 1, 0, MUTED);
-    int mid_x = land ? 629 : 240;
+    lamp(c,l->gauge_x[0]-39,y,key&1U,GREEN);
+    steam_caption(c,l->gauge_x[0]-23,y,key&1U ? "电脑已连" : "电脑离线",0xd0d4d8);
+    int mid_x = l->gauge_x[1];
     if (key & 24U) {
-        steam_engrave(c, mid_x, y, (key & 24U) == 24U ? "OS MAPPING" : (key & 8U ? "SENT" : "NO USB"), 11, 1, 0, AMBER);
+        bool sent = (key & 24U) == 8U;
+        steam_caption(c,mid_x-(sent ? 22 : 30),y,(key & 24U)==24U ? "系统映射" :
+                      sent ? "已发送" : "操作失败",AMBER);
     } else if (key & 32U) {
         int left = mid_x - 38;
         for (unsigned i = 0; i < 8; i++) {
@@ -232,10 +264,14 @@ static void status_rail(hub_canvas_t *c, uint32_t key)
             hub_rect(c, left + (int)i * 10, y - h, 5, h * 2, i < 4 ? CYAN : AMBER);
         }
     } else {
-        steam_engrave(c, mid_x, y, (key & 4U) ? "STREAM LIVE" : "STANDBY", 12, 1, 0, (key & 4U) ? CYAN : MUTED);
+        bool live = (key & 4U) != 0;
+        lamp(c,mid_x-31,y,live,CYAN);
+        steam_caption(c,mid_x-(live?14:8),y,live ? "投屏中" : "待机",live ? CYAN : MUTED);
     }
-    int rx = land ? 762 : 382;
-    steam_engrave(c, rx, y, (key & (1U << 30)) ? "CLOCK SYNC" : "UPTIME", 12, 1, 0, GOLD);
+    bool synced = (key & (1U<<30)) != 0;
+    int rx = l->gauge_x[2];
+    lamp(c,rx-(synced?31:39),y,synced,GOLD);
+    steam_caption(c,rx-(synced?14:23),y,synced ? "已校时" : "开机时长",0xd0d4d8);
 }
 
 static void home_movement(hub_canvas_t *c, uint32_t now, const steam_motion_t *state)
@@ -294,8 +330,7 @@ static void mark_dial(steam_damage_t *damage, hub_canvas_t c, const uint16_t tur
     hub_point_q8_t paths[3][2];
     steam_clock_paths(c.s, turns, paths);
     for (unsigned i = 0; i < 3; i++) mark_hand(damage, c.s, paths[i][0], paths[i][1]);
-    const steam_layout_t *l = steam_layout(c.s);
-    mark_rect(damage, c, (hub_rect_t){l->clock_x - 32, l->clock_y + l->clock_r / 5 - 10, 65, 22});
+
 }
 
 static void scale_native(const hub_canvas_t *c, hub_rect_t r, unsigned brightness)
@@ -388,12 +423,21 @@ bool hub_theme_render_retained(const hub_ui_t *s, uint16_t *pixels, uint32_t now
     values[3] = status_value(s, now);
     for (unsigned i = 0; i < 4; i++)
         if (!reuse || values[i] != frame->instrument_values[i]) paint |= 1U << i;
-    /* Bits 0 & 1 always repaint top-left tear + bottom-right flywheel linkage. */
+    /* A changed indicator needs its own clean backdrop even if the key is held. */
+    bool led_changed = !reuse || ((values[3] ^ frame->instrument_values[3]) & 2U);
     unsigned field_bits = (paint << 2) | 3U;
     if (reuse) {
         changed = feedback ^ frame->button_feedback;
+        if (led_changed) changed |= 1U << 8;
         mark_dial(&damage, c, frame->motion_turn);
-        if (s->brightness != 100) mark_dial(&damage, c, turns);
+        if (s->brightness != 100) {
+            /* A hand crossing either window must be dimmed exactly once. */
+            const steam_layout_t *l = steam_layout(s);
+            mark_dial(&damage, c, turns);
+            mark_rect(&damage,c,l->mechanism);
+            mark_rect(&damage,c,l->crank);
+            field_bits &= ~3U;
+        }
         damage_spans(&c, &damage, 100, true);
         field_damage(c, field_bits, 100, true);
         key_damage(c, changed, 100, true);
@@ -406,7 +450,7 @@ bool hub_theme_render_retained(const hub_ui_t *s, uint16_t *pixels, uint32_t now
     for (unsigned i = 0; i < STEAM_GAUGES; i++)
         if (paint & (1U << i)) steam_gauge_draw(&c, i, values[i]);
     if (paint & 8U) status_rail(&c, values[3]);
-    draw_keys(&c, reuse ? (changed & feedback) : feedback);
+    draw_keys(&c, changed & feedback, led_changed || (changed & (1U<<8)));
     if (s->brightness != 100) {
         if (reuse) {
             damage_spans(&c, &damage, s->brightness, false);
@@ -427,42 +471,41 @@ bool hub_theme_render_retained(const hub_ui_t *s, uint16_t *pixels, uint32_t now
 
 static void slider(hub_canvas_t *c, hub_rect_t r, const hub_ui_t *s, bool volume)
 {
-    bool valid = !volume || s->volume_valid;
-    int level = volume ? s->volume : s->brightness;
     int min = volume ? 0 : 20;
-    int fill = valid ? hub_clampi(level - min, 0, 100 - min) * (r.h - 12) / (100 - min) : 0;
-    int top = r.y + r.h - 6 - fill;
-    if (fill > 0) {
-        /* Continuous curved liquid column matching original AETHER 2.1 verdigris/copper glass. */
-        for (int x = 5; x < r.w - 5; x++) {
-            int t = (x - 5) * 256 / (r.w - 10), edge = 256 - (t - 128) * (t - 128) / 64;
-            unsigned red = (unsigned)((volume ? 23 : 60) + edge * (volume ? 48 : 126) / 256);
-            unsigned green = (unsigned)((volume ? 40 : 26) + edge * (volume ? 65 : 66) / 256);
-            unsigned blue = (unsigned)((volume ? 36 : 8) + edge * (volume ? 50 : 19) / 256);
-            hub_rect(c, r.x + x, top, 1, fill, (red << 16) | (green << 8) | blue);
-        }
-        hub_line(c, r.x + 6, top, r.x + r.w - 7, top, volume ? 0x95b9a2 : 0xe8b363);
+    int level = hub_clampi(volume ? s->volume : s->brightness,min,100);
+    int cx = r.x + r.w/2, cy = r.y-28;
+    uint32_t tint = volume ? CYAN : AMBER;
+    if (volume && !s->volume_valid) {
+        steam_reading(c,cx+9,cy,"--",MUTED);
+        return;
     }
-    hub_rect_alpha(c, r.x + 12, r.y + 9, 2, r.h - 18, 0xf1e3b3, 48);
-    hub_rect_alpha(c, r.x + r.w - 10, r.y + 9, 1, r.h - 18, 0xc6cbbb, 24);
-    if (valid) {
-        int yy = hub_clampi(top, r.y + 9, r.y + r.h - 10);
-        hub_rect(c, r.x + 3, yy - 3, r.w - 6, 6, 0x403120);
-        hub_rect(c, r.x + 5, yy - 2, r.w - 10, 4, 0x8e7045);
-        hub_line(c, r.x + 6, yy - 2, r.x + r.w - 7, yy - 2, 0xc5a776);
-        hub_line(c, r.x + r.w / 2 - 8, yy, r.x + r.w / 2 + 8, yy, 0x332d20);
+    int pos = r.y + ((100-level)*(r.h-1)+(100-min)/2)/(100-min);
+    for (int dx=-6; dx<6; ++dx) {
+        int light = 250 - abs(dx*2+1)*14;
+        uint32_t color = steam_mix(volume ? 0x243f50 : 0x69451e,
+                                   volume ? 0xb7e5ef : 0xffe2a8,(unsigned)light);
+        hub_rect(c,cx+dx,pos,1,r.y+r.h-pos,color);
     }
+    hub_round_rect(c,(hub_rect_t){cx-26,pos-8,52,17},4,0x090b0c,0x090b0c,1);
+    static const uint32_t titanium[] = {
+        0xe0d9c6,0xafaead,0x898a8a,0x6e7074,0x5d6066,0x4d5057,0x41444a,
+        0x383b41,0x303339,0x2c2e34,0x27292f,0x22252b,0x1a1c20,0x15171a
+    };
+    for (int i=0;i<14;i++) {
+        int w = i==0 || i==13 ? 22 : i==1 || i==12 ? 24 : 25;
+        hub_rect(c,cx-w,pos-7+i,w*2,1,titanium[i]);
+    }
+    hub_rect(c,cx-13,pos-1,26,2,tint);
     char label[12];
     if (volume && !s->bridge_volume) {
-        unsigned half = 100U - (unsigned)hub_clampi(level, 0, 100);
-        snprintf(label, sizeof(label), "%s%u%s", half ? "-" : "", half / 2, (half & 1U) ? ".5" : "");
-    } else if (valid) {
-        snprintf(label, sizeof(label), "%d%%", level);
+        int half = 100-level;
+        snprintf(label,sizeof(label),"%s%d%s",half?"-":"",half/2,half&1?".5":"");
+        int end = steam_reading(c,cx-9,cy,label,tint);
+        steam_caption(c,end+2,cy+2," dB",tint);
     } else {
-        strcpy(label, "--");
+        snprintf(label,sizeof(label),"%d%%",level);
+        steam_reading(c,cx+(level==100?1:5),cy,label,tint);
     }
-    hub_rect_alpha(c, r.x + 6, r.y + r.h / 2 - 13, r.w - 12, 26, 0x0b100d, 212);
-    steam_engrave(c, r.x + r.w / 2, r.y + r.h / 2, label, strlen(label) > 4 ? 12 : 15, 1, 0, 0xf4d9a4);
 }
 
 static void modal_face(hub_canvas_t *c, hub_rect_t p, const hub_ui_t *s)
@@ -475,29 +518,29 @@ static void modal_face(hub_canvas_t *c, hub_rect_t p, const hub_ui_t *s)
 
 static void option_key(hub_canvas_t *c, hub_button_t b, bool pressed)
 {
+    int x = b.x+b.w/2, y = b.y+b.h/2;
     if (b.action == HUB_SETTINGS_CLOSE) {
-        if (pressed) hub_disk_aa(c, b.x + b.w / 2, b.y + b.h / 2, 16 * 256, 0xe8b363);
+        hub_disk_aa(c,x,y,18*256,pressed ? 0x594531 : 0x14171d);
+        hub_ring_aa(c,x,y,18*256,310,pressed ? GOLD : 0x717276);
+        hub_line_aa(c,x-6,y-6,x+6,y+6,415,0xf6f5f0);
+        hub_line_aa(c,x-6,y+6,x+6,y-6,415,0xf6f5f0);
         return;
     }
-    /* Obsidian & champagne titanium capsules inside Regulator modal */
-    if (b.action == HUB_MUTE) {
-        hub_round_rect(c, button_rect(b), 7, pressed ? 0x262e3c : 0x12161e, pressed ? GOLD : 0x384456, 1);
-        steam_chinese(c, b.x + 56, b.y + b.h / 2, "静音", GOLD);
-        lamp(c, b.x + b.w - 85, b.y + b.h / 2, c->s->muted, AMBER);
-        steam_engrave(c, b.x + b.w - 46, b.y + b.h / 2, c->s->muted ? "ON" : "OFF", 13, 1, 0, c->s->muted ? GOLD : MUTED);
-        return;
+    hub_round_rect(c,button_rect(b),8,0x181b20,pressed ? 0x13161a : 0x444850,1);
+    for (int j=1; j<b.h-1; j++) {
+        int d = j < b.h/2 ? j : b.h-1-j;
+        int m = d<2 ? 7 : d<3 ? 5 : d<4 ? 4 : d<5 ? 3 : d<7 ? 2 : 1;
+        uint32_t ink = steam_mix(pressed ? 0x111419 : 0x32363c,pressed ? 0x2d2924 : 0x171a20,
+                                 (unsigned)(j*256/b.h));
+        hub_rect(c,b.x+m,b.y+j,b.w-2*m,1,ink);
     }
-    hub_round_rect(c, button_rect(b), 7, pressed ? 0x262e3c : 0x12161e, pressed ? GOLD : 0x384456, 1);
-    int x = b.x + b.w / 2, y = b.y + b.h / 2 + (pressed ? 1 : 0);
-    if (b.action == HUB_THEME_SWITCH) {
-        steam_chinese(c, x - 34, y, "主题", GOLD);
-        steam_engrave(c, x + 28, y, b.label, 12, 1, 0, AMBER);
-        return;
-    }
-    bool on = !c->s->orb_hidden;
-    steam_chinese(c, x - 34, y, "浮球", GOLD);
-    lamp(c, x + 4, y, on, GREEN);
-    steam_engrave(c, x + 36, y, on ? "ON" : "OFF", 12, 1, 0, on ? GOLD : MUTED);
+    if (!pressed) hub_line(c,b.x+9,b.y+2,b.x+b.w-10,b.y+2,0x51545a);
+    y += pressed ? 2 : 0;
+    bool theme = b.action==HUB_THEME_SWITCH;
+    bool on = b.action==HUB_MUTE ? c->s->muted : !c->s->orb_hidden;
+    steam_caption(c,b.x+13,y,theme ? "切换主题" : b.label,0xf1f0e9);
+    steam_caption(c,b.x+b.w-(theme?77:58),y,theme ? "ANCHOR" : on ? "已开启" : "已关闭",
+                  theme ? AMBER : on ? CYAN : MUTED);
 }
 
 static void modal_keys(hub_canvas_t *c, hub_rect_t p, const hub_ui_t *s, bool refresh)
@@ -537,7 +580,8 @@ static void modal_sliders(hub_canvas_t *c, const hub_ui_t *s, const uint16_t *ba
         hub_rect_t native = {0};
         if (base && s->brightness != 100) {
             hub_canvas_t clip = *c;
-            if (steam_clip(&clip, r)) {
+            /* Restore both the track and the independent readout above it. */
+            if (steam_clip(&clip,(hub_rect_t){r.x,r.y-43,r.w+18,r.h+53})) {
                 native = native_clip(&clip);
                 for (int y = native.y; y < native.y + native.h; y++) {
                     unsigned start = (unsigned)(y * 480 + native.x);
@@ -598,14 +642,15 @@ void hub_theme_render(const hub_ui_t *s, uint16_t *pixels, uint32_t now, const u
         hub_canvas_t fr = c;
         fr.s = &regulator.ui;
         home_movement(&fr, regulator.time, &regulator.motion);
+        draw_keys(&fr,0,true);
     } else {
         regulator.valid = false;
         steam_motion_update(&motion, s, now);
         home_movement(&c, now, &motion);
-        draw_keys(&c, button_feedback_mask(s));
+        draw_keys(&c, button_feedback_mask(s), true);
     }
     if (modal) {
-        hub_rect_alpha(&c, 0, 0, c.w, c.h, 0x07100e, modal * 165 / 256);
+        hub_rect_alpha(&c, 0, 0, c.w, c.h, 0x080810, modal * 201 / 256);
         hub_canvas_t overlay = c;
         overlay.opacity = amount * modal / 256;
         hub_rect_t p;

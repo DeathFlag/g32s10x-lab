@@ -96,3 +96,33 @@ void steam_roman(hub_canvas_t *c,int x,int y,const char *digits,int height,unsig
 {
     engrave(c,&dial,x,y,digits,height,-1,171,turn,0x251b15);
 }
+
+#include "assets/steam_photo_data.h"
+#include "layout.h"
+
+int steam_caption(hub_canvas_t *canvas, int x, int cy, const char *key, uint32_t color)
+{
+    for (unsigned i = 0; i < sizeof(steam_labels)/sizeof(steam_labels[0]); ++i) {
+        const steam_mask_t *g = &steam_labels[i];
+        if (strcmp(key, g->key)) continue;
+        int y = cy - g->h/2;
+        hub_canvas_t c = *canvas;
+        if (steam_clip(&c, (hub_rect_t){x, y, g->w, g->h})) {
+            steam_map_t map = steam_map(&c);
+            uint16_t ink = hub_color(c.s, color);
+            for (int row = c.y0; row < c.y1; ++row) {
+                const uint8_t *a = steam_masks + g->offset + (row-y)*g->w;
+                for (int col = c.x0; col < c.x1; ++col)
+                    if (a[col-x]) steam_put(&c, &map, col, row, ink, a[col-x]+1U);
+            }
+        }
+        return x+g->w;
+    }
+    return x;
+}
+
+int steam_reading(hub_canvas_t *c, int x, int cy, const char *text, uint32_t color)
+{
+    while (*text) x = steam_caption(c, x, cy, (char[]){*text++, 0}, color);
+    return x;
+}

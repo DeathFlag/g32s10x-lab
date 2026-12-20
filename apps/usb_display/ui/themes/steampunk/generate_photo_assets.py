@@ -1,747 +1,466 @@
-"""Generate AETHER 5.0 'Swiss Obsidian & Champagne Skeleton Chronometer' assets from scratch.
-
-100% bespoke 4x supersampled haute horlogerie (zero legacy brown AI textures):
-  - Deep satin-brushed PVD obsidian titanium chassis with 4 recessed watchmaker screws
-  - Grand Openworked Skeleton Chronometer: stepped dark-titanium & champagne-gold bezel
-    with 8 octagonal-aligned watchmaker bezel bolts, circular-perlage movement pit,
-    Côtes de Genève ruthenium skeleton bridges with hand-beveled gold chamfers & synthetic
-    ruby chatons, precision 60-minute railroad track + 12 applied faceted baton indices,
-    and sapphire crystal anti-reflective sheen
-  - Dedicated openworked windows inside the dial for live 60 FPS meshing gear train
-    (10 o'clock) + live 60 FPS oscillating exposed balance wheel / tourbillon (6 o'clock)
-  - Sleek recessed obsidian telemetry bars (CPU / RAM / USB MB/S)
-  - Low-saturation sculpted dark-titanium tactile control deck with crisp 4x typography
-  - Matching Obsidian & Champagne Regulator settings modals (portrait + landscape)
+"""AETHER 5.1. Run with Python, Pillow, NumPy and the Noto Sans/Serif SC
+variable fonts (OFL). Geometry is also emitted for the native hit map.
+No reference image or external project tree is read by the renderer.
 """
-from pathlib import Path
+import argparse
 import io
 import math
+from functools import lru_cache
+from pathlib import Path
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-OUT = Path(r'C:\Users\user\Documents\deepseek_games\_usbdisp\hub_v3_repo\apps\usb_display\ui\themes\steampunk\assets')
-PREVIEW = Path(r'C:\Users\user\.gemini\antigravity\brain\48ee0e99-896f-44ce-bd55-f21faf7eb6f0\scratch\aether_v50_preview')
-OUT.mkdir(parents=True, exist_ok=True)
-PREVIEW.mkdir(parents=True, exist_ok=True)
-FONTS = Path(r'C:\Windows\Fonts')
-
-# Haute Horlogerie Obsidian & Champagne Palette
-OBS_DEEP   = (8, 10, 14)
-OBS_MID    = (15, 19, 26)
-TITANIUM   = (24, 30, 40)
-RUTHENIUM  = (42, 49, 62)
-STEEL_HI   = (132, 145, 166)
-GOLD_LO    = (118, 95, 56)
-GOLD_MID   = (196, 166, 110)
-GOLD_HI    = (240, 218, 168)
-IVORY      = (236, 240, 246)
-SUB_TXT    = (136, 150, 170)
-RUBY_CORE  = (228, 44, 94)
-RUBY_HI    = (255, 152, 184)
-CYAN_ACC   = (92, 198, 224)
+S = 4
+GOLD, LIGHT, WHITE, GREY = '#dfbf87', '#fae4b6', '#f1f0e9', '#acb5bf'
+ACTIONS = ['PREV', 'PLAY', 'NEXT', 'FILES', 'NOTES', 'CALC', 'MUSIC',
+           'SETTINGS', 'RETURN', 'THEME_SWITCH']
+LABELS = ['上一首', '播放暂停', '下一首', '文件管理', '记事本', '计算器', '音乐空间',
+          '副屏设置', '返回投屏', 'ANCHOR']
 
 
-def pick_font(names, size):
-    for n in names:
-        p = FONTS / n
-        if p.exists():
-            return ImageFont.truetype(str(p), max(8, int(round(size))))
-    return ImageFont.truetype(str(FONTS / 'msyh.ttc'), max(8, int(round(size))))
+class Layout:
+    def __init__(self, land):
+        self.land = land
+        self.size = (854, 480) if land else (480, 854)
+        self.clock = (216, 193, 170) if land else (240, 214, 190)
+        self.gears = (124, 124, 80, 76) if land else (137, 137, 86, 83)
+        self.balance = (172, 218, 88, 88) if land else (191, 242, 98, 98)
+        self.gauges = (430, 77, 394, 64) if land else (26, 422, 428, 61)
+        self.media = (430, 156, 394, 72) if land else (26, 496, 428, 70)
+        self.status = (430, 388, 394, 56) if land else (26, 778, 428, 48)
+        self.modal = (147, 39, 560, 402) if land else (32, 164, 416, 526)
+        x, y, w, h = self.media
+        cx, cy = x + w // 2, y + h // 2
+        self.buttons = [(x+4, cy-23, w//2-47, 46), (cx-32, cy-32, 64, 64),
+                        (cx+43, cy-23, w//2-47, 46)]
+        for i in range(4):
+            a, b = round(i*(w+8)/4), round((i+1)*(w+8)/4)
+            self.buttons.append((x+a, 244 if land else 582, b-a-8, 77 if land else 72))
+        self.buttons += ([(30, 388, 180, 56), (222, 388, 180, 56), (430, 332, 394, 45)]
+                         if land else [(26, 670, 208, 55), (246, 670, 208, 55), (26, 730, 428, 44)])
+        self.tracks = ([(251, 161, 118, 130), (484, 161, 118, 130)] if land else
+                       [(94, 286, 118, 254), (267, 286, 118, 254)])
+        x, y, w, h = self.modal
+        self.close = x+w-60, y+12, 44, 44
+        k = (w-60)//2
+        self.options = [(x+25, y+h-127, k, 44), (x+35+k, y+h-127, k, 44),
+                        (x+25, y+h-72, w-50, 46)]
+
+    def columns(self):
+        x, y, w, h = self.gauges
+        return [x + round((i+.5)*w/3) for i in range(3)]
 
 
-def make_obsidian_chassis(w: int, h: int, cx_glow: float, cy_glow: float, seed: int = 5001) -> Image.Image:
-    """Create satin vertical-brushed PVD obsidian titanium plate with subtle studio lighting."""
-    yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-    xx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
-
-    # Base deep obsidian gradient (top-left studio key light)
-    r = 10.0 + 9.0 * (1.0 - yy) + 3.0 * (1.0 - xx)
-    g = 12.5 + 11.0 * (1.0 - yy) + 3.5 * (1.0 - xx)
-    b = 17.0 + 14.0 * (1.0 - yy) + 4.5 * (1.0 - xx)
-
-    # Subtle warm champagne radial reflection pool behind the chronometer
-    gx, gy = cx_glow / w, cy_glow / h
-    dist2 = ((xx - gx) * (w / float(h))) ** 2 + (yy - gy) ** 2
-    halo = np.exp(-dist2 * 5.5)
-    r += halo * 22.0
-    g += halo * 18.0
-    b += halo * 12.0
-
-    # Fine vertical satin brushed titanium micro-striations
-    rng = np.random.default_rng(seed)
-    col_streaks = rng.normal(0.0, 1.35, (1, w)).astype(np.float32)
-    fine_grain = rng.normal(0.0, 0.75, (h, w)).astype(np.float32)
-    brush = col_streaks + fine_grain
-
-    rgb = np.stack([
-        np.clip(r + brush, 4, 255),
-        np.clip(g + brush * 1.04, 5, 255),
-        np.clip(b + brush * 1.12, 7, 255),
-    ], axis=-1).astype(np.uint8)
-    base = Image.fromarray(rgb, 'RGB').convert('RGBA')
-
-    # Crisp 4x outer architectural chamfered titanium bezel + champagne hairline + 4 hex screws
-    S = 2
-    ov = Image.new('RGBA', (w * S, h * S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-    pad = 7 * S
-    d.rounded_rectangle((pad, pad, w * S - pad - 1, h * S - pad - 1),
-                        radius=14 * S, outline=(62, 74, 92, 130), width=2)
-    d.rounded_rectangle((pad + 2, pad + 2, w * S - pad - 3, h * S - pad - 3),
-                        radius=13 * S, outline=GOLD_MID + (95,), width=1)
-    # Top specular rim highlight
-    d.line([(pad + 18 * S, pad + 1), (w * S - pad - 18 * S, pad + 1)],
-           fill=GOLD_HI + (110,), width=2)
-
-    # 4 watchmaker recessed titanium/champagne corner screws
-    for sx, sy, ang in (
-        (18 * S, 18 * S, 42),
-        ((w - 18) * S, 18 * S, 135),
-        (18 * S, (h - 18) * S, 125),
-        ((w - 18) * S, (h - 18) * S, 38),
-    ):
-        draw_watch_screw(d, sx, sy, 4.4 * S, ang, gold=False)
-
-    return Image.alpha_composite(base, ov.resize((w, h), Image.Resampling.LANCZOS))
+def initializer(row):
+    return '{' + ', '.join(map(str, row)) + '}'
 
 
-def draw_watch_screw(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float, angle_deg: float = 35.0, gold: bool = True):
-    """Precision watchmaker slotted screw head (hex-beveled chamfer)."""
-    d.ellipse((cx - r - 1.5, cy - r - 1.5, cx + r + 1.5, cy + r + 1.5), fill=(4, 5, 8, 240))
-    rim = GOLD_LO if gold else (54, 64, 78)
-    face = GOLD_MID if gold else (96, 108, 126)
-    hi = GOLD_HI if gold else (156, 168, 186)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=rim + (255,))
-    d.ellipse((cx - r * 0.84, cy - r * 0.84, cx + r * 0.84, cy + r * 0.84), fill=face + (255,))
-    d.arc((cx - r * 0.84, cy - r * 0.84, cx + r * 0.84, cy + r * 0.84),
-          start=200, end=340, fill=hi + (210,), width=max(1, int(r * 0.22)))
-    rad = math.radians(angle_deg)
-    dx, dy = math.cos(rad) * (r * 0.72), math.sin(rad) * (r * 0.72)
-    d.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=(12, 14, 18, 255), width=max(2, int(r * 0.30)))
+def geometry(layouts):
+    rows = ['/* Generated with the plates by generate_photo_assets.py */',
+            'static const steam_layout_t layouts[2] = {']
+    for l in layouts:
+        rows += ['    {', '        %s,' % ', '.join(map(str, l.clock)),
+                 '        %s, %s, %s,' % tuple(map(initializer, (l.balance, l.gears, l.gauges))),
+                 '        %d, %s,' % (l.status[1]+l.status[3]//2, initializer(l.columns())),
+                 '        %s, %s,' % (initializer(l.modal), initializer(l.close)),
+                 '        {%s},' % ', '.join(map(initializer, l.tracks)),
+                 '        {%s}' % ', '.join(map(initializer, l.options)), '    },']
+    rows += ['};', 'static const hub_button_t buttons[2][STEAM_BUTTONS] = {']
+    for l in layouts:
+        rows.append('    {')
+        for box, action, label in zip(l.buttons, ACTIONS, LABELS):
+            if action == 'THEME_SWITCH':
+                rows.append('#if HUB_THEME_BUNDLE')
+            rows.append('        {%s, HUB_%s, "%s"},' % (', '.join(map(str, box)), action, label))
+        rows += ['#endif', '    },']
+    return '\n'.join(rows+['};', ''])
 
 
-def draw_ruby_chaton(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float):
-    """Gleaming synthetic watchmaker ruby jewel set inside a polished champagne-gold chaton."""
-    # Recessed dark bevel + polished gold chaton ring
-    d.ellipse((cx - r * 1.48, cy - r * 1.48, cx + r * 1.48, cy + r * 1.48), fill=(8, 10, 14, 240))
-    d.ellipse((cx - r * 1.32, cy - r * 1.32, cx + r * 1.32, cy + r * 1.32), fill=GOLD_MID + (255,))
-    d.arc((cx - r * 1.32, cy - r * 1.32, cx + r * 1.32, cy + r * 1.32),
-          start=205, end=335, fill=GOLD_HI + (255,), width=max(1, int(r * 0.28)))
-    # Deep crimson-magenta ruby body
-    d.ellipse((cx - r * 0.92, cy - r * 0.92, cx + r * 0.92, cy + r * 0.92), fill=(122, 14, 46, 255))
-    d.ellipse((cx - r * 0.74, cy - r * 0.74, cx + r * 0.74, cy + r * 0.74), fill=RUBY_CORE + (255,))
-    # Inner gold pivot pin + specular ruby glint
-    d.ellipse((cx - r * 0.26, cy - r * 0.26, cx + r * 0.26, cy + r * 0.26), fill=GOLD_HI + (255,))
-    d.ellipse((cx - r * 0.52, cy - r * 0.56, cx - r * 0.16, cy - r * 0.20), fill=RUBY_HI + (245,))
+def px(*args):
+    return tuple(round(v*S) for v in args)
 
 
-def draw_skeleton_chronometer(canvas_rgba: Image.Image, cx: int, cy: int, radius: int):
-    """Render a 4x supersampled Swiss Obsidian & Champagne Openworked Skeleton Chronometer.
-
-    Leaves two clean openworked cavities for live 60 FPS C mechanisms:
-      - Upper-left meshing gear train cavity around (cx - 0.30*r, cy - 0.25*r)
-      - Lower 6 o'clock flying balance wheel / tourbillon aperture at (cx, cy + 0.44*r)
-    """
-    S = 4
-    pad = 22
-    side = (radius + pad) * 2
-    W = side * S
-    c = W * 0.5
-    R = radius * S
-
-    layer = Image.new('RGBA', (W, W), (0, 0, 0, 0))
-
-    # 1. Soft multi-layered architectural drop shadow onto brushed chassis
-    sh = Image.new('RGBA', (W, W), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).ellipse((c - R + 2 * S, c - R + 7 * S, c + R + 4 * S, c + R + 10 * S),
-                               fill=(0, 0, 0, 215))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=6.5 * S))
-    layer.alpha_composite(sh)
-
-    # 2. Vectorized metallic outer case + brushed titanium bezel + inner champagne rehaut
-    yy, xx = np.mgrid[0:W, 0:W].astype(np.float32)
-    dx = xx - c
-    dy = yy - c
-    dist = np.sqrt(dx * dx + dy * dy)
-    ang = np.arctan2(dy, dx)  # -pi..pi
-
-    # Directional studio sheen across radial metallic rings (top-left key light)
-    light_dir = np.cos(ang + math.pi * 0.72)  # +1 at top-left, -1 at bottom-right
-    sheen2 = np.cos(2.0 * (ang + math.pi * 0.68))  # classic conical sunburst brushed metal!
-
-    case_arr = np.zeros((W, W, 4), dtype=np.uint8)
-
-    # Outer champagne chamfer lip (R*0.975 .. R)
-    m_lip = (dist <= R) & (dist > R * 0.972)
-    t_lip = (R - dist[m_lip]) / (R * 0.028)
-    lit = 0.55 + 0.35 * light_dir[m_lip] + 0.14 * sheen2[m_lip]
-    case_arr[m_lip, 0] = np.clip(165 * lit + 35 * t_lip, 28, 250).astype(np.uint8)
-    case_arr[m_lip, 1] = np.clip(138 * lit + 28 * t_lip, 22, 232).astype(np.uint8)
-    case_arr[m_lip, 2] = np.clip(90 * lit + 18 * t_lip, 14, 185).astype(np.uint8)
-    case_arr[m_lip, 3] = 255
-
-    # Satin PVD brushed dark-titanium wide bezel (R*0.878 .. R*0.972)
-    m_bez = (dist <= R * 0.972) & (dist > R * 0.878)
-    l_b = 0.5 + 0.32 * light_dir[m_bez] + 0.22 * sheen2[m_bez]
-    # Subtle concentric machined micro-grooves
-    groove = np.sin(dist[m_bez] * 0.9) * 3.0
-    case_arr[m_bez, 0] = np.clip(32 + 24 * l_b + groove, 10, 95).astype(np.uint8)
-    case_arr[m_bez, 1] = np.clip(38 + 27 * l_b + groove, 12, 106).astype(np.uint8)
-    case_arr[m_bez, 2] = np.clip(48 + 33 * l_b + groove, 16, 124).astype(np.uint8)
-    case_arr[m_bez, 3] = 255
-
-    # Inner champagne-gold stepped rehaut (R*0.848 .. R*0.878)
-    m_reh = (dist <= R * 0.878) & (dist > R * 0.848)
-    l_r = 0.55 + 0.38 * (-light_dir[m_reh]) + 0.16 * sheen2[m_reh]  # concave inner wall catches opposite light!
-    case_arr[m_reh, 0] = np.clip(175 * l_r, 36, 245).astype(np.uint8)
-    case_arr[m_reh, 1] = np.clip(146 * l_r, 28, 222).astype(np.uint8)
-    case_arr[m_reh, 2] = np.clip(92 * l_r, 18, 170).astype(np.uint8)
-    case_arr[m_reh, 3] = 255
-
-    # Deep anthracite movement pit (dist <= R*0.848) with subtle perlage shimmer
-    m_pit = dist <= R * 0.848
-    # Subtle circular engine-turned perlage texture in dark ruthenium
-    perl = (np.sin(dx[m_pit] * 0.16) * np.sin(dy[m_pit] * 0.16)) * 3.5
-    vig = np.clip(1.0 - (dist[m_pit] / (R * 0.85)) ** 2 * 0.55, 0.35, 1.0)
-    case_arr[m_pit, 0] = np.clip((10 + perl) * vig + 3, 5, 32).astype(np.uint8)
-    case_arr[m_pit, 1] = np.clip((13 + perl) * vig + 4, 6, 38).astype(np.uint8)
-    case_arr[m_pit, 2] = np.clip((18 + perl) * vig + 5, 8, 48).astype(np.uint8)
-    case_arr[m_pit, 3] = 255
-
-    layer.alpha_composite(Image.fromarray(case_arr, 'RGBA'))
-
-    # 3. True Haute Horlogerie Openworked Skeleton Architecture (AP Calibre 3132 inspired!)
-    # Deep open movement pit with subtle recessed underlying train plates & dark-gold barrel,
-    # spanned by sweeping asymmetric Côte de Genève ruthenium skeleton bridges with
-    # hand-beveled champagne-gold anglage and glowing synthetic ruby chatons.
-    d_pit = ImageDraw.Draw(layer)
-
-    # Recessed dark-rhodium & muted-gold secondary depth wheels inside the deep pit
-    # (gives authentic 3D mechanical depth behind the live 60 FPS foreground gears & balance!)
-    def draw_recessed_wheel(wcx, wcy, wr, teeth_n, spokes_n, col_rim, col_hub):
-        d_pit.ellipse((wcx - wr, wcy - wr, wcx + wr, wcy + wr),
-                      outline=col_rim, width=max(3, int(3.2 * S)))
-        d_pit.ellipse((wcx - wr * 0.78, wcy - wr * 0.78, wcx + wr * 0.78, wcy + wr * 0.78),
-                      outline=col_rim, width=max(1, int(1.0 * S)))
-        for k in range(teeth_n):
-            a = math.radians(k * 360.0 / teeth_n)
-            d_pit.line([
-                (wcx + math.cos(a) * wr * 0.96, wcy + math.sin(a) * wr * 0.96),
-                (wcx + math.cos(a) * wr * 1.07, wcy + math.sin(a) * wr * 1.07),
-            ], fill=col_rim, width=max(2, int(1.6 * S)))
-        for k in range(spokes_n):
-            a = math.radians(k * 360.0 / spokes_n + 14.0)
-            d_pit.line([(wcx, wcy), (wcx + math.cos(a) * wr * 0.92, wcy + math.sin(a) * wr * 0.92)],
-                       fill=col_rim, width=max(2, int(2.4 * S)))
-        d_pit.ellipse((wcx - wr * 0.24, wcy - wr * 0.24, wcx + wr * 0.24, wcy + wr * 0.24),
-                      fill=col_hub)
-
-    # Recessed mainspring barrel at 1:30 (warm muted antique gold) + crown ratchet at 3:30 (dark steel)
-    draw_recessed_wheel(c + 0.30 * R, c - 0.16 * R, 0.27 * R, 36, 5, (72, 60, 40, 225), (42, 36, 26, 255))
-    draw_recessed_wheel(c + 0.38 * R, c + 0.20 * R, 0.19 * R, 28, 4, (54, 62, 74, 210), (30, 35, 44, 255))
-    draw_recessed_wheel(c - 0.40 * R, c + 0.22 * R, 0.18 * R, 24, 4, (58, 66, 78, 200), (32, 37, 46, 255))
-    # Subtle concentric spiral mainspring hairlines inside 1:30 barrel
-    for rr_f in (0.11, 0.15, 0.19):
-        rr_s = rr_f * R
-        d_pit.ellipse((c + 0.30 * R - rr_s, c - 0.16 * R - rr_s,
-                       c + 0.30 * R + rr_s, c - 0.16 * R + rr_s),
-                      outline=(96, 80, 52, 130), width=max(1, int(0.8 * S)))
-
-    # Build Côtes de Genève vertical-striped dark ruthenium texture
-    geneva = np.zeros((W, W, 4), dtype=np.uint8)
-    stripe_w = max(8.0, R * 0.068)
-    phase = (xx % stripe_w) / stripe_w
-    g_wave = np.sin(phase * math.pi) * 16.0 + (1.0 - yy / W) * 15.0
-    geneva[:, :, 0] = np.clip(29 + g_wave, 16, 72).astype(np.uint8)
-    geneva[:, :, 1] = np.clip(34 + g_wave * 1.06, 19, 80).astype(np.uint8)
-    geneva[:, :, 2] = np.clip(43 + g_wave * 1.15, 24, 96).astype(np.uint8)
-    geneva[:, :, 3] = 255
-    geneva_img = Image.fromarray(geneva, 'RGBA')
-
-    # Sculpted Openworked Y-Calibre + Sweeping Twin-Arch Skeleton Bridges!
-    # Leaves LARGE continuous open movement space (no cartoonish isolated holes!):
-    #   - 10 o'clock live meshing gears zone centered around (c - 0.30*R, c - 0.18*R)
-    #   - 6 o'clock grand live flying balance wheel centered at (c, c + 0.38*R), r = 0.26*R
-    bmask = Image.new('L', (W, W), 0)
-    bd = ImageDraw.Draw(bmask)
-
-    def pt(ux, uy):
-        return (c + ux * R, c + uy * R)
-
-    # Thin outer movement ring seat (0.74R .. 0.84R)
-    bd.ellipse((c - R * 0.84, c - R * 0.84, c + R * 0.84, c + R * 0.84), fill=255)
-    bd.ellipse((c - R * 0.74, c - R * 0.74, c + R * 0.74, c + R * 0.74), fill=0)
-
-    # 1. Clean curved 12 o'clock horology cartouche bridge (generous space for AETHER signature!)
-    bd.polygon([
-        pt(-0.34, -0.76), pt(0.34, -0.76),
-        pt(0.38, -0.58), pt(0.30, -0.34),
-        pt(-0.30, -0.34), pt(-0.38, -0.58),
-    ], fill=255)
-    # Tapered spine connecting 12 o'clock bridge cleanly down into center arbor
-    bd.polygon([pt(-0.075, -0.36), pt(0.075, -0.36), pt(0.11, 0.0), pt(-0.11, 0.0)], fill=255)
-
-    # 2. Asymmetric sculptural diagonal skeleton struts (AP Royal Oak Openworked signature!)
-    # Upper-right barrel cock (1:30 -> center)
-    bd.polygon([pt(0.68, -0.34), pt(0.74, -0.22), pt(0.14, 0.06), pt(0.08, -0.07)], fill=255)
-    # Lower-left diagonal gear-train strut (8:30 -> center)
-    bd.polygon([pt(-0.74, 0.16), pt(-0.66, 0.30), pt(-0.06, 0.09), pt(-0.14, -0.04)], fill=255)
-    # Lower-right asymmetric escapement bridge (4:00 -> 6 o'clock balance edge)
-    bd.polygon([pt(0.72, 0.24), pt(0.62, 0.42), pt(0.26, 0.26), pt(0.32, 0.14)], fill=255)
-    # Center arbor boss
-    bd.ellipse((c - R * 0.135, c - R * 0.135, c + R * 0.135, c + R * 0.135), fill=255)
-
-    # Keep the 10 o'clock live meshing gear zone & 6 o'clock grand balance wheel zone 100% open!
-    g1x, g1y, g1r = c - 0.31 * R, c - 0.18 * R, 0.24 * R
-    bd.ellipse((g1x - g1r, g1y - g1r, g1x + g1r, g1y + g1r), fill=0)
-    bx, by, br = c, c + 0.38 * R, 0.275 * R
-    bd.ellipse((bx - br, by - br, bx + br, by + br), fill=0)
-
-    # Bridge drop shadow onto deep movement pit
-    b_sh = Image.new('RGBA', (W, W), (0, 0, 0, 0))
-    b_sh.paste((0, 0, 0, 185), (int(1.6 * S), int(3.2 * S)), bmask)
-    layer.alpha_composite(b_sh.filter(ImageFilter.GaussianBlur(radius=2.8 * S)))
-
-    # Hand-beveled champagne-gold 'anglage' edges along EVERY skeleton bridge contour!
-    dilated = bmask.filter(ImageFilter.MaxFilter(5))
-    edge_arr = np.clip(np.asarray(dilated, dtype=np.int16) - np.asarray(bmask, dtype=np.int16), 0, 255).astype(np.uint8)
-    chamfer = Image.new('RGBA', (W, W), GOLD_MID + (245,))
-    chamfer.putalpha(Image.fromarray(edge_arr))
-    layer.alpha_composite(chamfer)
-
-    # Composite Geneva-striped dark-ruthenium skeleton bridges
-    bridge_layer = geneva_img.copy()
-    bridge_layer.putalpha(bmask)
-    layer.alpha_composite(bridge_layer)
-
-    d = ImageDraw.Draw(layer)
-
-    # Delicate sculpted chamfered champagne-gold tourbillon cock ring framing the 6 o'clock balance wheel
-    d.ellipse((bx - br * 0.99, by - br * 0.99, bx + br * 0.99, by + br * 0.99),
-              outline=GOLD_MID + (195,), width=max(2, int(1.3 * S)))
-    # Horizontal skeletonized golden balance bridge anchor ears (left & right of 6 o'clock balance)
-    for sign in (-1.0, 1.0):
-        ax0 = bx + sign * br * 0.94
-        ax1 = bx + sign * (br * 1.38)
-        d.line([(ax0, by), (ax1, by)], fill=GOLD_MID + (240,), width=max(3, int(3.8 * S)))
-        d.line([(ax0, by - S), (ax1, by - S)], fill=GOLD_HI + (210,), width=max(1, S // 2))
-        draw_watch_screw(d, bx + sign * (br * 1.24), by, 3.0 * S, 40 if sign > 0 else 130, gold=True)
-
-    # Synthetic Watchmaker Ruby Chatons & Gold Micro-Screws across the Skeleton Bridges!
-    draw_ruby_chaton(d, c + 0.30 * R, c - 0.16 * R, 4.6 * S)   # 1:30 mainspring barrel ruby
-    draw_ruby_chaton(d, c + 0.38 * R, c + 0.20 * R, 3.8 * S)   # 4:00 train ruby
-    draw_ruby_chaton(d, c - 0.40 * R, c + 0.22 * R, 4.0 * S)   # 8:00 train ruby
-    draw_watch_screw(d, c - 0.24 * R, c - 0.60 * R, 3.1 * S, 28, gold=True)
-    draw_watch_screw(d, c + 0.24 * R, c - 0.60 * R, 3.1 * S, 118, gold=True)
-
-    # Crisp Haute Horlogerie Brand Signature cleanly centered inside the 12 o'clock cartouche!
-    f_brand = pick_font(['bahnschrift.ttf', 'timesbd.ttf', 'segoeuib.ttf'], max(9, int(radius * 0.088)) * S)
-    f_sub = pick_font(['consola.ttf', 'bahnschrift.ttf'], max(6, int(radius * 0.045)) * S)
-    d.text((c, c - 0.56 * R), 'A E T H E R', font=f_brand, fill=GOLD_HI + (255,), anchor='mm')
-    d.text((c, c - 0.44 * R), 'GENEVE · CAL. 60', font=f_sub, fill=SUB_TXT + (235,), anchor='mm')
-
-    # 8. Floating Suspended Chapter Ring + 60-Minute Precision Railroad Track + 12 Applied Faceted Baton Indices!
-    d.ellipse((c - R * 0.848, c - R * 0.848, c + R * 0.848, c + R * 0.848),
-              outline=GOLD_MID + (170,), width=max(2, int(1.2 * S)))
-    d.ellipse((c - R * 0.778, c - R * 0.778, c + R * 0.778, c + R * 0.778),
-              outline=(66, 78, 96, 150), width=max(1, int(0.8 * S)))
-
-    # 60 precision minute ticks
-    for i in range(60):
-        a = math.radians(i * 6.0 - 90.0)
-        ca, sa = math.cos(a), math.sin(a)
-        is_hr = (i % 5 == 0)
-        r_out = R * 0.840
-        r_in = R * (0.785 if is_hr else 0.806)
-        col = GOLD_HI + (240,) if is_hr else (150, 162, 180, 175)
-        d.line([(c + ca * r_in, c + sa * r_in), (c + ca * r_out, c + sa * r_out)],
-               fill=col, width=max(1, int((1.5 if is_hr else 0.9) * S)))
-
-    # 12 Applied Faceted Champagne-Gold Baton Indices with Super-LumiNova core!
-    for h_idx in range(12):
-        a = math.radians(h_idx * 30.0 - 90.0)
-        ca, sa = math.cos(a), math.sin(a)
-        px, py = -sa, ca  # perpendicular tangent
-        # Shorten 6 o'clock baton slightly to gracefully clear the flying balance aperture
-        r_outer = R * 0.832
-        r_inner = R * (0.752 if h_idx == 6 else 0.690)
-        offsets = (-0.024 * R, 0.024 * R) if h_idx == 0 else (0.0,)
-        half_w = (0.015 if h_idx == 0 else 0.022) * R
-        for off in offsets:
-            ox, oy = px * off, py * off
-            # Outer gold faceted baton
-            pts = [
-                (c + ox + ca * r_outer + px * half_w, c + oy + sa * r_outer + py * half_w),
-                (c + ox + ca * r_outer - px * half_w, c + oy + sa * r_outer - py * half_w),
-                (c + ox + ca * r_inner - px * (half_w * 0.72), c + oy + sa * r_inner - py * (half_w * 0.72)),
-                (c + ox + ca * r_inner + px * (half_w * 0.72), c + oy + sa * r_inner + py * (half_w * 0.72)),
-            ]
-            # Shadow
-            sh_pts = [(p[0] + 1.2 * S, p[1] + 2.0 * S) for p in pts]
-            d.polygon(sh_pts, fill=(4, 5, 8, 195))
-            # Champagne gold body
-            d.polygon(pts, fill=GOLD_MID + (255,), outline=GOLD_HI + (255,))
-            # Luminous ivory Super-LumiNova center bar
-            lw = half_w * 0.42
-            l_in = r_inner + (r_outer - r_inner) * 0.14
-            l_out = r_outer - (r_outer - r_inner) * 0.12
-            lpts = [
-                (c + ox + ca * l_out + px * lw, c + oy + sa * l_out + py * lw),
-                (c + ox + ca * l_out - px * lw, c + oy + sa * l_out - py * lw),
-                (c + ox + ca * l_in - px * (lw * 0.8), c + oy + sa * l_in - py * (lw * 0.8)),
-                (c + ox + ca * l_in + px * (lw * 0.8), c + oy + sa * l_in + py * (lw * 0.8)),
-            ]
-            d.polygon(lpts, fill=IVORY + (248,))
-
-    # 9. 8 Octagonal-Aligned Signature Watchmaker Bezel Bolts around the Dark Titanium Bezel!
-    bolt_r = R * 0.925
-    for k in range(8):
-        a = math.radians(k * 45.0 + 22.5)
-        bx_s = c + math.cos(a) * bolt_r
-        by_s = c + math.sin(a) * bolt_r
-        draw_watch_screw(d, bx_s, by_s, 4.6 * S, k * 45.0 + 22.5, gold=True)
-
-    # 10. Delicate Curved Sapphire Crystal AR Reflection Arc (upper-left quadrant)
-    gl = Image.new('RGBA', (W, W), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(gl)
-    gd.arc((c - R * 0.83, c - R * 0.83, c + R * 0.83, c + R * 0.83),
-           start=198, end=278, fill=(210, 232, 255, 42), width=max(4, int(10 * S)))
-    gd.arc((c - R * 0.84, c - R * 0.84, c + R * 0.84, c + R * 0.84),
-           start=205, end=265, fill=(255, 250, 235, 65), width=max(2, int(2.2 * S)))
-    layer.alpha_composite(gl.filter(ImageFilter.GaussianBlur(radius=1.8 * S)))
-
-    small = layer.resize((side, side), Image.Resampling.LANCZOS)
-    canvas_rgba.alpha_composite(small, (cx - side // 2, cy - side // 2))
+@lru_cache(None)
+def font(size, weight=500, serif=False):
+    family = 'Serif' if serif else 'Sans'
+    f = ImageFont.truetype(str(FONTS / ('Noto%sSC-VF.ttf' % family)), round(size*S))
+    f.set_variation_by_axes([weight])
+    return f
 
 
-def draw_titanium_key(canvas_rgba: Image.Image, box, cn_text: str, en_text: str = '',
-                      accent: str = 'none', font_size: int = 18):
-    """Render a 4x supersampled sculpted low-saturation anodized dark-titanium tactile key."""
-    x0, y0, w, h = box
-    S = 4
-    pad = 8
-    W, H = (w + pad * 2) * S, (h + pad * 2) * S
-    layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    bx0, by0 = pad * S, pad * S
-    bx1, by1 = bx0 + w * S - 1, by0 + h * S - 1
-    rad = 9 * S
-
-    # Soft cast shadow
-    sh = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle((bx0 + 1 * S, by0 + 2.5 * S, bx1 + 1.5 * S, by1 + 3.5 * S),
-                                         radius=rad + 1, fill=(0, 0, 0, 170))
-    layer.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=2.5 * S)))
-
-    # Sculpted concave-satin anodized dark titanium surface
-    arr = np.zeros((H, W, 4), dtype=np.uint8)
-    for y in range(by0, by1 + 1):
-        t = (y - by0) / max(1, by1 - by0)
-        if accent == 'gold':
-            r = int(28 * (1 - t) + 17 * t)
-            g = int(29 * (1 - t) + 18 * t)
-            b = int(34 * (1 - t) + 22 * t)
-        else:
-            r = int(23 * (1 - t) + 13 * t)
-            g = int(28 * (1 - t) + 17 * t)
-            b = int(36 * (1 - t) + 23 * t)
-        arr[y, bx0:bx1 + 1] = (r, g, b, 255)
-    mask = Image.new('L', (W, H), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((bx0, by0, bx1, by1), radius=rad, fill=255)
-    body = Image.fromarray(arr, 'RGBA')
-    body.putalpha(mask)
-    layer.alpha_composite(body)
-
-    d = ImageDraw.Draw(layer)
-    border_col = GOLD_MID + (165,) if accent == 'gold' else (56, 68, 86, 175)
-    d.rounded_rectangle((bx0, by0, bx1, by1), radius=rad, outline=border_col, width=max(2, int(1.0 * S)))
-    # Crisp 1px top specular catch-light
-    d.line([(bx0 + rad, by0 + 1), (bx1 - rad, by0 + 1)],
-           fill=(GOLD_HI + (120,) if accent == 'gold' else (180, 198, 224, 65)), width=max(1, S // 2))
-
-    # Optional subtle champagne-gold left indicator pip for primary / theme switch key
-    if accent == 'gold':
-        ph = int((by1 - by0) * 0.44)
-        py0 = (by0 + by1 - ph) // 2
-        d.rounded_rectangle((bx0 + 7 * S, py0, bx0 + 9.5 * S, py0 + ph),
-                            radius=S, fill=GOLD_HI + (235,))
-
-    mid_x = (bx0 + bx1) // 2
-    mid_y = (by0 + by1) // 2
-    f_cn = pick_font(['msyh.ttc', 'msyhbd.ttc'], font_size * S)
-    if en_text:
-        f_en = pick_font(['bahnschrift.ttf', 'consolab.ttf'], (font_size - 3) * S)
-        w_cn = d.textlength(cn_text, font=f_cn)
-        w_en = d.textlength(en_text, font=f_en)
-        gap = 16 * S
-        left = mid_x - (w_cn + gap + w_en) / 2
-        d.text((left + w_cn / 2, mid_y), cn_text, font=f_cn, fill=IVORY + (248,), anchor='mm')
-        sep_x = left + w_cn + gap / 2
-        ds = 2.6 * S
-        d.polygon([(sep_x, mid_y - ds), (sep_x + ds, mid_y),
-                   (sep_x, mid_y + ds), (sep_x - ds, mid_y)], fill=GOLD_HI + (230,))
-        d.text((left + w_cn + gap + w_en / 2, mid_y), en_text, font=f_en, fill=GOLD_HI + (245,), anchor='mm')
+def text(im, x, y, label, size, color=WHITE, weight=500, tracking=0):
+    f = font(size, weight, bool(tracking))
+    d = ImageDraw.Draw(im)
+    if tracking:
+        w = sum(f.getlength(ch)/S for ch in label) + tracking*(len(label)-1)
+        x -= w/2
+        for ch in label:
+            d.text(px(x, y), ch, color, f, anchor='lm')
+            x += f.getlength(ch)/S+tracking
     else:
-        d.text((mid_x, mid_y), cn_text, font=f_cn, fill=IVORY + (245,), anchor='mm')
-
-    small = layer.resize((w + pad * 2, h + pad * 2), Image.Resampling.LANCZOS)
-    canvas_rgba.alpha_composite(small, (x0 - pad, y0 - pad))
+        a,b,c,e = f.getbbox(label)
+        d.text((round(x*S-(a+c)/2), round(y*S-(b+e)/2)), label, color, f)
 
 
-def draw_telemetry_wells(canvas_rgba: Image.Image, gauge_xs, y0: int, slot_w: int, slot_h: int):
-    """Render 3 sleek obsidian-and-champagne recessed telemetry bar wells at 4x SSAA."""
-    labels = ['CPU', 'RAM', 'USB MB/S']
-    S = 4
-    f_lbl = pick_font(['bahnschrift.ttf', 'consolab.ttf'], 10 * S)
-    for x_center, lbl in zip(gauge_xs, labels):
-        x0 = x_center - slot_w // 2
-        pad = 4
-        W, H = (slot_w + pad * 2) * S, (slot_h + pad * 2) * S
-        layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-        bx0, by0 = pad * S, pad * S
-        bx1, by1 = bx0 + slot_w * S - 1, by0 + slot_h * S - 1
-        rad = 7 * S
-        d = ImageDraw.Draw(layer)
-        d.rounded_rectangle((bx0, by0, bx1, by1), radius=rad, fill=(9, 12, 17, 245),
-                            outline=(48, 58, 74, 185), width=max(2, int(0.8 * S)))
-        d.line([(bx0 + rad, by1), (bx1 - rad, by1)], fill=GOLD_LO + (115,), width=max(1, S // 2))
-
-        d.text((bx0 + 9 * S, by0 + 11 * S), lbl, font=f_lbl, fill=SUB_TXT + (230,), anchor='lm')
-
-        # Hairline horizontal bar track (matches C dynamic bar: x_center - 52 .. x_center + 52)
-        cx_s = bx0 + (slot_w // 2) * S
-        half_t = (slot_w // 2 - 10) * S
-        ty = by0 + 27 * S
-        d.rounded_rectangle((cx_s - half_t, ty - 2 * S, cx_s + half_t, ty + 2 * S),
-                            radius=2 * S, fill=(22, 27, 36, 255))
-        # Subtle champagne ticks at 25/50/75%
-        for frac in (0.25, 0.50, 0.75):
-            tx = int((cx_s - half_t) + frac * (2 * half_t))
-            d.line([(tx, ty - 4 * S), (tx, ty - 2 * S)], fill=GOLD_LO + (170,), width=max(1, S // 2))
-
-        small = layer.resize((slot_w + pad * 2, slot_h + pad * 2), Image.Resampling.LANCZOS)
-        canvas_rgba.alpha_composite(small, (x0 - pad, y0 - pad))
+def line(im, coords, color, width=1):
+    ImageDraw.Draw(im).line(px(*coords), color, max(1, round(width*S)), joint='curve')
 
 
-def draw_status_deck(canvas_rgba: Image.Image, box):
-    """Sleek recessed obsidian-and-champagne status & live spectrum plaque."""
-    x0, y0, w, h = box
-    S = 4
-    pad = 4
-    W, H = (w + pad * 2) * S, (h + pad * 2) * S
-    layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    bx0, by0 = pad * S, pad * S
-    bx1, by1 = bx0 + w * S - 1, by0 + h * S - 1
-    rad = 9 * S
-    d = ImageDraw.Draw(layer)
-    d.rounded_rectangle((bx0, by0, bx1, by1), radius=rad, fill=(10, 13, 19, 245),
-                        outline=(52, 63, 80, 175), width=max(2, int(0.8 * S)))
-    d.line([(bx0 + rad, by0 + 1), (bx1 - rad, by0 + 1)], fill=GOLD_MID + (95,), width=max(1, S // 2))
-    # Subtle vertical dividers
-    d1 = bx0 + int(w * 0.34) * S
-    d2 = bx0 + int(w * 0.67) * S
-    d.line([(d1, by0 + 9 * S), (d1, by1 - 9 * S)], fill=(52, 64, 82, 140), width=max(1, S // 2))
-    d.line([(d2, by0 + 9 * S), (d2, by1 - 9 * S)], fill=(52, 64, 82, 140), width=max(1, S // 2))
-    small = layer.resize((w + pad * 2, h + pad * 2), Image.Resampling.LANCZOS)
-    canvas_rgba.alpha_composite(small, (x0 - pad, y0 - pad))
+def disk(im, x, y, r, color):
+    ImageDraw.Draw(im).ellipse(px(x-r, y-r, x+r, y+r), color)
 
 
-def draw_landscape_wordmark(canvas_rgba: Image.Image, x_center: int, y_top: int):
-    """Crisp architectural Swiss horology header plaque for landscape right column."""
-    S = 4
-    w, h = 400, 62
-    W, H = w * S, h * S
-    layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    f_t = pick_font(['bahnschrift.ttf', 'times.ttf'], 28 * S)
-    f_s = pick_font(['consola.ttf', 'bahnschrift.ttf'], 10 * S)
-    cx = W // 2
-    d.text((cx, 18 * S), 'A  E  T  H  E  R', font=f_t, fill=GOLD_HI + (255,), anchor='mm')
-    ry = 38 * S
-    d.line([(16 * S, ry), (cx - 14 * S, ry)], fill=GOLD_LO + (180,), width=max(1, S // 2))
-    d.line([(cx + 14 * S, ry), (W - 16 * S, ry)], fill=GOLD_LO + (180,), width=max(1, S // 2))
-    ds = 2.8 * S
-    d.polygon([(cx, ry - ds), (cx + ds, ry), (cx, ry + ds), (cx - ds, ry)], fill=GOLD_HI + (235,))
-    d.text((cx, 52 * S), 'OBSIDIAN SKELETON  ·  CAL. 60 Hz', font=f_s, fill=SUB_TXT + (225,), anchor='mm')
-    small = layer.resize((w, h), Image.Resampling.LANCZOS)
-    canvas_rgba.alpha_composite(small, (x_center - w // 2, y_top))
+def gradient(size, stops, horizontal=False):
+    w,h = size
+    colors = [tuple(bytes.fromhex(v)) for v in stops]
+    n = w if horizontal else h
+    value = np.array([np.interp(np.linspace(0, len(stops)-1, n),
+                                np.arange(len(stops)), col) for col in zip(*colors)], dtype=np.uint8).T
+    return Image.fromarray(value.reshape((1,n,3) if horizontal else (n,1,3))).resize(size)
 
 
-def build_regulator_modal(w: int, h: int, sliders, close_rect, land: bool) -> Image.Image:
-    """Build bespoke 4x SSAA Obsidian & Champagne Regulator Settings Modal."""
-    S = 2
-    W, H = w * S, h * S
-    base = make_obsidian_chassis(w, h, w * 0.5, h * 0.25, seed=5090 + (1 if land else 0))
-    ov = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-
-    # Outer gold accent bezel
-    d.rounded_rectangle((2, 2, W - 3, H - 3), radius=14 * S, outline=GOLD_MID + (180,), width=3)
-    d.line([(20 * S, 3), (W - 20 * S, 3)], fill=GOLD_HI + (170,), width=2)
-
-    # Header bar
-    f_title = pick_font(['bahnschrift.ttf', 'msyhbd.ttc'], 16 * S)
-    f_sub = pick_font(['msyh.ttc'], 12 * S)
-    d.text((24 * S, 28 * S), 'REGULATOR', font=f_title, fill=GOLD_HI + (250,), anchor='lm')
-    d.text((130 * S, 29 * S), '副屏参数调节', font=f_sub, fill=SUB_TXT + (230,), anchor='lm')
-    d.line([(20 * S, 54 * S), (W - 20 * S, 54 * S)], fill=(54, 66, 84, 160), width=2)
-
-    # Close button (X)
-    cx0, cy0, cw, ch = close_rect
-    d.rounded_rectangle((cx0 * S, cy0 * S, (cx0 + cw) * S, (cy0 + ch) * S),
-                        radius=8 * S, fill=(24, 30, 40, 235), outline=(66, 78, 96, 185), width=2)
-    ccx, ccy = (cx0 + cw / 2) * S, (cy0 + ch / 2) * S
-    arm = 7 * S
-    d.line([(ccx - arm, ccy - arm), (ccx + arm, ccy + arm)], fill=IVORY + (235,), width=3)
-    d.line([(ccx + arm, ccy - arm), (ccx - arm, ccy + arm)], fill=IVORY + (235,), width=3)
-
-    # Dual vertical machined fader channels (Volume & Brightness)
-    f_lbl = pick_font(['msyh.ttc'], 12 * S)
-    for (sx, sy, sw, sh), lbl in zip(sliders, ('音量', '亮度')):
-        # Recessed fader well
-        d.rounded_rectangle((sx * S, sy * S, (sx + sw) * S, (sy + sh) * S),
-                            radius=8 * S, fill=(8, 10, 15, 250), outline=(56, 68, 86, 195), width=2)
-        d.rounded_rectangle(((sx + 3) * S, (sy + 3) * S, (sx + sw - 3) * S, (sy + sh - 3) * S),
-                            radius=6 * S, outline=GOLD_LO + (85,), width=1)
-        # Fine graduation marks alongside the fader
-        for k in range(11):
-            ty = (sy + 8 + k * (sh - 16) / 10.0) * S
-            major = (k % 5 == 0)
-            tw = (8 if major else 4) * S
-            col = GOLD_MID + (190,) if major else (82, 96, 116, 150)
-            d.line([((sx - 4) * S - tw, ty), ((sx - 4) * S, ty)], fill=col, width=2 if major else 1)
-            d.line([((sx + sw + 4) * S, ty), ((sx + sw + 4) * S + tw, ty)], fill=col, width=2 if major else 1)
-        # Label below fader
-        d.text(((sx + sw / 2) * S, (sy + sh + 16) * S), lbl, font=f_lbl, fill=GOLD_HI + (235,), anchor='mm')
-
-    return Image.alpha_composite(base, ov.resize((w, h), Image.Resampling.LANCZOS)).convert('RGB')
+def plate(im, box, radius, colors, horizontal=False):
+    x,y,w,h = box
+    size = px(w,h)
+    mask = Image.new('L', size)
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,size[0]-1,size[1]-1), round(radius*S), 255)
+    src = gradient(size, colors, horizontal) if isinstance(colors, list) else colors
+    im.paste(src, px(x,y), mask)
 
 
-def encode_baseline_420(im: Image.Image, quality: int = 94) -> bytes:
-    assert im.size == (480, 854)
-    buf = io.BytesIO()
-    im.save(buf, format='JPEG', quality=quality, subsampling=2, optimize=False, progressive=False)
-    data = buf.getvalue()
-    assert data[:2] == b'\xff\xd8' and data[-2:] == b'\xff\xd9'
-    return data
+def inset(box, d):
+    x,y,w,h = box
+    return x+d,y+d,w-2*d,h-2*d
 
 
-def c_array(name: str, vals, ctype: str = 'uint8_t', per: int = 24) -> str:
-    arr = list(vals)
-    lines = [f'const {ctype} {name}[{len(arr)}] = {{']
-    for i in range(0, len(arr), per):
-        lines.append('    ' + ','.join(str(v) for v in arr[i:i + per]) + ',')
-    lines.append('};')
-    return '\n'.join(lines) + '\n'
+def screw(im,x,y,r,a,gold=False):
+    for k,col in [(1.1,'#675c4b'),(1,'#080a0c'),(.72,'#735d40' if gold else '#525860'),
+                  (.59,'#dbbd83' if gold else '#95989b')]:
+        disk(im,x,y,k*r,col)
+    dx,dy = .62*r*math.cos(a),.62*r*math.sin(a)
+    line(im,(x-dx,y-dy,x+dx,y+dy),'#08090d',1.2)
+    line(im,(x-dx,y-dy+.7,x+dx,y+dy+.7),'#ecdcc0',.35)
+
+
+def key(im, box, warm=False):
+    x,y,w,h = box
+    plate(im,(x,y+2,w,h),9,'#040608')
+    plate(im,box,9,['dfba78','947850','ddbb7b'] if warm else ['535861','272a31','393e44'])
+    plate(im,inset(box,1),8,['493e31','2a251f','211d1a'] if warm else ['30343b','1e2127','16191f'])
+    line(im,(x+9,y+2,x+w-9,y+2),'#89765d' if warm else '#55585e',.5)
+
+
+def well(im, box):
+    x,y,w,h = box
+    plate(im,(x,y+1,w,h),10,'#57534a')
+    plate(im,box,10,'#030507')
+    plate(im,inset(box,1.3),9,['080a0c','101317'])
+
+
+def tool(im,i,x,y):
+    c='#e0d9ca'
+    def path(*points):
+        line(im,[v+(x if j%2==0 else y) for j,v in enumerate(points)],c,1.55)
+    if i==0:
+        path(-10,7,-10,-7,-3,-7,0,-4,8,-4,8,-1)
+        path(-10,7,-7,-1,10,-1,7,7,-10,7)
+    elif i==3:
+        path(-6,6,-6,-6,8,-10,8,3)
+        path(-6,-2,8,-6)
+        for dx,dy in [(-8,6),(6,3)]:
+            disk(im,x+dx,y+dy,2.9,c)
+    else:
+        plate(im,(x-8,y-10,16,20),2.1,c)
+        plate(im,(x-6.5,y-8.5,13,17),1,'#262930')
+        if i==1:
+            path(-4,-5,4,-5)
+            path(-4,0,4,0)
+            path(-4,5,0,5)
+        else:
+            path(-5,-2,5,-2,5,-6,-5,-6,-5,-2)
+            for dx in (-4,0,4):
+                for dy in (2,6):
+                    disk(im,x+dx,y+dy,1,c)
+
+
+def play(im,x,y):
+    for r,cols in [(34,['454951','3b3e43']),(32.7,['08090b']*2),
+                   (31,['7b6038','fce2ab','846a44']),(27,['241b14']*2),
+                   (25.5,['f6dca6','977647']),(24.5,['373a41','191c21','0f1013'])]:
+        plate(im,(x-r,y-r,2*r,2*r),r,cols)
+    for i in range(96):
+        a = i*math.pi/48
+        line(im,[v for r in (27.5,30.4) for v in (x+r*math.sin(a),y-r*math.cos(a))],'#503f28',.8)
+    ImageDraw.Draw(im).polygon(px(x-9,y-7.5,x+1,y,x-9,y+7.5),LIGHT)
+    for dx in (3,7):
+        line(im,(x+dx,y-7,x+dx,y+7),LIGHT,2.3)
+
+
+def home(l):
+    w,h = l.size
+    rng = np.random.default_rng(516+w)
+    y,x = np.ogrid[:h,:w]
+    g = 26 - 8*x/w - 6*y/h + 3*np.sin((x/w-y/h)*6)
+    g += rng.normal(0,1.3,(1,w)) + rng.normal(0,.55,(h,w))
+    im = Image.fromarray(np.clip(g[:,:,None]+[1,4,10],0,255).astype('uint8')).resize(px(w,h))
+    plate(im,(7,7,w-14,h-14),12,['887a60','32363d','50545a','373838','887456'],True)
+    # Restore the brushed case within the hairline.
+    inner = Image.fromarray(np.clip(g[:,:,None]+[1,4,10],0,255).astype('uint8')).resize(px(w,h))
+    plate(im,(8,8,w-16,h-16),11,inner.crop(px(8,8,w-8,h-8)))
+    for i in range(4):
+        screw(im,w-18 if i&1 else 18,h-18 if i&2 else 18,4.4,.6+i*1.1)
+    if l.land:
+        text(im,627,41,'AETHER',27,LIGHT,650,7)
+        for x,a in [(515,-85),(739,85)]:
+            line(im,(x,45,x+a,45),'#967e56',.65)
+            ImageDraw.Draw(im).polygon(px(x-3,45,x,42,x+3,45,x,48),GOLD)
+    for box in (l.gauges,l.status):
+        well(im,box)
+        x,y,w,h = box
+        for i in (1,2):
+            u = x+round(w*i/3)
+            line(im,(u,y+10,u,y+h-10),'#363941',.85)
+    x,y,w,h = l.gauges
+    for cx,label in zip(l.columns(),['CPU','空闲内存','USB']):
+        start = cx - (52 if l.land else 57)
+        text(im,start+font(12,600).getlength(label)/(2*S),y+14,label,12,GREY,600)
+        plate(im,(start,y+h-10,2*(cx-start),3),1.5,'#30343a')
+    well(im,l.media)
+    for i, (x,y,w,h) in enumerate(l.buttons[:9]):
+        cx,cy = x+w/2,y+h/2
+        if i==1:
+            play(im,cx,cy)
+            continue
+        key(im,(x,y,w,h),i==8)
+        if i<3:
+            text(im,cx+14,cy,LABELS[i],16)
+            dx = 1 if i==0 else -1
+            ax = cx-35
+            line(im,(ax-6*dx,cy-6,ax-6*dx,cy+6),GOLD,2)
+            ImageDraw.Draw(im).polygon(px(ax-5*dx,cy,ax+5*dx,cy-6,ax+5*dx,cy+6),GOLD)
+        elif i<7:
+            tool(im,i-3,cx,cy-14)
+            text(im,cx,cy+16,LABELS[i],16,'#e3e5e7')
+        else:
+            text(im,cx+12,cy,LABELS[i],17,LIGHT if i==8 else WHITE)
+            ax=cx-47
+            if i==7:
+                for dy,dx in [(-5,-3),(0,4),(5,-4)]:
+                    line(im,(ax-8,cy+dy,ax+8,cy+dy),GREY,1.4)
+                    disk(im,ax+dx,cy+dy,2.5,GREY)
+                    disk(im,ax+dx,cy+dy,1.1,'#22252a')
+            else:
+                plate(im,(ax-9,cy-7,18,13),2,LIGHT)
+                plate(im,(ax-7.6,cy-5.6,15.2,10.2),1,'#2b261f')
+                line(im,(ax,cy+6,ax,cy+9),LIGHT,1.4)
+                line(im,(ax-5,cy+9,ax+5,cy+9),LIGHT,1.4)
+    dial(im,l)
+    return im
+
+
+def regulator(l):
+    ox,oy,w,h = l.modal
+    im=Image.new('RGB',px(w,h),'#080810')
+    plate(im,(0,0,w,h),16,['eac788','856845','ceaa72','9d825a'],True)
+    plate(im,(1.3,1.3,w-2.6,h-2.6),15,['30343a','191d23','191c22'],True)
+    ImageDraw.Draw(im).rounded_rectangle(px(5,5,w-5,h-5),11*S,outline='#606164',width=2)
+    text(im,66,34,'副屏设置',20)
+    text(im,170,33,'REGULATOR',12,LIGHT,600,1.5)
+    line(im,(21,65,w-21,65),'#60574b',.75)
+    for i,(x,y,tw,th) in enumerate(l.tracks):
+        cx=x-ox+tw//2
+        top=y-oy
+        text(im,cx-35,top-28,'亮度' if i else '音量',17)
+        well(im,(cx-26,top-10,52,th+20))
+        plate(im,(cx-14,top-3,28,th+6),5,['242a34','10141b','23282f'],True)
+        for j in range(11):
+            yy=top+(th-1)*j/10
+            major=j%5==0
+            for sign in (-1,1):
+                line(im,(cx+sign*33,yy,cx+sign*(44 if major else 38),yy),
+                     GOLD if major else '#80848a',1.2 if major else .65)
+    return im
+
+def dial(im,l):
+    cx,cy,r=l.clock
+    u=r/170
+    size=2*r*S+1
+    y,x=np.ogrid[-r*S:r*S+1,-r*S:r*S+1]
+    x=x.astype('f')/(u*S)
+    y=y.astype('f')/(u*S)
+    d=np.hypot(x,y)
+    a=np.arctan2(y,x)
+    shine=.5+.5*np.sin(3*a+1.2)
+    light=np.clip(.45-(x+y)/420,0,1)
+    grain=np.sin(d*4.4)
+    patina=np.sin(d*1.7)
+    face=np.zeros((size,size,3),dtype='uint8')
+    for i in range(3):
+        field=np.where(d<120,7+light*13+patina*1.8,11+light*28)
+        field=np.where(d>152,24+shine*22+grain*8+light*11,field)+[0,3,9][i]
+        field=np.where((d>150)&(d<152),6,field)
+        gold=(d>168.1)|((d>148)&(d<150.3))|(abs(d-119.5)<.5)
+        metal=[105,79,48][i]+shine*[141,139,119][i]
+        field=np.where(gold,metal,field)
+        face[:,:,i]=np.where(abs(d-138.5)<.3,field*.7+metal*.3,field)
+    def xy(x,y):
+        return cx+x*u, cy+y*u
+    def pts(*v):
+        return [coord for x,y in v for coord in xy(x,y)]
+    def poly(v,col):
+        ImageDraw.Draw(im).polygon(px(*pts(*v)),col)
+    def mask_at(dx,dy,blur):
+        mask=Image.new('L',im.size)
+        ImageDraw.Draw(mask).ellipse(px(cx-r+dx,cy-r+dy,cx+r+dx,cy+r+dy),235)
+        return mask.filter(ImageFilter.GaussianBlur(blur*S))
+    im.paste('#010204',(0,0,*im.size),mask_at(3,8,7))
+    im.paste(Image.fromarray(face),px(cx-r,cy-r),Image.fromarray(np.uint8(d<=170)*255))
+    # Recessed train beneath the bridges.
+    for X,Y,R,n in [(56,-30,45,42),(-12,10,51,42),(-69,25,29,31),(71,30,31,32)]:
+        ax,ay=xy(X,Y)
+        c='#4d4334' if R>32 else '#292d34'
+        path=[]
+        for i in range(n):
+            for t,v in [(0,R),(.23,R),(.33,R+3),(.72,R+3),(.83,R)]:
+                ang=math.tau*(i+t)/n
+                path.append((X+v*math.cos(ang),Y+v*math.sin(ang)))
+        poly(path,c)
+        disk(im,ax,ay,(R-2)*u,'#090d13')
+        for j in range(1,10 if R>32 else 3):
+            rr=(R-j*3.4)*u
+            ImageDraw.Draw(im).ellipse(px(ax-rr,ay-rr,ax+rr,ay+rr),outline=c,width=2)
+        for j in range(6):
+            ang=j*math.pi/3+.7
+            line(im,pts((X,Y),(X+R*math.cos(ang),Y+R*math.sin(ang))),c,3.4)
+        disk(im,ax,ay,5*u,'#6a5233')
+    stripes=40+7*np.cos(x*.67)+4*np.sin(x*1.34)+18*light
+    stripe=Image.fromarray(np.uint8(stripes[:,:,None]+[0,4,13]))
+    for path in [[(32,48),(123,2),(114,48),(76,43),(46,57)],
+                 [(-57,-112),(57,-112),(50,-71),(23,-62),(15,-45),(15,-13),
+                  (101,-55),(115,-36),(21,5),(17,18),(-12,18),(-25,8),(-112,48),
+                  (-120,26),(-15,-10),(-15,-44),(-23,-61),(-50,-71)]]:
+        mask=Image.new('L',im.size)
+        ImageDraw.Draw(mask).polygon(px(*pts(*path)),242)
+        shadow=mask.filter(ImageFilter.GaussianBlur(S*2))
+        im.paste('#020306',px(2,4,im.width/S+2,im.height/S+4),shadow)
+        im.paste(stripe,px(cx-r,cy-r),mask.crop(px(cx-r,cy-r,cx+r+.25,cy+r+.25)))
+        for p,q in zip(path,path[1:]+path[:1]):
+            dx,dy=q[0]-p[0],q[1]-p[1]
+            facing=(dx-dy)/math.hypot(dx,dy)
+            line(im,pts(p,q),'#0c0c10',2)
+            line(im,pts(p,q),LIGHT if facing>.7 else GOLD if facing>0 else '#92744b',.9)
+            if facing>.5:
+                line(im,pts(p,((p[0]*2+q[0])/3,(p[1]*2+q[1])/3)),'#fff0cf',1.1)
+    # Mask the ends of the plates beneath the chapter ring.
+    mask=Image.fromarray(np.uint8((d>=120)&(d<166))*255)
+    im.paste(Image.fromarray(face),px(cx-r,cy-r),mask)
+    for X,Y in [(-68,22),(73,33),(56,-30)]:
+        ax,ay=xy(X,Y)
+        for k,col in [(5,'#06080b'),(4.4,GOLD),(3.7,'#470f25'),(2.9,'#9a1c41'),(1.9,'#e13257')]:
+            disk(im,ax,ay,k*u,col)
+        disk(im,ax-.9,ay-1.1,.85,WHITE)
+    for X in (-45,45):
+        screw(im,*xy(X,-91),4*u,.8 if X>0 else -.7)
+    text(im,cx,cy-92*u,'AETHER',14.3*u,LIGHT,650,2.8*u)
+    text(im,cx,cy-73*u,'CAL. 60',8.8*u,'#e4dcc9',600)
+    ax,ay,w,h=l.balance
+    x0,y0=ax+w//2,ay+h//2
+    for k,col in [(51,'#06080c'),(48,GOLD),(46,'#181a1e'),(44,'#060709')]:
+        disk(im,x0,y0,k*u,col)
+    # Stationary specular reflection of an axisymmetric rotating rim.
+    # Moving arms and eight independently shaded weights are composited in C.
+    radius = 37 if l.land else 41
+    for margin,palette in [(0,['e9ce9b','91754c','f6daa6','95703d']),
+                           (.8,['b6945d','e0ba7f','fde1ab','7c5d3b']),
+                           (3.4,['755736','dfbf87','9a7547','f1d4a4']),
+                           (4,'#070809')]:
+        v=radius-margin
+        plate(im,(x0-v,y0-v,v*2,v*2),v,palette,True)
+    for sign in (-1,1):
+        plate(im,(x0+(40 if sign>0 else -55)*u,y0-2.5*u,15*u,5*u),2,['f8e1a9','89683d'])
+        screw(im,x0+54*u*sign,y0,4.6*u,-.65*sign)
+    for i in range(60):
+        ang=i*math.pi/30
+        sa,ca=math.sin(ang),math.cos(ang)
+        def pos(r,t=0):
+            return (r*sa+t*ca,-r*ca+t*sa)
+        line(im,pts(pos(140),pos(146)),LIGHT if not i%5 else '#b1b1ab',1.4 if i%5==0 else .8)
+        if i%5==0:
+            base=126 if i==30 else 119
+            for offset in ([-4.5,4.5] if not i else [0]):
+                width=3 if not i else 4.1
+                for margin,col in [(-.8,'#090b0e'),(0,'#b8955e'),(.8,LIGHT),(1.5,'#f6f2dd')]:
+                    a1,b1=base+margin,139-margin
+                    e=width-margin
+                    poly([pos(a1,offset-e),pos(b1,offset-e),pos(b1,offset+e),pos(a1,offset+e)],col)
+                line(im,pts(pos(base,offset-width),pos(139,offset-width)),LIGHT,.65)
+    for i in range(8):
+        ang=(i+.5)*math.pi/4
+        screw(im,*xy(159*math.cos(ang),159*math.sin(ang)),3.8*u,ang*2.6,True)
+
+
+def glyphs():
+    # One alpha mask per caption. Decimal digits share a fixed advance.
+    words='电脑已连 电脑离线 投屏中 待机 已校时 开机时长 已发送 操作失败 系统映射 切换主题 悬浮球 静音 已开启 已关闭 ANCHOR'.split()
+    for word in words:
+        size=14 if word=='ANCHOR' else 15
+        yield word, size*len(word) if size==15 else 64, 22, size, 550
+    for ch in '0123456789.-%':
+        yield ch, {'.':6,'-':9,'%':20}.get(ch,12), 26, 21, 700
+    for word,w in [('%',13),('MiB',26),('MB/s',34),('dB',18)]:
+        yield ' '+word,w,18,12,600
 
 
 def main():
-    # ===== 1. Portrait Home (480 x 854) =====
-    p = make_obsidian_chassis(480, 854, 240, 224, seed=5001)
-    draw_skeleton_chronometer(p, 240, 224, 192)
-    draw_telemetry_wells(p, [95, 240, 385], 440, 134, 38)
-
-    # Row 1: Media transport (y=494..544)
-    draw_titanium_key(p, (26,  494, 102, 50), '上一首', font_size=17)
-    draw_titanium_key(p, (138, 494, 204, 50), '播放暂停', font_size=18)
-    draw_titanium_key(p, (352, 494, 102, 50), '下一首', font_size=17)
-    # Row 2: Quick shortcuts (y=556..608)
-    draw_titanium_key(p, (26,  556, 100, 52), '文件管理', font_size=16)
-    draw_titanium_key(p, (136, 556, 100, 52), '记事本', font_size=16)
-    draw_titanium_key(p, (244, 556, 100, 52), '计算器', font_size=16)
-    draw_titanium_key(p, (354, 556, 100, 52), '音乐空间', font_size=16)
-    # Row 3: Primary actions (y=620..676)
-    draw_titanium_key(p, (26,  620, 208, 56), '副屏设置', font_size=18)
-    draw_titanium_key(p, (246, 620, 208, 56), '返回投屏', accent='gold', font_size=18)
-    # Row 4: Theme switcher bar (y=690..734)
-    draw_titanium_key(p, (26,  690, 428, 44), '切换主题', 'ANCHOR', accent='gold', font_size=16)
-    # Row 5: Recessed Status & Spectrum Deck (y=752..824)
-    draw_status_deck(p, (26, 752, 428, 72))
-    p_home = p.convert('RGB')
-
-    # ===== 2. Landscape Home (854 x 480 -> rotated 90 CCW to 480 x 854) =====
-    l = make_obsidian_chassis(854, 480, 218, 184, seed=5002)
-    draw_skeleton_chronometer(l, 218, 184, 152)
-    # Left bottom primary keys (y=360..416)
-    draw_titanium_key(l, (28,  360, 184, 56), '副屏设置', font_size=17)
-    draw_titanium_key(l, (224, 360, 184, 56), '返回投屏', accent='gold', font_size=17)
-
-    # Right column (x=432..826, width=394)
-    draw_landscape_wordmark(l, 629, 20)
-    draw_telemetry_wells(l, [496, 629, 762], 94, 126, 38)
-    draw_titanium_key(l, (432, 146, 394, 44), '切换主题', 'ANCHOR', accent='gold', font_size=16)
-    # Media row (y=204..254)
-    draw_titanium_key(l, (432, 204,  94, 50), '上一首', font_size=16)
-    draw_titanium_key(l, (536, 204, 186, 50), '播放暂停', font_size=17)
-    draw_titanium_key(l, (732, 204,  94, 50), '下一首', font_size=16)
-    # Utility row (y=266..320)
-    draw_titanium_key(l, (432, 266,  92, 54), '文件管理', font_size=15)
-    draw_titanium_key(l, (532, 266,  92, 54), '记事本', font_size=15)
-    draw_titanium_key(l, (633, 266,  92, 54), '计算器', font_size=15)
-    draw_titanium_key(l, (734, 266,  92, 54), '音乐空间', font_size=15)
-    # Right status & spectrum plaque aligned flush with left bottom keys (y=360..416)!
-    draw_status_deck(l, (432, 360, 394, 56))
-    l_home = l.convert('RGB')
-    l_home_480 = l_home.transpose(Image.Transpose.ROTATE_90)
-
-    # ===== 3 & 4. Obsidian & Champagne Regulator Settings Modals =====
-    # Portrait modal: 416x526 at (32, 166) -> local sliders at (105, 128, 68, 221) & (245, 128, 69, 221)
-    p_reg = build_regulator_modal(
-        416, 526,
-        sliders=((105, 128, 68, 221), (245, 128, 69, 221)),
-        close_rect=(416 - 58, 12, 38, 34),
-        land=False,
-    )
-    p_reg_480 = Image.new('RGB', (480, 854), (0, 0, 0))
-    p_reg_480.paste(p_reg, (0, 0))
-
-    # Landscape modal: 560x380 at (147, 50) -> local sliders at (150, 92, 80, 146) & (331, 92, 78, 146)
-    l_reg = build_regulator_modal(
-        560, 380,
-        sliders=((150, 92, 80, 146), (331, 92, 78, 146)),
-        close_rect=(560 - 58, 12, 38, 34),
-        land=True,
-    )
-    l_reg_480 = Image.new('RGB', (480, 854), (0, 0, 0))
-    l_reg_480.paste(l_reg.transpose(Image.Transpose.ROTATE_90), (0, 0))
-
-    jpgs = {
-        'home_0': encode_baseline_420(p_home, 94),
-        'home_1': encode_baseline_420(l_home_480, 94),
-        'reg_0': encode_baseline_420(p_reg_480, 94),
-        'reg_1': encode_baseline_420(l_reg_480, 94),
-    }
-
-    # Save visual previews!
-    Image.open(io.BytesIO(jpgs['home_0'])).save(PREVIEW / 'v50_home_p.png')
-    Image.open(io.BytesIO(jpgs['home_1'])).transpose(Image.Transpose.ROTATE_270).save(PREVIEW / 'v50_home_l.png')
-    p_reg.save(PREVIEW / 'v50_reg_p.png')
-    l_reg.save(PREVIEW / 'v50_reg_l.png')
-
-    h_lines = [
-        '#ifndef STEAM_PHOTO_DATA_H',
-        '#define STEAM_PHOTO_DATA_H',
-        '#include <stdint.h>',
-        '#define STEAM_REG_P_W 416',
-        '#define STEAM_REG_P_H 526',
-        '#define STEAM_REG_L_W 560',
-        '#define STEAM_REG_L_H 380',
-    ]
-    for k, b in jpgs.items():
-        h_lines.append(f'#define STEAM_JPG_{k.upper()}_SIZE {len(b)}U')
-        h_lines.append(f'extern const uint8_t steam_jpg_{k}[{len(b)}];')
-    h_lines.append('#endif')
-    (OUT / 'steam_photo_data.h').write_text('\n'.join(h_lines) + '\n', encoding='utf-8', newline='\n')
-
-    c_parts = ['#include "steam_photo_data.h"\n']
-    for k, b in jpgs.items():
-        c_parts.append(c_array(f'steam_jpg_{k}', b, 'uint8_t', 24))
-    (OUT / 'steam_photo_data.c').write_text('\n'.join(c_parts), encoding='utf-8', newline='\n')
-
-    total = sum(len(b) for b in jpgs.values())
-    print(f'Generated AETHER 5.0 Swiss Obsidian Skeleton assets: total = {total} B ({total/1024:.1f} KiB)')
-    for k, b in jpgs.items():
-        print(f'  steam_jpg_{k}: {len(b)} B ({len(b)/1024:.1f} KiB)')
+    global FONTS
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fonts',type=Path,required=True)
+    parser.add_argument('--out',type=Path,default=Path(__file__).resolve().parent/'assets')
+    args=parser.parse_args()
+    FONTS=args.fonts
+    out=args.out
+    out.mkdir(parents=True, exist_ok=True)
+    layouts=[Layout(False),Layout(True)]
+    (out/'steam_layout.inc').write_text(geometry(layouts),encoding='utf8',newline='\n')
+    header=['#ifndef STEAM_PHOTO_DATA_H','#define STEAM_PHOTO_DATA_H','#include <stdint.h>',
+            '#define STEAM_REG_L_W %d'%layouts[1].modal[2]]
+    src=['#include "steam_photo_data.h"']
+    def data(name,raw):
+        header.append('extern const uint8_t %s[%d];'%(name,len(raw)))
+        src.append('const uint8_t %s[%d] = {'%(name,len(raw)))
+        for i in range(0,len(raw),24):
+            src.append('    '+','.join(map(str,raw[i:i+24]))+',')
+        src.append('};')
+    for i,layout in enumerate(layouts):
+        for key,fn in [('home',home),('reg',regulator)]:
+            im=fn(layout)
+            im=im.resize((im.width//S,im.height//S), Image.Resampling.LANCZOS)
+            if i:
+                im=im.transpose(Image.Transpose.ROTATE_90)
+            canvas=Image.new('RGB',(480,854),'#080b0e')
+            canvas.paste(im)
+            f=io.BytesIO()
+            canvas.save(f,'JPEG',quality=94,subsampling=2,progressive=False,optimize=False)
+            name='steam_jpg_%s_%d'%(key,i)
+            header.append('#define %s_SIZE %dU'%(name.upper(),f.tell()))
+            data(name,f.getvalue())
+    raw=bytearray()
+    table=[]
+    for word,w,h,size,weight in glyphs():
+        im=Image.new('L',px(w,h))
+        text(im,w/2,h/2+(6 if word=='.' else 0),word.strip(),size,255,weight)
+        mask=im.resize((w,h), Image.Resampling.LANCZOS)
+        table.append('    {"%s", %d, %d, %d},'%(word,w,h,len(raw)))
+        raw.extend(mask.tobytes())
+    data('steam_masks',raw)
+    header+=['typedef struct { const char *key; uint8_t w,h; uint16_t offset; } steam_mask_t;',
+             'extern const steam_mask_t steam_labels[%d];'%len(table),'#endif']
+    src+=['const steam_mask_t steam_labels[] = {',*table,'};']
+    assert len(raw)<65536
+    for name,rows in [('h',header),('c',src)]:
+        (out/('steam_photo_data.'+name)).write_text('\n'.join(rows)+'\n',encoding='utf8',newline='\n')
 
 
-if __name__ == '__main__':
+if __name__=='__main__':
     main()

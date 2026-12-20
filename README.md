@@ -72,7 +72,7 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 
 | 项目 | 从哪里读起 |
 | --- | --- |
-| [THE HUB](apps/usb_display/) | USB 2.0 高速副屏、触控、音频与音乐空间。[双主题固件 2.26.0-hslo](apps/usb_display/README.md#主题) 默认进入 **ANCHOR 1.3.0**，可切换实拍压缩版 **AETHER 4.2.0**。[Windows 舰桥控制台 V3](apps/usb_display/host/console/README.md) 提供单文件免安装 `.exe` 与完整 Python 源码，支持扩展副屏、桌面镜像、90°/270° 旋转、60 FPS 精确定时、远程切换板端主题与首次安装向导。 |
+| [THE HUB](apps/usb_display/) | USB 2.0 高速副屏、触控、音频与音乐空间。[双主题固件源码](apps/usb_display/README.md#主题) 默认进入 **ANCHOR 1.3.0**，可切换黑金机械计时仪 **AETHER 5.1.1**。[Windows 舰桥控制台 V3](apps/usb_display/host/console/README.md) 提供单文件免安装 `.exe` 与完整 Python 源码，支持扩展副屏、桌面镜像、90°/270° 旋转、60 FPS 精确定时、远程切换板端主题与首次安装向导。 |
 | [掌上光追](apps/usb_display/ui/themes/handheld_rt/) | 镜面、软阴影、交互视角与双球到八球的屏保，作为 THE HUB 的主题构建。 |
 | [植物生命箱](apps/plant_life/) | 触屏种植与经营，包含植物生命周期、土壤、水分、环境模拟和存档。 |
 | [山景](apps/mountain/) | 地形渲染、场景模拟与音频，V0 射线任务放在同项目的 [rays_v0](apps/mountain/rays_v0/)。 |

@@ -265,12 +265,11 @@ static void pomme(hub_canvas_t *c,int x,int y,unsigned angle,int length,int widt
         hub_polygon_aa(c,body,sizeof(body)/sizeof(body[0]),0x04060a);
         return;
     }
-    /* Two-tone Swiss Dauphine facets: dark brushed champagne on shadow side, bright gold on lit side */
-    int side=a.cos+a.sin>0?-1:1;
+    /* Continuous facet lighting prevents a flash at the light axis. */
     const hub_point_q8_t lit_facet[]={
         hand_point(a,-16*256,0),
-        hand_point(a,-16*256,side*(shoulder/2)),
-        hand_point(a,mid_len*256,side*shoulder),
+        hand_point(a,-16*256,-shoulder/2),
+        hand_point(a,mid_len*256,-shoulder),
         hand_point(a,length*256,0),
     };
     const hub_point_q8_t lume[]={
@@ -279,9 +278,20 @@ static void pomme(hub_canvas_t *c,int x,int y,unsigned angle,int length,int widt
         hand_point(a,mid_len*256,shoulder/3),
         hand_point(a,(mid_len-6)*256,0),
     };
-    hub_polygon_aa(c,body,sizeof(body)/sizeof(body[0]),0x8b7042);
-    hub_polygon_aa(c,lit_facet,sizeof(lit_facet)/sizeof(lit_facet[0]),0xe8cb8c);
-    hub_polygon_aa(c,lume,sizeof(lume)/sizeof(lume[0]),0xf2f6fc);
+    bool silver=width==3;
+    hub_point_q8_t border[]={
+        hand_point(a,-17*256,-shoulder/2-270),
+        hand_point(a,mid_len*256,-shoulder-300),
+        hand_point(a,(length+3)*256,0),
+        hand_point(a,mid_len*256,shoulder+300),
+        hand_point(a,-17*256,shoulder/2+270)
+    };
+    hub_polygon_aa(c,border,5,0x07090d);
+    int incidence=(a.cos+a.sin)/460;
+    uint32_t dark=silver?0x687787:0x876434, bright=silver?0xeef4fa:0xffdc96;
+    hub_polygon_aa(c,body,5,steam_mix(dark,bright,100-incidence));
+    hub_polygon_aa(c,lit_facet,4,steam_mix(dark,bright,155+incidence));
+    hub_polygon_aa(c,lume,sizeof(lume)/sizeof(lume[0]),silver?0xffffff:0xfff6dd);
 }
 
 /* Razor-thin champagne-gold sweeping seconds hand with crimson pointer tip & open counterweight. */
@@ -302,30 +312,29 @@ static void sweep(hub_canvas_t *c,int x,int y,unsigned angle,int length,bool sha
     steam_map_t map=steam_map(c);
     uint16_t core=hub_color(c->s,shadow?0x05070b:0xc6a468);
     uint16_t gold=hub_color(c->s,shadow?0x05070b:0xf4dea8);
+    uint16_t red=hub_color(c->s,0xec5461);
+    int axis=steep?a.y:a.x;
+    int tip=abs((steep?a.cos:a.sin)*length/128)*80/100;
     int left=hub_clampi(from.x/256,steep?c->y0:c->x0,steep?c->y1:c->x1);
     int right=hub_clampi(to.x/256+1,steep?c->y0:c->x0,steep?c->y1:c->x1);
     for(int i=left;i<right;i++){
         int mid=from.y+(i*256-from.x)*slope/16384;
+        bool ruby=!shadow && abs(i*256-axis)>tip;
+        int stroke=ruby?half*2:half;
         int lo=hub_clampi((mid-half)/256-1,steep?c->x0:c->y0,steep?c->x1:c->y1);
         int hi=hub_clampi((mid+half)/256+2,steep?c->x0:c->y0,steep?c->x1:c->y1);
         for(int j=lo;j<hi;j++){
             int d=j*256-mid;
-            unsigned cover=(unsigned)hub_clampi(half+128-abs(d),0,256);
-            if(cover)steam_put(c,&map,steep?j:i,steep?i:j,d>0?core:gold,cover);
+            unsigned cover=(unsigned)hub_clampi(stroke+128-abs(d),0,256);
+            if(cover)steam_put(c,&map,steep?j:i,steep?i:j,ruby?red:d>0?core:gold,cover);
         }
-    }
-    if(!shadow){
-        /* Crimson-lacquered precision tip (last 18% of sweep hand) */
-        hub_point_q8_t tip0=hand_point(a,(length*80/100)*256,0);
-        hub_point_q8_t tip1=hand_point(a,length*256,0);
-        hub_line_aa(c,(tip0.x+128)/256,(tip0.y+128)/256,(tip1.x+128)/256,(tip1.y+128)/256,280,0xe83b5c);
     }
     eyelet(c,a,-22,(shadow?4*256+124:4*256+34),true,shadow);
 }
 
 static int hand_length(int r,unsigned index)
 {
-    static const int lengths[]={54,71,80};
+    static const int lengths[]={55,73,85};
     return r*lengths[index]/100;
 }
 

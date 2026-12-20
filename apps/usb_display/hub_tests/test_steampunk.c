@@ -2,10 +2,15 @@
 #include "ui/core/hub_render.h"
 #include "ui/themes/steampunk/chronometer.h"
 #include "ui/themes/steampunk/mechanisms.h"
+#include "ui/core/hub_jpeg_decode.h"
+#include "ui/themes/steampunk/backdrop.h"
+#include "ui/themes/steampunk/assets/steam_photo_data.h"
 #include <assert.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "check_aether_close.h"
 
 #define PIXELS (480U*854U)
 #define BYTES (PIXELS*sizeof(uint16_t))
@@ -90,7 +95,8 @@ static void layout_contract(const hub_ui_t *s,uint16_t *pixels)
         hub_button_t b=buttons[i];
         assert(!strcmp(b.label,labels[i]));
         assert(b.x>=0&&b.y>=0&&b.x+b.w<=w&&b.y+b.h<=h);
-        assert(b.w-(int)(strlen(b.label)/3)*20>=15&&b.h-20>=20);
+        if(b.action==HUB_PLAY)assert(b.w==64&&b.h==64);
+        else assert(b.w>=(int)(strlen(b.label)/3)*16+24&&b.h>=44);
         int x,y;
         hub_ui_to_panel(&hit,b.x+b.w/2,b.y+b.h/2,&x,&y);
         uint8_t action;
@@ -116,7 +122,7 @@ static void layout_contract(const hub_ui_t *s,uint16_t *pixels)
         unsigned active=0;
         for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(logical_pixel(s,pixels,x,y)){
             active++;
-            assert(inside(dial,x,y)||inside(l->mechanism,x,y)||inside(l->aperture,x,y));
+            assert(inside(dial,x,y)||inside(l->mechanism,x,y)||inside(l->crank,x,y));
             for(unsigned i=0;i<STEAM_BUTTONS;i++){
                 hub_button_t b=buttons[i];
                 assert(!inside((hub_rect_t){b.x,b.y,b.w,b.h},x,y));
@@ -126,18 +132,54 @@ static void layout_contract(const hub_ui_t *s,uint16_t *pixels)
     }
 }
 
+/* Validate actual signed increments against an independent continuous
+ * reference, including non-integral tooth steps, rollover and re-entry. */
+static void motion_reference(void)
+{
+    const double rad=6.283185307179586;
+    const unsigned jitter[]={13,21,7,31,11,17,16,92,14,18};
+    for(int mode=0;mode<3;mode++){
+        uint64_t start=mode==2?UINT32_MAX-12003U:0;
+        hub_ui_t s={0};
+        steam_motion_t m={0};
+        unsigned prev[4]={0};
+        double last[4]={0};
+        for(unsigned t=0,i=0;t<50000;i++,t+=mode?jitter[i%10]:16){
+            uint64_t ms=start+t;
+            hub_ui_advance(&s,(uint32_t)ms);
+            steam_motion_update(&m,&s,(uint32_t)ms);
+            assert(m.mesh_ms==ms%7920 && m.beat_ms==ms%750 && m.escape_ms==ms%4800);
+            unsigned angle[]={steam_gear_phase(m.mesh_ms,18,false),steam_gear_phase(m.mesh_ms,12,true),
+                steam_balance_turn(&m),m.escape_ms*65536U/4800};
+            double ref[]={ms/3960.,.5/12-ms/2640.,sin(rad*(ms%750)/750.)*125/360,ms/4800.};
+            for(int j=0;j<4;j++){
+                double exact=remainder((ref[j]-last[j])*65536,65536);
+                int step=(int16_t)(angle[j]-prev[j]);
+                if(i)assert(fabs(remainder(step-exact,65536))<(j==2?7:2));
+                last[j]=ref[j];
+                prev[j]=angle[j];
+            }
+            assert(abs((int16_t)(angle[0]*18+angle[1]*12-32768))<=24);
+            if(i==510){
+                t+=2003;
+                if(mode==2)m=(steam_motion_t){0};
+            }
+        }
+    }
+}
+
 static void motion_contract(hub_ui_t *s,uint16_t *pixels,uint16_t *reference)
 {
     steam_motion_t motion={0};
     steam_motion_update(&motion,s,UINT32_MAX-9U);
-    uint32_t phase=motion.phase_ms;
+    uint32_t phase=motion.mesh_ms;
     steam_motion_update(&motion,s,10);
-    assert(motion.phase_ms==(phase+20U)%12288U);
+    assert(motion.mesh_ms==(phase+20U)%7920U);
     steam_motion_t subtick=motion;
     steam_motion_update(&subtick,s,13);
-    assert(subtick.phase_ms==(phase+23U)%12288U&&subtick.gauge_remainder_ms==3);
+    assert(subtick.mesh_ms==(phase+23U)%7920U&&subtick.gauge_remainder_ms==3);
     steam_motion_update(&subtick,s,20);
-    assert(subtick.phase_ms==(phase+30U)%12288U&&subtick.gauge_remainder_ms==0);
+    assert(subtick.mesh_ms==(phase+30U)%7920U&&subtick.gauge_remainder_ms==0);
     unsigned a=steam_gear_phase(40,16,false),b=steam_gear_phase(40,12,true);
     unsigned da=(steam_gear_phase(104,16,false)-a)&65535U;
     unsigned db=(b-steam_gear_phase(104,12,true))&65535U;
@@ -156,7 +198,7 @@ static void motion_contract(hub_ui_t *s,uint16_t *pixels,uint16_t *reference)
     unsigned changed[2]={0};
     for(int y=0;y<h;y++)for(int x=0;x<w;x++){
         if(logical_pixel(s,pixels,x,y)==logical_pixel(s,reference,x,y))continue;
-        bool left=inside(l->mechanism,x,y),heart=inside(l->aperture,x,y);
+        bool left=inside(l->mechanism,x,y),heart=inside(l->crank,x,y);
         assert(left||heart);
         changed[left?0:1]++;
     }
@@ -179,7 +221,7 @@ static void material_contract(const hub_ui_t *s,const uint16_t *pixels,const uin
     /* A quiet patch below the controls. Micrograin must be stationary and
      * must break the four-pixel periodicity of the Bayer pattern. */
     unsigned non_periodic=0;
-    int y0=steam_layout(s)->footer_y+17;
+    int y0=(s->rotation&1)?451:828;
     for(int y=y0;y<y0+18;y++)for(int x=224;x<248;x++){
         uint16_t pixel=logical_pixel(s,pixels,x,y);
         assert(pixel==logical_pixel(s,previous,x,y));
@@ -204,7 +246,7 @@ static void retained_contract(hub_ui_t s,uint16_t *slots[3],uint16_t *reference)
         if(i==19)s.brightness=43;
         if(i==34){s.brightness=100;s.clock_seconds=7*3600+4*60+2;s.clock_at_ms=now;}
         if(i==41)s.clock_valid=false;
-        assert(hub_theme_frame_period(&s,now)==18&&!hub_theme_can_skip_idle());
+        assert(hub_theme_frame_period(&s,now)==15&&!hub_theme_can_skip_idle());
         assert(hub_theme_render_retained(&s,slots[slot],now,NULL,&frames[slot]));
         if(!i)generation=frames[slot].background_generation;
         assert(frames[slot].background_generation==generation);
@@ -218,10 +260,46 @@ static void retained_contract(hub_ui_t s,uint16_t *slots[3],uint16_t *reference)
     }
 }
 
+/* Independent logical-pixel reference for the native row blitter.
+ * Include odd clip widths and unaligned buffers, not just whole panels. */
+static void modal_rows_contract(hub_ui_t s,uint16_t *out,uint16_t *reference,uint16_t *jpeg)
+{
+    bool land=s.rotation&1;
+    assert(hub_jpeg_decode_480x854_rgb565(land?steam_jpg_reg_1:steam_jpg_reg_0,
+           land?STEAM_JPG_REG_1_SIZE:STEAM_JPG_REG_0_SIZE,jpeg));
+    hub_rect_t p;
+    hub_ui_settings_rect(&s,&p);
+    hub_canvas_t c={.s=&s,.p=out};
+    hub_ui_size(&s,&c.w,&c.h);
+    for(int k=0;k<6;k++){
+        c.opacity=(k&2)?137:256;
+        s.brightness=k>=3?37:100;
+        c.x0=k&1?p.x+7:0; c.x1=k&1?p.x+p.w-12:c.w;
+        c.y0=k&1?p.y+13:0; c.y1=k&1?p.y+p.h-8:c.h;
+        for(unsigned i=0;i<PIXELS;i++)out[i]=reference[i]=(uint16_t)(i*31U+5U);
+        for(int y=p.y;y<p.y+p.h;y++)for(int x=p.x;x<p.x+p.w;x++){
+            if(x<c.x0||x>=c.x1||y<c.y0||y>=c.y1)continue;
+            int u=x-p.x,v=y-p.y,px,py;
+            uint16_t raw=jpeg[land?(p.w-1-u)*480+v:v*480+u];
+            unsigned b=s.brightness;
+            uint16_t src=(uint16_t)((((raw>>11)*b/100)<<11)|
+                ((((raw>>5)&63)*b/100)<<5)|((raw&31)*b/100));
+            hub_ui_to_panel(&s,x,y,&px,&py);
+            uint16_t *dst=&reference[py*480+px];
+            *dst=c.opacity==256?src:hub_blend(*dst,src,c.opacity);
+        }
+        assert(steam_backdrop_blit_modal(&c,p));
+        assert(!memcmp(reference,out,BYTES));
+    }
+}
+
 static void regulator_contract(hub_ui_t s,uint16_t *pixels,uint16_t *reference,const char *previews)
 {
     hub_ui_action(&s,HUB_SETTINGS,1500);
     hub_ui_advance(&s,1860);
+    hub_button_t opts[16];
+    assert(hub_ui_buttons(&s,opts)==3);
+    for(int k=0;k<3;k++)assert(opts[k].action!=HUB_THEME_SWITCH);
     assert(hub_theme_frame_period(&s,1860)==0&&hub_theme_can_skip_idle());
     hub_retained_frame_t home={0};
     assert(!hub_theme_render_retained(&s,pixels,1860,NULL,&home));
@@ -269,7 +347,7 @@ static void regulator_contract(hub_ui_t s,uint16_t *pixels,uint16_t *reference,c
     hub_ui_render_over(&s,pixels,8300);
     hub_ui_action(&s,HUB_SETTINGS_CLOSE,8350);
     hub_ui_advance(&s,8710);
-    assert(hub_theme_frame_period(&s,8710)==18);
+    assert(hub_theme_frame_period(&s,8710)==15);
 }
 
 int main(int argc,char **argv)
@@ -286,6 +364,7 @@ int main(int argc,char **argv)
     uint16_t *ref=malloc(BYTES);
     assert(ref);
     clock_contract();
+    motion_reference();
     assert(!hub_theme.home_glass&&!hub_theme.settings_glass);
     assert(!hub_ui_prepare_glass(NULL,NULL,NULL));
     hub_theme_start();
@@ -302,6 +381,9 @@ int main(int argc,char **argv)
         s.cpu_x10=237;
         s.heap_free=23*1048576;
         s.payload_bytes_s=5232820;
+        assert(STEAM_BUTTONS==9 && !strcmp(hub_theme.version,"5.1.1"));
+        assert(hub_ui_hit(&s,rotation&1?627:240,rotation&1?354:752)==HUB_NONE);
+        check_aether_close(s,ref,slots[0],slots[1]);
         layout_contract(&s,slots[0]);
         motion_contract(&s,slots[0],ref);
         hub_ui_render_over(&s,slots[0],1000);
@@ -313,6 +395,7 @@ int main(int argc,char **argv)
         hub_ui_render_over(&s,slots[0],1020);
         assert(memcmp(ref,slots[0],BYTES));
         material_contract(&s,slots[0],ref);
+        modal_rows_contract(s,slots[0],ref,slots[1]);
         regulator_contract(s,slots[0],ref,dir);
         retained_contract(s,slots,ref);
         s.clock_valid=s.host_alive=s.stream_alive=s.video_valid=false;
@@ -326,5 +409,5 @@ int main(int argc,char **argv)
     }
     for(unsigned i=0;i<3;i++)free(memory[i]);
     free(ref);
-    puts("AETHER PASS: four rotations and touch maps, mechanical damage, three-slot equivalence, brightness, idle regulator and guards");
+    puts("AETHER PASS: four rotations and touch maps, modal row reference, mechanical damage, three-slot equivalence, brightness, idle regulator and guards");
 }

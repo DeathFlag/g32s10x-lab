@@ -117,9 +117,12 @@ uint8_t hub_ui_hit(const hub_ui_t *s,int x,int y)
     }
     if(s->settings&&!s->desktop){
         hub_rect_t p,v,d;hub_ui_settings_rect(s,&p);hub_ui_slider_rect(s,true,&v);hub_ui_slider_rect(s,false,&d);
-        if(!inside(p,x,y))return HUB_SETTINGS_CLOSE;
+        /* AETHER cancels on exit. The backdrop and X share an action but
+         * must not share a press, even when no sample lands in the gap. */
+        bool aether=!strcmp(hub_theme.id,"steampunk");
+        if(!inside(p,x,y))return aether?HUB_SETTINGS_OUTSIDE:HUB_SETTINGS_CLOSE;
 #if HUB_THEME_BUNDLE
-        if(y<p.y+73&&x<p.x+p.w-83)return HUB_DESK;
+        if(y<p.y+(aether?65:73)&&x<p.x+p.w-83)return HUB_DESK;
 #endif
         /* The local UAC1 gain remains usable after a bridge expires. */
         if(inside(v,x,y))return (s->volume_valid||s->bridge_volume)?HUB_SLIDER_VOLUME:HUB_NONE;
@@ -156,8 +159,14 @@ bool hub_ui_touch(hub_ui_t *s,bool down,int px,int py,uint8_t *action)
         if(volume){if(s->volume!=level){s->volume=(uint8_t)level;s->volume_revision++;}}
         else s->brightness=(uint8_t)level;
     }
+    /* AETHER caps release as soon as the finger leaves. Slider and orb
+     * drags retain capture until lift, including beyond the end stops. */
+    if(down && s->touching && s->home && !s->desktop && !s->music &&
+       s->pressed!=hit && s->pressed!=HUB_SLIDER_VOLUME && s->pressed!=HUB_SLIDER_DIM &&
+       !strcmp(hub_theme.id,"steampunk"))s->pressed=HUB_NONE;
     if(!down&&s->touching){
-        if(consumed&&!s->dragging&&hit==s->pressed&&hit!=HUB_SLIDER_DIM&&hit!=HUB_SLIDER_VOLUME)*action=hit;
+        if(consumed&&!s->dragging&&hit==s->pressed&&hit!=HUB_SLIDER_DIM&&hit!=HUB_SLIDER_VOLUME)
+            *action=hit==HUB_SETTINGS_OUTSIDE?HUB_SETTINGS_CLOSE:hit;
         s->touching=false;s->pressed=HUB_NONE;s->consumed=false;s->dragging=false;
     }
     return consumed;

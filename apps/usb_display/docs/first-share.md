@@ -32,7 +32,7 @@ Get-FileHash .\THE-HUB-Windows-x64-1.0.16.0.zip -Algorithm SHA256
 
 1. 右键 ZIP，选「全部解压」。放在自己会保留的文件夹，例如「文档」下新建的 `THE HUB` 文件夹。
 2. 打开解压后的文件夹，找到 `HubDisplay.exe`。如果 Windows 隐藏了扩展名，找类型为「应用程序」的 `HubDisplay`。旁边应有 `README.md`、`NOTICE`、`VDD-modes.xml` 和 `Music` 文件夹。保留这个结构，别只拖走程序。
-3. 按随板说明供电。用数据线直连板上的数据口和电脑，这次只接**一块板**。有 USB 模式开关时选 Device（设备）。原厂 EVB 可[对照官方连接图](https://forum.ingenic.com/official-docs/id-834.html)。双主题版启动后通常先显示 Endfield 数字时钟。看到 `UPTIME` 也可以继续。
+3. 按随板说明供电。用数据线直连板上的数据口和电脑，这次只接**一块板**。有 USB 模式开关时选 Device（设备）。原厂 EVB 可[对照官方连接图](https://forum.ingenic.com/official-docs/id-834.html)。当前源码的双主题版默认显示 ANCHOR 数字时钟，可[切换到 AETHER](daily.md#换表盘和校时)。看到 `UPTIME` 也可以继续。
 4. 退出旧投屏程序。用普通账户双击 `HubDisplay.exe`。窗口左上角应有「连接中心 1.0.16.0」。本版未签名，若 Windows 拦截，请保留安全设置，向提供方核实。
 
 ## 看「视频接口」这一行

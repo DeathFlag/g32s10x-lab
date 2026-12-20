@@ -118,22 +118,33 @@ bool steam_backdrop_blit_modal(hub_canvas_t *c, hub_rect_t p)
         }
     }
 
-    /* Portrait reg_0 is stored unrotated at (0..415, 0..525) in modal[480*854].
-     * Landscape reg_1 was rotated 90 CCW (560x380 -> 380x560): logical (lx, ly)
-     * sits at source (mx = ly, my = 559 - lx) inside modal[480*854]. */
-    for (int y = y0; y < y1; y++) {
-        int ly = y - p.y;
-        for (int x = x0; x < x1; x++) {
-            int lx = x - p.x;
-            int mx = land ? ly : lx;
-            int my = land ? (STEAM_REG_L_W - 1 - lx) : ly;
-            if (mx < 0 || mx >= STEAM_PANEL_W || my < 0 || my >= STEAM_PANEL_H) continue;
-            uint16_t v = backdrop.modal[my * STEAM_PANEL_W + mx];
+    /* The landscape JPEG is stored 90 degrees CCW. Walk its native
+     * rows so neither orientation needs a strided per-pixel transpose.
+     * The same mapping handles clipped controls during a cache refresh. */
+    const int rows = land ? x1 - x0 : y1 - y0;
+    const int count = land ? y1 - y0 : x1 - x0;
+    const int mx = land ? y0 - p.y : x0 - p.x;
+    const int step = (rot == 1 || rot == 2) ? -1 : 1;
+    if (mx < 0 || mx + count > STEAM_PANEL_W) return false;
+    for (int row = 0; row < rows; row++) {
+        int x = land ? x0 + row : x0;
+        int y = land ? y0 : y0 + row;
+        int my = land ? STEAM_REG_L_W - 1 - (x - p.x) : y - p.y;
+        if ((unsigned)my >= STEAM_PANEL_H) return false;
+        const uint16_t *src = backdrop.modal + my * STEAM_PANEL_W + mx;
+        int px, py;
+        hub_ui_to_panel(c->s, x, y, &px, &py);
+        uint16_t *dst = c->p + py * c->s->panel_w + px;
+        if (c->opacity == 256U && brightness == 100U) {
+            if (step > 0) hub_ui_copy_pixels(dst, src, (uint32_t)count);
+            else for (int i = 0; i < count; i++) dst[-i] = src[i];
+            continue;
+        }
+        for (int i = 0; i < count; i++) {
+            uint16_t v = src[i];
             if (brightness != 100U) v = red[v >> 11] | green[(v >> 5) & 63U] | blue[v & 31U];
-            int px, py;
-            hub_ui_to_panel(c->s, x, y, &px, &py);
-            uint16_t *dst = c->p + py * c->s->panel_w + px;
-            *dst = (c->opacity == 256U) ? v : hub_blend(*dst, v, c->opacity);
+            uint16_t *pixel = dst + i * step;
+            *pixel = c->opacity == 256U ? v : hub_blend(*pixel, v, c->opacity);
         }
     }
     return true;

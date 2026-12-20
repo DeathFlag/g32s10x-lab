@@ -2,7 +2,7 @@
 #define HUB_THEME_BALL_H
 #include <stdint.h>
 #include <stdlib.h>
-/* AETHER 5.0 Swiss Obsidian & Champagne floating watch bezel orb with ruby pivot. */
+/* AETHER floating watch bezel orb with ruby pivot. */
 static inline uint32_t hub_theme_ball_color(int x,int y,int radius)
 {
     int d=x*x+y*y;

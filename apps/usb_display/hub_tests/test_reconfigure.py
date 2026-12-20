@@ -26,7 +26,7 @@ typedef int error_code_t;
 #define IM_LOGW(...) ((void)0)
 #define IM_LOGE(...) ((void)0)
 #define IM_LOGI(...) ((void)0)
-static struct {unsigned req_w,req_h,panel_w,panel_h,format,nv12_stride,nv12_uv_offset,nv12_total;
+static struct {unsigned req_w,req_h,panel_w,panel_h,format,nv12_stride,nv12_uv_offset,nv12_total,yuyv_stride,yuyv_total;
     unsigned fb_buf_cap,stride,fb_buf_used,write_idx;int video_scan_idx;
     bool jpegd_inited,frame_has_data,cfg_ready,video_fence_required,latest_rgb_valid;void *fb;uint8_t *fb_buf[3],*rgb_base;
     usb_display_rgb_slot_t rgb_slots[3];} s_ud;
@@ -57,6 +57,10 @@ int main(void){
     for(unsigned i=0;i<sizeof(formats)/sizeof(formats[0]);i++){
         s_ud.format=formats[i];retired=false;int before=fences;
         assert(usb_display_apply_config()==0);assert(power_cycles==0&&fences==before+1&&retired&&s_ud.cfg_ready);
+        if(s_ud.format==3||s_ud.format==USB_DISPLAY_FMT_AUTO){
+            assert(s_ud.yuyv_stride==960&&s_ud.yuyv_total==960*856);
+            assert(s_ud.nv12_total==480*864*3/2&&s_ud.fb_buf_used>=s_ud.yuyv_total);
+        }
         assert(s_ud.video_scan_idx==-1&&s_ud.write_idx==0);
         for(int b=0;b<3;b++)for(unsigned x=0;x<s_ud.fb_buf_used;x++)assert(s_ud.fb_buf[b][x]==0);
     }

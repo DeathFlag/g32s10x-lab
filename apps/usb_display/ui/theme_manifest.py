@@ -6,6 +6,7 @@ def load_theme(app, theme=None):
     app=Path(app).resolve()
     if theme is None:theme=json.loads((app/'theme_config.json').read_text(encoding='utf-8'))['theme']
     if not isinstance(theme,str) or not re.fullmatch(r'[a-z][a-z0-9_]*',theme):raise ValueError('Invalid theme ID')
+    if theme=='aether':theme='steampunk'
     if theme=='bundle':
         members=[load_theme(app,member) for member in ('steampunk','endfield')]
         core=(app/'ui/core/hub_version.h').read_text(encoding='utf-8')
@@ -19,13 +20,15 @@ def load_theme(app, theme=None):
     if data.get('id')!=theme or data.get('api')!=1:raise ValueError('Theme ID/API mismatch')
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',data.get('version','')):raise ValueError('Invalid theme version')
     if not isinstance(data.get('sources'),list) or not data['sources']:raise ValueError('Empty theme sources')
-    for name in data['sources']:
-        if not isinstance(name,str) or not re.fullmatch(r'[a-zA-Z0-9_/.-]+\.c',name) or name.startswith('/') or '..' in name:
-            raise ValueError('Theme source must stay inside its directory')
-        path=(folder/name).resolve()
-        try:path.relative_to(folder.resolve())
-        except ValueError:raise ValueError('Theme source escapes its directory')
-        if not path.is_file():raise ValueError('Missing theme source: '+name)
+    includes=data.get('includes',[])
+    if not isinstance(includes,list):raise ValueError('Invalid theme includes')
+    for names,suffix in ((data['sources'],'.c'),(includes,'.inc')):
+        for name in names:
+            if not isinstance(name,str) or not re.fullmatch(r'[a-zA-Z0-9_/.-]+',name) or not name.endswith(suffix) or name.startswith('/') or '..' in name:
+                raise ValueError('Invalid theme file: '+str(name))
+            path=(folder/name).resolve()
+            if folder.resolve() not in path.parents or not path.is_file():
+                raise ValueError('Missing or external theme file: '+name)
     widgets=data.get('widgets')
     if not isinstance(widgets,list) or any(w not in ('glass','nixie') for w in widgets):raise ValueError('Invalid widget list')
     if not (folder/'hub_theme_ball.h').is_file():raise ValueError('Missing hub_theme_ball.h')
@@ -56,7 +59,9 @@ def build_inputs(app,data):
     paths.update((app/'main').glob('*.h'))
     paths.update(p for p in (app/'ui/core').rglob('*') if p.is_file())
     for member in data.get('members',[data]):
-        paths.update(p for p in (app/'ui/themes'/member['id']).rglob('*')
+        folder=app/'ui/themes'/member['id']
+        paths.update(folder/name for name in member.get('includes',[]))
+        paths.update(p for p in folder.rglob('*')
                      if p.is_file() and p.suffix in ('.c','.h','.json'))
     if 'members' in data:paths.add(app/'ui/hub_theme_workspace.h')
     paths.update(app/'ui'/name for name in ('hub_theme.h','hub_theme_config.h.in','theme_build.cmake'))
