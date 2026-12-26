@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05070d">
+  <title>霓虹弹球地牢 · NEON PINBALL DUNGEON</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="stage">
+    <div id="frame">
+      <canvas id="screen" width="480" height="854" aria-label="霓虹弹球地牢 游戏画面"></canvas>
+      <div id="loading">正在启动霓虹弹球地牢…</div>
+    </div>
+    <div id="underbar">
+      <span class="tag">NPD // WASM</span>
+      <span id="hint-keys">A/← 左板 · D/→ 右板 · SPACE 拉杆发射 / 轻推 · 1/2/3 选卡 · P 暂停 · R 重开 · M 演示</span>
+      <span id="hint-touch">左半屏 = 左板 · 右半屏 = 右板 · 右下角下拉 = 蓄力发球</span>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 if(NOT CONFIG_MIDDLEWARE_FB OR NOT CONFIG_DRIVER_DPU OR NOT CONFIG_DRIVER_DSI
    OR NOT CONFIG_DEVICE_LCD_TFT050_V30A05T OR NOT CONFIG_DEVICE_TOUCH_GT9XX
    OR NOT CONFIG_MIDDLEWARE_SHELL)
-    message(FATAL_ERROR "graphics_lab requires the G32S107 DPU, DSI, TFT050, GT9xx and shell")
+    message(FATAL_ERROR "graphics_showcase requires the G32S107 DPU, DSI, TFT050, GT9xx and shell")
 endif()
 set(accel "${SDK_ROOT}/code/middleware/image_accel")
 set(graphics "${SDK_ROOT}/code/middleware/graphics")
@@ -26,12 +26,7 @@ list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}"
 if(CONFIG_G32S10_V1_BOOT_V0)
     list(APPEND identity_files "${CONFIG_G32S10_V1_BOOT_V0_BIN_FILE}")
 endif()
-file(GLOB legacy_sources CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/*.h"
-     "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/display.c"
-     "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/graphics_lab_clocks.c"
-     "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/graphics_lab_2d.c")
-list(APPEND identity_files ${legacy_sources}
+list(APPEND identity_files
      "${CMAKE_CURRENT_LIST_DIR}/matte.S"
      "${CMAKE_CURRENT_LIST_DIR}/orbit-matte.rgb565"
      "${graphics}/graphics565_swapchain.c")
@@ -50,10 +45,10 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/showcase.c"
     "${CMAKE_CURRENT_LIST_DIR}/effects.c"
     "${CMAKE_CURRENT_LIST_DIR}/matte.S"
-    "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/display.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/graphics_lab_clocks.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab/graphics_lab_2d.c")
-target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab")
+    "${CMAKE_CURRENT_LIST_DIR}/display.c"
+    "${CMAKE_CURRENT_LIST_DIR}/graphics_lab_clocks.c"
+    "${CMAKE_CURRENT_LIST_DIR}/graphics_lab_2d.c")
+target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/matte.S" PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/orbit-matte.rgb565")
 target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE

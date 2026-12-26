@@ -1,7 +1,7 @@
 set(accel "${SDK_ROOT}/code/middleware/image_accel")
 set(graphics "${SDK_ROOT}/code/middleware/graphics")
 set(graphics3d "${SDK_ROOT}/code/middleware/graphics3d")
-set(lab "${CMAKE_CURRENT_LIST_DIR}/../graphics_lab")
+set(lab "${CMAKE_CURRENT_LIST_DIR}/../graphics_showcase")
 set(showcase "${CMAKE_CURRENT_LIST_DIR}/../graphics_showcase")
 include("${accel}/CMakeLists.txt")
 include("${graphics}/CMakeLists.txt")

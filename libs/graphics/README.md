@@ -43,7 +43,7 @@ G32S107 的 480×854、50 Hz 连续扫描屏优先使用双页同步。渲染线
 
 - 每个紧凑 RGB565 页占 819,840 B。双页合计 1,639,680 B。调用 `graphics565_swapchain_init(fb, false)` 可选双页。
 - 绘制接近一帧时间且有足够内存时，可在 SDK 实际提供三个独立页的条件下调用 `graphics565_swapchain_init(fb, true)`。第三页增加 819,840 B，另需呈现线程和栈。通过 `graphics565_swapchain_measure` 返回的 buffers、asynchronous 检查实际模式。页数不足或创建线程失败时回到双页。已分配三页时，用 `graphics565_swapchain_set_async(false)` 排空并切回同步，第三页仍占内存。
-- Rift Circuit 的显示适配在额定 792 MHz 配置下默认申请两页。显式编译定义 `GRAPHICS565_ALLOW_TRIPLE=1` 可允许三页请求，SDK 需要提供 `fb_dpu_register_buffers` 和足够的帧存。普通双页 SDK 可直接使用默认设置。
+- 图形演示集与弹球等实时图形应用的显示适配在额定 792 MHz 配置下默认申请两页。显式编译定义 `GRAPHICS565_ALLOW_TRIPLE=1` 可允许三页请求，SDK 需要提供 `fb_dpu_register_buffers` 和足够的帧存。普通双页 SDK 可直接使用默认设置。
 - 同一固定场景的实板短测中，三页异步将独立呈现率从约 26 提高到 49 次/s，系统忙时约从 50% 提高到 96%。图形演示集用双页已经接近 50 次/s，固定输入至目标页扫描结束的 P95 为 19.7 ms，三页异步为 46.2 ms。扫描计时未包含面板发光和触摸传感器延时。
 
 `graphics565_swapchain_observe` 可以按需读取排队、等待、提交与退役计数。取两次快照做无符号差分，定位等待或错误。SITE 只有在各页物理区间连续、互不重叠且目标页内地址前进时用于确认。其他情况等待帧结束计数推进。区域恢复只减少 CPU 重绘，显示提交沿用 SDK 的整层同步。

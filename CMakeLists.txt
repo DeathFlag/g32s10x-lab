@@ -42,4 +42,17 @@ if(BUILD_TESTING)
     add_lab_test(mountain_rays apps/mountain/tests/ray_kernel_test.c
         apps/mountain/mountain_ray_kernel.c)
     target_include_directories(mountain_rays PRIVATE apps/mountain)
+
+    set(npd apps/neon_pinball_dungeon/src)
+    add_lab_test(npd_physics
+        ${npd}/tests/test_npd_physics.c ${npd}/npd_sim.c ${npd}/npd_math.c)
+    target_include_directories(npd_physics PRIVATE ${npd})
+
+    add_lab_test(npd_game
+        ${npd}/tests/test_npd_game.c
+        ${npd}/npd_math.c ${npd}/npd_sim.c ${npd}/npd_render.c
+        ${npd}/npd_scene_table.c ${npd}/npd_scene_actors.c ${npd}/npd_scene_fx.c
+        ${npd}/npd_text.c ${npd}/npd_ui.c ${npd}/npd_ui_pages.c
+        ${npd}/npd_game.c ${npd}/npd_font.c ${npd}/npd_table_art.c)
+    target_include_directories(npd_game PRIVATE ${npd})
 endif()
