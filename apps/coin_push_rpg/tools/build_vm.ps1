@@ -18,10 +18,12 @@ try {
 from pathlib import Path
 import io, sys, tarfile
 root = Path(sys.argv[1])
-files = [root / f for f in ('CMakeLists.txt','g32s107_evb_cpr_defconfig',
-                            'tools/build.sh','tools/build_on_vm.sh')]
-for folder in (root, root / 'src'):
-    files += sorted(folder.glob('*.[ch]'))
+sys.path.insert(0, str(root / 'tools'))
+from flash_com18 import source_files
+files = source_files(root) + [root / 'tools' / f for f in ('build.sh','build_on_vm.sh')]
+for f in ('src/cpr_scene.c', 'src/cpr_scene.h', 'main.c', 'cpr_display.c', 'cpr_nand_store.c'):
+    if root / f not in files:
+        raise SystemExit('Missing board source: ' + f)
 with tarfile.open(sys.argv[2], 'w') as tf:
     for p in files:
         data = p.read_bytes().replace(b'\r\n', b'\n')
@@ -30,7 +32,7 @@ with tarfile.open(sys.argv[2], 'w') as tf:
         info.mode = 0o755 if p.suffix == '.sh' else 0o644
         tf.addfile(info, io.BytesIO(data))
 '@
-    & python -c $Pack $App $Tar
+    & python -B -c $Pack $App $Tar
     if ($LASTEXITCODE) { throw 'Source archive failed' }
     Write-Host "[2/4] Syncing to $VmRoot"
     & ssh -p $VmPort -o BatchMode=yes $VmHost "test ! -L '$VmRoot' && mkdir -p '$VmRoot' && cd '$VmRoot' && pwd -P | grep -Fx '$VmRoot'"
@@ -56,7 +58,7 @@ mv -T '$Id' src_app
 if test -d '$Id.old'; then rm -r -- '$Id.old'; fi
 bash src_app/tools/build_on_vm.sh
 "@
-    & ssh -p $VmPort -o BatchMode=yes $VmHost ($Remote.Replace([char]13, [char]10))
+    & ssh -p $VmPort -o BatchMode=yes $VmHost ($Remote.Replace("`r`n", "`n"))
     if ($LASTEXITCODE) { throw 'VM firmware build failed' }
     Write-Host '[4/4] Checking firmware size and SHA-256 after transfer'
     & scp -P $VmPort -o BatchMode=yes "$RemoteRoot/build/artifacts/cpr_manifest.txt" $Manifest

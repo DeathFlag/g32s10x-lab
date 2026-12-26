@@ -2,6 +2,11 @@
 #define CPR_GAME_H
 #include "cpr_pusher.h"
 #include <stddef.h>
+#define CPR_SAVE_VERSION 2U
+/* Physical padding only. Six visible pixels occupy the final 16-pixel tile. */
+#define CPR_LAND_STRIDE ((CPR_W + 15) & ~15)
+/* Tile-aligned, half-open active band of the arcade machine. */
+enum { MACHINE_LEFT = 208, MACHINE_RIGHT = 656 };
 enum {
     CPR_W = 854,
     CPR_H = 480,
@@ -13,6 +18,21 @@ enum {
     MONSTERS = 3,
     MAG = 13
 };
+enum {
+    HUD_MAG = 1, HUD_TICKET = 2, HUD_STATUS = 4, HUD_BAG = 8,
+    HUD_TOP = 16, HUD_BOTTOM = 32, HUD_FUNDS = 64, HUD_REWARDS = 128,
+    HUD_SIDES = 256, HUD_CARD0 = 512, HUD_PARTY = ((1 << PARTY) - 1) * HUD_CARD0,
+    HUD_ALL = (HUD_CARD0 << PARTY) - 1,
+    PARTY_Y = 97, CARD_H = 46, TICKET_Y = 380
+};
+/* A 16-pixel tile or a 9-pixel spark intersects at most two cards. The
+ * last card also owns the gap down to the ticket dispenser. */
+static inline unsigned cpr_card_at(int y) {
+    if (y < PARTY_Y || y >= TICKET_Y)
+        return 0;
+    int i = (y - PARTY_Y) / CARD_H;
+    return HUD_CARD0 << (i < PARTY ? i : PARTY - 1);
+}
 enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
 enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
 enum { ATK, DISCOUNT, CRIT, POWER, VENOM, LUCK, BARRIER, VALUE, HUNT, AFFIXES };

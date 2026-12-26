@@ -18,6 +18,15 @@ function Invoke-CprTest([string]$Name,[string[]]$Sources) {
     & $bin
     if ($LASTEXITCODE) { throw "Regression failed for $Name" }
 }
+function Get-CprGalleryHashes {
+    & clang @flags "$app\tools\showcase_driver.c" @core -o "$temp\board_gallery.exe"
+    if ($LASTEXITCODE) { throw 'Board gallery compilation failed' }
+    & "$temp\board_gallery.exe" | Out-Null
+    if ($LASTEXITCODE) { throw 'Board gallery render failed' }
+    $frames = Get-ChildItem -File | Where-Object Name -Match '^\d\d_\w+$' | Sort-Object Name
+    if ($frames.Count -ne 25) { throw 'Incomplete board gallery' }
+    foreach ($frame in $frames) { (Get-FileHash -LiteralPath $frame.FullName).Hash }
+}
 Assert-CleanProject
 $forbidden = @(
     '#\s*include\s*[<"]\s*(stdio|stdlib|math|complex)\.h',
@@ -76,17 +85,22 @@ try {
         $libs = (Resolve-Path "$app\..\..\libs").Path
         $flags += @("-I$temp","-I$PSScriptRoot","-I$libs\graphics\include",
                     "-I$libs\image_accel\tests\host","-I$libs\image_accel\tests\host\sim_include",
-                    '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1')
+                    '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1','-O3')
         Invoke-CprTest 'cpr_board' $core
         $scalar = (Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash
+        $scalarGallery = Get-CprGalleryHashes
         $flags += @('-D__riscv_xingenicaie=1','-D__RISCV_FEATURE_AIE_BITS=128')
         Invoke-CprTest 'cpr_board' $core
         if ((Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash -ne $scalar) {
             throw 'AIE and scalar captures differ'
         }
         Write-Host '[PASS] scalar and simulated AIE captures match byte for byte'
+        if (($scalarGallery -join ',') -cne ((Get-CprGalleryHashes) -join ',')) {
+            throw 'Scalar and AIE gallery pixels differ'
+        }
         & python -B "$PSScriptRoot\test_board_tools.py" frames.txt
         if ($LASTEXITCODE) { throw 'Board tooling regression failed' }
+        Write-Host '[PASS] 25 board AIE frames match 854x480 RGB565 reference pixels'
 
         # Compile the board units separately for RV32. The SDK is simulated.
         @'
@@ -104,6 +118,9 @@ void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
         & clang @flags @arch -ffreestanding -fno-builtin -c "$app\main.c" "$app\cpr_display.c" "$app\cpr_nand_store.c" @core
         if ($LASTEXITCODE) { throw 'RV32 board compilation with mock SDK failed' }
         Write-Host '[PASS] RV32 board objects with mock SDK and graphics565 headers'
+        $objects = (Get-ChildItem -Filter '*.o').FullName
+        & llvm-size --totals @objects | Select-Object -Last 1
+        if ($LASTEXITCODE) { throw 'RV32 board object size check failed' }
     } finally { Pop-Location }
 } finally {
     if (Test-Path -LiteralPath $temp) {

@@ -86,10 +86,10 @@ static void led(int x, int y, int n, int places, Color c) {
         }
     }
 }
-static void left(void) {
-    Color on = 0x4dff9c;
-    rect(0, 0, 132, 480, 0x101931);
-    rect(129, 0, 3, 480, 0x4b5b88);
+static void magazine(void) {
+    int height = P.mode == ARCADE ? 116 : 97;
+    rect(0, 0, 132, height, 0x101931);
+    rect(129, 0, 3, height, 0x4b5b88);
     if (P.mode == ARCADE) {
         center(65, 9, "目标 1,000,000", AMBER);
         bar(8, 32, 114, 8, P.gold, 1000000, MINT);
@@ -120,7 +120,15 @@ static void left(void) {
     }
     bar(7, y + 33, 115, 5, M.loaded == MAG ? 16 : M.reload,
         16 - 4 * P.talent[AUTO] - P.talent[NOZZLE], ICE);
+}
+static void left_background(int top, int bottom) {
+    rect(0, top, 132, bottom - top, 0x101931);
+    rect(129, top, 3, bottom - top, 0x4b5b88);
+}
+static void left(void) {
+    Color on = 0x4dff9c;
     if (P.mode == ARCADE) {
+        left_background(116, TICKET_Y);
         const char *title[] = {"JP1", "JP2", "JP3", "ALL"};
         const char *prize[] = {"100", "300", "800", "3000"};
         for (int i = 0; i < 4; i++) {
@@ -142,7 +150,10 @@ static void left(void) {
         }
     } else
         for (int i = 0; i < PARTY; i++) {
-            int id = P.team[i], a = 97 + 46 * i;
+            if (!(cpr_hud & (HUD_CARD0 << i)))
+                continue;
+            int id = P.team[i], a = PARTY_Y + CARD_H * i;
+            left_background(a, i == PARTY - 1 ? TICKET_Y : a + CARD_H);
             rect(5, a, 119, 43, 0x1c2947);
             if (id == HEROES) {
                 center(65, a + 14, i < cpr_limit_party() ? "空余站位" : "研究扩编", MUTED);
@@ -162,7 +173,11 @@ static void left(void) {
             if (h->shield)
                 spark(114, a + 10, 4, ICE);
         }
-    box(6, 380, 117, 95, 0x366172, 0x102931);
+}
+static void ticket_dispenser(void) {
+    Color on = 0x4dff9c;
+    left_background(TICKET_Y, CPR_H);
+    box(6, TICKET_Y, 117, 95, 0x366172, 0x102931);
     center(65, 384, "TICKET", on);
     led(34, 405, M.issued, 4, on);
     for (int i = 0; i < 10; i++)
@@ -175,9 +190,9 @@ static void left(void) {
             center(65, 452, "TICKET", 0x21524a);
     }
 }
-static void right(void) {
-    rect(722, 0, 132, 480, 0x101931);
-    rect(722, 0, 3, 480, 0x4b5b88);
+static void funds(void) {
+    rect(722, 0, 132, 108, 0x101931);
+    rect(722, 0, 3, 108, 0x4b5b88);
     const int v[] = {P.gold, P.gems, P.tickets, P.dust};
     const char *name[] = {"金币", "宝石", "扭蛋", "星尘"};
     for (int i = 0; i < 4; i++) {
@@ -185,6 +200,10 @@ static void right(void) {
         label(732, y, name[i], MUTED);
         number(772, y, v[i], i == 0 ? AMBER : i == 1 ? LILAC : i == 2 ? MINT : ICE);
     }
+}
+static void right(void) {
+    rect(722, 108, 132, 200, 0x101931);
+    rect(722, 108, 3, 200, 0x4b5b88);
     if (P.mode != ARCADE) {
         int boss = cpr_boss();
         const char *tags[] = {"高甲", "狂暴", "夺金", "再生"};
@@ -225,8 +244,7 @@ static void right(void) {
     } else {
         center(788, 116, M.wheel ? "幸运转盘" : "八路收集", ICE);
         if (M.wheel) {
-            int t = M.wheel > 20 ? M.wheel - 20 : 0;
-            int angle = -(M.prize * 45 + t * t / 5);
+            int angle = -wheel_angle();
             oval(789, 201, 58, 58, 0xffa43f);
             oval(789, 201, 55, 55, 0x311b49);
             for (int j = 0; j < 8; j++) {
@@ -245,13 +263,12 @@ static void right(void) {
                 number(x + 15, y - 8, M.lanes[i], WHITE);
             }
         }
-        center(
-            788, 275,
-            M.wheel
-                ? prizes[(M.prize + (M.wheel > 20 ? (M.wheel - 20) * (M.wheel - 20) / 225 : 0)) % 8]
-                : "每五枚加奖",
-            MINT);
+        center(788, 275, M.wheel ? prizes[wheel_slot()] : "每五枚加奖", MINT);
     }
+}
+static void inventory(void) {
+    rect(722, 308, 132, CPR_H - 308, 0x101931);
+    rect(722, 308, 3, CPR_H - 308, 0x4b5b88);
     center(789, 315, "大奖蓄能", AMBER);
     bar(734, 336, 110, 10, M.jp, 100, AMBER);
     box(731, 356, 116, 30, STEEL, NAVY);
@@ -311,9 +328,10 @@ static void rewards(void) {
     rect(254, 430, 346, 50, INK);
     if (P.mode == ARCADE) {
         const char *labels[] = {"雨", "盾", "怒", "箱", "转", "奖", "钻", "券"};
+        int slot = wheel_slot();
         for (int i = 0; i < 8; i++) {
-            int x = 260 + 42 * i, t = M.wheel > 20 ? M.wheel - 20 : 0;
-            int lit = i == ((M.prize + t * t / 225) % 8);
+            int x = 260 + 42 * i;
+            int lit = i == slot;
             box(x, 434, 39, 42, lit ? WHITE : STEEL, lit ? AMBER : NAVY);
             center(x + 19, 448, labels[i], lit ? INK : MUTED);
         }
@@ -383,17 +401,33 @@ void cpr_machine(void) {
                 int j = U.flights[i].life, slot = cpr_in_team(U.flights[i].id[0]);
                 if (slot >= 0) {
                     int x = 126 + (96 + U.flights[i].x) * j / 28;
-                    int y = 117 + slot * 46;
-                    spark(x, y + (413 - y) * j / 28 - (28 - j) * j / 4, 4, AMBER);
+                    int y = 117 + slot * CARD_H;
+                    y += (413 - y) * j / 28 - (28 - j) * j / 4;
+#ifdef CPR_BOARD_G32S107
+                    /* Repaint only the opaque cards intersected by this spark. */
+                    if (x - 4 < 132)
+                        cpr_hud |= cpr_card_at(y - 4) | cpr_card_at(y + 4);
+#endif
+                    spark(x, y, 4, AMBER);
                 }
             }
         if (M.wheel) {
-            int t = M.wheel > 20 ? M.wheel - 20 : 0;
             box(365, 222, 124, 24, AMBER, INK);
-            center(427, 226, prizes[(M.prize + t * t / 225) % 8], AMBER);
+            center(427, 226, prizes[wheel_slot()], AMBER);
         }
     }
-    left();
-    right();
-    rewards();
+    if (cpr_hud & HUD_MAG)
+        magazine();
+    if (cpr_hud & HUD_PARTY)
+        left();
+    if (cpr_hud & HUD_TICKET)
+        ticket_dispenser();
+    if (cpr_hud & HUD_FUNDS)
+        funds();
+    if (cpr_hud & HUD_STATUS)
+        right();
+    if (cpr_hud & HUD_BAG)
+        inventory();
+    if (cpr_hud & HUD_REWARDS)
+        rewards();
 }

@@ -23,6 +23,11 @@ for item in CMakeLists.txt CMakePresets.json Kconfig imde.json .clang-format cod
     fi
 done
 ln -sfnT "$APP_SRC" "$SDK/app/coin_push_rpg"
+for file in graphics3d.c include/graphics3d.h CMakeLists.txt; do
+    src="code/middleware/graphics3d/$file"
+    [[ -s "$SDK/$src" && "$SDK/$src" -ef "$PROJ/$src" ]] ||
+        { echo "Wrong SDK graphics3d link: $src" >&2; exit 1; }
+done
 
 cd "$SDK"
 python3 - "$SDK" "$PROJ" "$APP_SRC/g32s107_evb_cpr_defconfig" <<'PY'
@@ -67,8 +72,30 @@ IMDE="$PROJ/tools/imde/imde.py"
 "$RUNNER" "$IMDE" -C "$SDK" -B "$BUILD" --no-preset \
     -D SDK_APP_DIR=app/coin_push_rpg \
     -D CMAKE_BUILD_TYPE=Release \
+    -D CMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -D IMAGE_ACCEL_V0_SHARED_PSRAM=OFF \
     configure
+
+# Catch stale source lists or a later SDK optimization flag overriding -O3.
+python3 - "$BUILD/compile_commands.json" "$SDK" <<'PY'
+import json, re, shlex, sys
+from pathlib import Path
+db, sdk = map(Path, sys.argv[1:])
+app = sdk / "app/coin_push_rpg"
+hot = [sdk / "code/middleware/graphics3d/graphics3d.c", app / "cpr_display.c"]
+hot.extend(app / "src" / f"cpr_{name}.c" for name in ("scene", "draw", "pusher"))
+pending = {p.resolve() for p in hot}
+for unit in json.loads(db.read_text()):
+    src = (Path(unit["directory"]) / unit["file"]).resolve()
+    if src in pending:
+        flags = unit.get("arguments") or shlex.split(unit["command"])
+        opts = [f for f in flags if re.fullmatch(r"-O(?:[0-3sgz]|fast)?", f)]
+        if opts[-1:] != ["-O3"]:
+            raise SystemExit(f"Incorrect optimization for {src}: {opts}")
+        pending.remove(src)
+if pending:
+    raise SystemExit(f"Missing compilation units: {pending}")
+PY
 
 "$RUNNER" "$IMDE" -C "$SDK" -B "$BUILD" --no-preset build
 

@@ -1,6 +1,6 @@
 /* Coin Push RPG — G32S107 EVB FreeRTOS entry point & shell diagnostics. */
 #include "cpr_display.h"
-#include "cpr_game.h"
+#include "cpr_draw.h"
 #include "cpr_nand_store.h"
 
 #include "im_log.h"
@@ -23,7 +23,11 @@ static DEFINE_MUTEX(s_game_lock);
 static unsigned s_shell_want_lock;
 static unsigned s_app_ready;
 static uint32_t s_draw_errors;
-static uint16_t s_shot_buf[CPR_DISP_W * CPR_DISP_H];
+static bool s_presented_land;
+_Alignas(64) static uint16_t s_land_fb[CPR_LAND_STRIDE * CPR_H];
+/* The shell also borrows this as a bench canvas so discarded frames never
+ * replace the last displayed game image. */
+_Alignas(64) static uint16_t s_shot_buf[CPR_LAND_STRIDE * CPR_H];
 
 static void shell_lock_game(void)
 {
@@ -154,6 +158,49 @@ static void restore_game(void)
     checkpoint();
 }
 
+static int render_frame(uint32_t logic_us)
+{
+    s_presented_land = false;
+    int errors = cpr_errors;
+    uint64_t a = cpr_now_us();
+    unsigned hud = cpr_render_cached(s_land_fb);
+    uint64_t b = cpr_now_us();
+    /* Render while the previous page is scanning. Neither acquisition
+     * nor present waits are charged to draw/rotation/logic. */
+    uint32_t stride;
+    uint16_t *dst = cpr_display_acquire(&stride);
+    if (!dst || errors != cpr_errors) {
+        cpr_display_discard();
+        return -1;
+    }
+    uint64_t c = cpr_now_us();
+    cpr_display_update(dst, stride, s_land_fb, hud);
+    int rc = cpr_display_present((uint32_t)(b - a), (uint32_t)(cpr_now_us() - c),
+                                 logic_us, cpr.ui.shock != 0);
+    s_presented_land = !rc;
+    return rc;
+}
+
+static void print_ready(void)
+{
+    im_shell_printf("CPR ready version=%s hash=%s width=%u height=%u panel=%ux%u rot=%u lcd_hz=%u "
+                    "touch=%u nand=%u save_loaded=%u gold=%d stage=%d\n",
+                    CPR_BOARD_VERSION, CPR_BOARD_IDENTITY, (unsigned)CPR_W, (unsigned)CPR_H,
+                    CPR_PANEL_W, CPR_PANEL_H, cpr_display_rotation(), CPR_TARGET_LCD_HZ,
+                    (unsigned)cpr_display_touch_ready(), (unsigned)s_nand_ok,
+                    (unsigned)s_boot.loaded, s_boot.gold, s_boot.stage);
+}
+
+/* Preserve the fractional 60 Hz phase. Drop only excess whole ticks after
+ * a stall, so a late frame cannot trigger a third solve or grow a backlog. */
+static unsigned frame_ticks(uint32_t *phase, uint64_t dt)
+{
+    uint32_t scaled = *phase + (uint32_t)(dt > 50000U ? 50000U : dt) * 60U;
+    unsigned ticks = scaled / 1000000U;
+    *phase = scaled - ticks * 1000000U;
+    return ticks > 2 ? 2 : ticks;
+}
+
 static void cpr_render_thread(void *unused)
 {
     (void)unused;
@@ -163,44 +210,36 @@ static void cpr_render_thread(void *unused)
         return;
     }
     restore_game();
-    im_shell_printf("CPR ready version=%s hash=%s width=%u height=%u lcd_hz=%u "
-                    "touch=%u nand=%u save_loaded=%u gold=%d stage=%d\n",
-                    CPR_BOARD_VERSION, CPR_BOARD_IDENTITY, CPR_DISP_W, CPR_DISP_H,
-                    CPR_TARGET_LCD_HZ, (unsigned)cpr_display_touch_ready(),
-                    (unsigned)s_nand_ok, (unsigned)s_boot.loaded, s_boot.gold, s_boot.stage);
+    /* Complete the six static color/depth bakes before starting the game
+     * clock. Stage transitions then only switch the selected cache entry. */
+    cpr_prepare_scenes(s_land_fb);
+    if (cpr_errors) {
+        IM_LOGE("CPR terrain preparation failed errors=%d", cpr_errors);
+        return;
+    }
+    print_ready();
     __atomic_store_n(&s_app_ready, 1U, __ATOMIC_RELEASE);
 
     uint64_t previous = cpr_now_us();
     uint32_t phase = 0;
     for (;;) {
         cpr_touch_ev_t evs[16];
-        unsigned count = cpr_display_poll_touch(evs, 16U);
         os_mutex_lock(&s_game_lock);
+        uint64_t logic_start = cpr_now_us();
+        unsigned count = cpr_display_poll_touch(evs, 16U);
         for (unsigned i = 0; i < count; ++i)
             touch_event(evs[i].id, evs[i].event, evs[i].x, evs[i].y);
 
-        /* The DPU paces presentation. The accumulator preserves fractional
-         * ticks at 59.x Hz and caps backlog after a slow frame or shell bench. */
         uint64_t now = cpr_now_us();
-        uint64_t dt = now - previous;
+        unsigned ticks = frame_ticks(&phase, now - previous);
         previous = now;
-        phase += (uint32_t)(dt > 50000U ? 50000U : dt) * 60U;
-        while (phase >= 1000000U) {
-            phase -= 1000000U;
+        for (unsigned i = 0; i < ticks; ++i)
             tick();
-        }
         autosave(now);
 
-        uint32_t stride;
-        uint16_t *fb = cpr_display_acquire(&stride);
-        int rc = -1;
-        if (fb) {
-            uint64_t start = cpr_now_us();
-            cpr_game_render(fb, (int)stride);
-            rc = cpr_display_present((uint32_t)(cpr_now_us() - start));
-        }
+        int rc = render_frame((uint32_t)(cpr_now_us() - logic_start));
         if (rc)
-            __atomic_fetch_add(&s_draw_errors, 1U, __ATOMIC_RELAXED);
+            ++s_draw_errors;
         os_mutex_unlock(&s_game_lock);
         if (rc || __atomic_load_n(&s_shell_want_lock, __ATOMIC_ACQUIRE))
             os_msleep(2);
@@ -214,16 +253,20 @@ static int cmd_identity(void)
     int coins = cpr.table.count, tab = cpr.ui.tab, paused = cpr.ui.paused;
     int wheel = cpr.m.wheel, shock = cpr.ui.shock;
     unsigned frame = cpr.frame, demo = s_demo, shots = s_demo_shots;
+    unsigned rot = cpr_display_rotation();
+    int automatic = cpr.m.automatic, fast = cpr.m.fast;
     shell_unlock_game();
-    im_shell_printf("CPR identity=%s hash=%s width=%u height=%u lcd_hz=%u ready=1 "
+    im_shell_printf("CPR identity=%s hash=%s width=%u height=%u panel=%ux%u rot=%u lcd_hz=%u ready=1 "
                     "touch=%u touch_ev=%u nand=%u mode=%d stage=%d gold=%d gems=%d coins=%d "
-                    "frame=%u demo=%u demo_shots=%u tab=%d paused=%d shock=%d wheel=%d save_loaded=%u "
+                    "frame=%u demo=%u demo_shots=%u auto=%d fast=%d tab=%d paused=%d shock=%d wheel=%d "
+                    "save_v=%u save_loaded=%u "
                     "boot_seq=%u boot_crc=%08x boot_frame=%u boot_mode=%d boot_stage=%d "
                     "boot_gold=%d boot_gems=%d boot_coins=%d\n",
-                    CPR_BOARD_VERSION, CPR_BOARD_IDENTITY, CPR_DISP_W, CPR_DISP_H,
-                    CPR_TARGET_LCD_HZ, (unsigned)cpr_display_touch_ready(),
+                    CPR_BOARD_VERSION, CPR_BOARD_IDENTITY, (unsigned)CPR_W, (unsigned)CPR_H,
+                    CPR_PANEL_W, CPR_PANEL_H, rot, CPR_TARGET_LCD_HZ, (unsigned)cpr_display_touch_ready(),
                     (unsigned)cpr_display_touch_events_seen(), (unsigned)s_nand_ok,
-                    mode, stage, gold, gems, coins, frame, demo, shots, tab, paused, shock, wheel,
+                    mode, stage, gold, gems, coins, frame, demo, shots, automatic, fast, tab, paused, shock, wheel,
+                    CPR_SAVE_VERSION,
                     (unsigned)s_boot.loaded, (unsigned)s_boot.seq, (unsigned)s_boot.crc,
                     (unsigned)s_boot.frame, s_boot.mode, s_boot.stage, s_boot.gold,
                     s_boot.gems, s_boot.coins);
@@ -236,24 +279,31 @@ static int cmd_fps(unsigned ms)
         im_shell_printf("CPR fps: ms must be 250..30000\n");
         return -1;
     }
-    uint32_t draws[CPR_DISPLAY_HISTORY];
-    uint32_t pans[CPR_DISPLAY_HISTORY];
+    cpr_samples_t samples;
+    uint32_t *draws = samples.draw, *pans = samples.pan, *rots = samples.rot;
     cpr_display_state_t before, after;
-    uint32_t err0 = __atomic_load_n(&s_draw_errors, __ATOMIC_RELAXED);
-
-    cpr_display_measure(&before, 0U, NULL, NULL, 0U);
+    shell_lock_game();
+    uint32_t err0 = s_draw_errors;
+    cpr_display_measure(&before, 0U, NULL);
+    shell_unlock_game();
     os_msleep(ms);
-    unsigned count = cpr_display_measure(&after, before.presented,
-                                         draws, pans, CPR_DISPLAY_HISTORY);
+    shell_lock_game();
+    unsigned count = cpr_display_measure(&after, before.presented, &samples);
+    uint32_t errors = s_draw_errors - err0;
+    int mode = cpr.p.mode;
+    unsigned demo = s_demo;
+    shell_unlock_game();
     if (count > 0U) {
         qsort(draws, count, sizeof(draws[0]), cmp_u32);
         qsort(pans, count, sizeof(pans[0]), cmp_u32);
+        qsort(rots, count, sizeof(rots[0]), cmp_u32);
+        qsort(samples.logic, count, sizeof(uint32_t), cmp_u32);
+        qsort(samples.work, count, sizeof(uint32_t), cmp_u32);
     }
     unsigned p95 = count ? ((95U * count + 99U) / 100U - 1U) : 0U;
     unsigned draw_bins[5], pan_bins[5];
     cpr_display_histogram(draws, count, draw_bins);
     cpr_display_histogram(pans, count, pan_bins);
-    uint32_t errors = __atomic_load_n(&s_draw_errors, __ATOMIC_RELAXED) - err0;
     uint32_t swap_errors = after.errors - before.errors;
     uint32_t elapsed_us = after.time_us - before.time_us;
     uint32_t presented = after.presented - before.presented;
@@ -261,6 +311,9 @@ static int cmd_fps(unsigned ms)
 
     im_shell_printf("CPR fps elapsed_us=%u submitted=%u presented=%u scans=%u samples=%u "
                     "fps=%u.%02u draw_p50_us=%u draw_p95_us=%u draw_max_us=%u "
+                    "rot_p50_us=%u rot_p95_us=%u rot_max_us=%u mode=%d demo=%u jp_frames=%u "
+                    "logic_p50_us=%u logic_p95_us=%u work_p50_us=%u work_p95_us=%u "
+                    "work_max_us=%u buffers=%u async=%u "
                     "pan_p50_us=%u pan_p95_us=%u draw_errors=%u swap_errors=%u heap_free=%u "
                     "draw_bins=%u,%u,%u,%u,%u pan_bins=%u,%u,%u,%u,%u\n",
                     (unsigned)elapsed_us, (unsigned)(after.submitted - before.submitted),
@@ -269,6 +322,15 @@ static int cmd_fps(unsigned ms)
                     count ? (unsigned)draws[count / 2U] : 0U,
                     count ? (unsigned)draws[p95] : 0U,
                     count ? (unsigned)draws[count - 1] : 0U,
+                    count ? (unsigned)rots[count / 2U] : 0U,
+                    count ? (unsigned)rots[p95] : 0U,
+                    count ? (unsigned)rots[count - 1] : 0U, mode, demo, (unsigned)samples.jp_frames,
+                    count ? (unsigned)samples.logic[count/2] : 0U,
+                    count ? (unsigned)samples.logic[p95] : 0U,
+                    count ? (unsigned)samples.work[count/2] : 0U,
+                    count ? (unsigned)samples.work[p95] : 0U,
+                    count ? (unsigned)samples.work[count-1] : 0U,
+                    after.buffers, (unsigned)after.asynchronous,
                     count ? (unsigned)pans[count / 2U] : 0U,
                     count ? (unsigned)pans[p95] : 0U,
                     (unsigned)errors, (unsigned)swap_errors, (unsigned)xPortGetFreeHeapSize(),
@@ -278,16 +340,20 @@ static int cmd_fps(unsigned ms)
 }
 
 typedef struct {
-    uint32_t draw[240], logic[240];
-    uint64_t total_draw, total_logic;
+    uint32_t draw[240], logic[240], rot[240], work[240];
+    uint64_t total_draw, total_logic, total_rot;
+    int triangles, batches, errors;
 } bench_t;
 
 static int cmd_bench(unsigned frames)
 {
     static Game backup;
-    bench_t stats[2] = {0};
+    static const char *const names[] = {"adventure", "sim", "jp"};
+    enum { SCENES = sizeof(names) / sizeof(names[0]) };
+    static bench_t stats[SCENES];
     if (frames < 1 || frames > 240)
         return -1;
+    memset(stats, 0, sizeof(stats));
     shell_lock_game();
     uint32_t stride = 0U;
     uint16_t *fb = cpr_display_wait_idle() == 0 ? cpr_display_acquire(&stride) : NULL;
@@ -297,68 +363,100 @@ static int cmd_bench(unsigned frames)
         return -1;
     }
     backup = cpr;
-    for (unsigned scene = 0; scene < 2; ++scene) {
+    int errors = cpr_errors;
+    for (unsigned scene = 0; scene < SCENES; ++scene) {
         bench_t *s = &stats[scene];
+        int start_errors = cpr_errors;
         cpr_game_init(2107);
+        if (scene)
+            cpr_mode(ARCADE, 0);
         cpr.m.automatic = 1;
-        if (scene) {
-            cpr_mode(CHALLENGE, 3);
+        if (scene == 2) {
             while (cpr.table.count < CPR_MAX) {
                 int k = cpr.table.count;
                 cpr_add(&cpr.table, GOLD, 1, 30 + (k % 11) * 30, 160 + k % 7 * 25, 50 + k % 70);
             }
             force_jp();
-            cpr_pay(24, 240);
         }
-        cpr_game_render(fb, (int)stride);
+        /* Warm the scene cache once. Measure the real rotation into the
+         * leased physical buffer, without waiting for scanout in the loop. */
+        cpr_game_render(s_shot_buf, CPR_LAND_STRIDE);
         for (unsigned i = 0; i < frames; ++i) {
-            if (scene && !cpr.ui.shock)
+            if (scene == 2 && !cpr.ui.shock)
                 force_jp();
             uint64_t a = cpr_now_us();
             cpr_game_tick();
             uint64_t b = cpr_now_us();
-            cpr_game_render(fb, (int)stride);
+            unsigned hud = cpr_render_cached(s_shot_buf);
             uint64_t c = cpr_now_us();
+            cpr_display_update(fb, stride, s_shot_buf, hud);
+            uint64_t d = cpr_now_us();
             s->logic[i] = (uint32_t)(b - a);
             s->draw[i] = (uint32_t)(c - b);
+            s->rot[i] = (uint32_t)(d - c);
+            s->work[i] = (uint32_t)(d - a);
             s->total_logic += b - a;
             s->total_draw += c - b;
+            s->total_rot += d - c;
+            if (cpr_triangles > s->triangles)
+                s->triangles = cpr_triangles;
+            if (cpr_batches > s->batches)
+                s->batches = cpr_batches;
         }
+        s->errors = cpr_errors - start_errors;
     }
+    int rc = cpr_errors == errors ? 0 : -1;
     cpr = backup;
     cpr_display_discard();
     shell_unlock_game();
 
-    for (unsigned scene = 0; scene < 2; ++scene) {
+    for (unsigned scene = 0; scene < SCENES; ++scene) {
         bench_t *s = &stats[scene];
         qsort(s->draw, frames, sizeof(uint32_t), cmp_u32);
         qsort(s->logic, frames, sizeof(uint32_t), cmp_u32);
+        qsort(s->rot, frames, sizeof(uint32_t), cmp_u32);
+        qsort(s->work, frames, sizeof(uint32_t), cmp_u32);
         unsigned p95 = (frames * 95 + 99) / 100 - 1;
         im_shell_printf("CPR bench scene=%s frames=%u draw_mean_us=%u draw_p50_us=%u "
                         "draw_p95_us=%u draw_max_us=%u logic_mean_us=%u logic_p50_us=%u "
-                        "logic_p95_us=%u logic_max_us=%u\n",
-                        scene ? "jp" : "adventure", frames,
+                        "logic_p95_us=%u logic_max_us=%u rot_mean_us=%u rot_p50_us=%u "
+                        "rot_p95_us=%u rot_max_us=%u work_p50_us=%u work_p95_us=%u work_max_us=%u "
+                        "triangles_max=%d batches_max=%d draw_errors=%d\n",
+                        names[scene], frames,
                         (unsigned)(s->total_draw / frames), (unsigned)s->draw[frames / 2],
                         (unsigned)s->draw[p95], (unsigned)s->draw[frames - 1],
                         (unsigned)(s->total_logic / frames), (unsigned)s->logic[frames / 2],
-                        (unsigned)s->logic[p95], (unsigned)s->logic[frames - 1]);
+                        (unsigned)s->logic[p95], (unsigned)s->logic[frames - 1],
+                        (unsigned)(s->total_rot / frames), (unsigned)s->rot[frames / 2],
+                        (unsigned)s->rot[p95], (unsigned)s->rot[frames - 1],
+                        (unsigned)s->work[frames/2], (unsigned)s->work[p95], (unsigned)s->work[frames-1],
+                        s->triangles, s->batches, s->errors);
     }
-    return 0;
+    return rc;
 }
 
 static int cmd_shot(bool full)
 {
     static const char hex[] = "0123456789abcdef";
     const uint32_t step = full ? 1U : 2U;
-    const uint32_t w = full ? CPR_DISP_W : CPR_SHOT_HALF_W;
-    const uint32_t h = full ? CPR_DISP_H : CPR_SHOT_HALF_H;
+    const uint32_t w = full ? CPR_W : CPR_SHOT_HALF_W;
+    const uint32_t h = full ? CPR_H : CPR_SHOT_HALF_H;
 
     shell_lock_game();
-    int rc = (cpr_display_wait_idle() != 0) ? -1 : cpr_display_capture(s_shot_buf, w, h, step);
+    bool valid = s_presented_land && !cpr_display_wait_idle();
+    if (valid) {
+        if (full)
+            for (uint32_t y = 0; y < h; ++y)
+                memcpy(s_shot_buf + y*w, s_land_fb + y*CPR_LAND_STRIDE, w*sizeof(uint16_t));
+        else
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w; ++x)
+                    s_shot_buf[y * w + x] = s_land_fb[y * step * CPR_LAND_STRIDE + x * step];
+    }
     shell_unlock_game();
-    if (rc != 0) {
-        im_shell_printf("CPR shot: capture failed rc=%d\n", rc);
-        return rc;
+    if (!valid) {
+        im_shell_printf("CPR shot: no presented landscape frame\n");
+        return -1;
     }
 
     uint32_t hash = 2166136261U;
@@ -423,11 +521,11 @@ static int cmd_save(const char *action)
     int gold = cpr.p.gold, gems = cpr.p.gems;
     shell_unlock_game();
     im_shell_printf("CPR save %s rc=%d ready=%u busy=%u slots=[%u,%u] active=%u "
-                    "seq=%u length=%u crc=%08x writes=%u err=%d frame=%u "
+                    "seq=%u save_v=%u length=%u crc=%08x writes=%u err=%d frame=%u "
                     "mode=%d stage=%d gold=%d gems=%d coins=%d\n",
                     action, rc, (unsigned)ni.ready, (unsigned)ni.busy,
                     (unsigned)ni.slot_blocks[0], (unsigned)ni.slot_blocks[1],
-                    (unsigned)ni.active_slot, (unsigned)ni.seq, (unsigned)ni.length,
+                    (unsigned)ni.active_slot, (unsigned)ni.seq, CPR_SAVE_VERSION, (unsigned)ni.length,
                     (unsigned)ni.crc, (unsigned)ni.writes, ni.last_error,
                     frame, mode, stage, gold, gems, coins);
     return rc;
@@ -472,7 +570,15 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
 
     shell_lock_game();
     int rc = 0;
-    if (!strcmp(sub, "mode") && argc == 3 && argument(argv[2], 3) >= 0) {
+    if (!strcmp(sub, "rotate") && (argc == 2 || argc == 3)) {
+        unsigned old = cpr_display_rotation();
+        unsigned next = argc == 2 ? 360U - old : (unsigned)argument(argv[2], 270);
+        rc = cpr_display_set_rotation(next);
+        if (!rc && next != old) {
+            cpr.ui.held = cpr.ui.drag = 0;
+            s_owner = -1;
+        }
+    } else if (!strcmp(sub, "mode") && argc == 3 && argument(argv[2], 3) >= 0) {
         int mode = argument(argv[2], 3);
         cpr_mode(mode, mode == CHALLENGE ? cpr.p.challenge : cpr.p.stage);
         cpr.ui.held = cpr.ui.drag = 0;
@@ -514,21 +620,21 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
     }
     int mode = cpr.p.mode, tab = cpr.ui.tab, paused = cpr.ui.paused;
     int shock = cpr.ui.shock, wheel = cpr.m.wheel;
-    unsigned demo = s_demo;
+    unsigned demo = s_demo, rot = cpr_display_rotation();
     shell_unlock_game();
     if (rc) {
-        im_shell_printf("usage: cpr identity|fps [ms]|bench [frames]|mode 0..3|demo 0..1|jp|"
+        im_shell_printf("usage: cpr identity|rotate [90|270]|fps [ms]|bench [frames]|mode 0..3|demo 0..1|jp|"
                         "touch down|move|up x y|key k|save [info|sync|flush|reset]|shot [full]\n");
         return rc;
     }
-    im_shell_printf("CPR %s ok mode=%d demo=%u tab=%d paused=%d shock=%d wheel=%d\n",
-                    sub, mode, demo, tab, paused, shock, wheel);
+    im_shell_printf("CPR %s ok mode=%d demo=%u tab=%d paused=%d shock=%d wheel=%d rot=%u\n",
+                    sub, mode, demo, tab, paused, shock, wheel, rot);
     return 0;
 }
 
 static const im_shell_command_t s_cpr_cmd = {
     .name = "cpr",
-    .usage = "cpr [identity|fps|bench|shot|mode|demo|jp|touch|key|save]",
+    .usage = "cpr [identity|rotate|fps|bench|shot|mode|demo|jp|touch|key|save]",
     .help = "Coin Push RPG game controls and diagnostics",
     .handler = cpr_shell_handler,
     .user_ctx = NULL,

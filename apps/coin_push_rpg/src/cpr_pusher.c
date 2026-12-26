@@ -33,8 +33,12 @@ void cpr_shake(Pusher *p) {
 // fixed order, including near the rails. Cell side exceeds two giant radii.
 enum { GRID = 10, PITCH = GRID + 2 };
 static inline int cell(float v) {
-    int i = (int)v / 41;
-    return i < 0 ? 0 : i >= GRID ? GRID - 1 : i;
+    int n = (int)v;
+    if ((unsigned)n >= 41u * (GRID - 1))
+        return n < 0 ? 0 : GRID - 1;
+    /* 41 * 25 = 1025. For 0 <= n < 1024 the excess n/(41*1024)
+     * is below 1/41, so the floor is exact even at a cell boundary. */
+    return (n * 25) >> 10;
 }
 static inline int bucket(const Coin *c) { return (cell(c->y) + 1) * PITCH + cell(c->x) + 1; }
 static inline float clamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
@@ -63,7 +67,15 @@ static void walls(Coin *a, int rail, float face) {
     }
 }
 
-static inline int contact(Coin *a, Coin *b, int pass) {
+typedef struct Link {
+    Coin *coin;
+    struct Link *next;
+    unsigned moved;
+} Link;
+
+static inline int contact(Link *restrict current, Link *restrict prior, int pass) {
+    Coin *restrict first = current->coin, *restrict second = prior->coin;
+    Coin *a = first, *b = second;
     float dx = a->x - b->x, dy = a->y - b->y, d2 = dx * dx + dy * dy, r = a->radius + b->radius;
     if (d2 >= r * r)
         return 0;
@@ -79,9 +91,13 @@ static inline int contact(Coin *a, Coin *b, int pass) {
     if (penetration <= 2.55f) {
         if (penetration < -.08f)
             return 0;
-        int changed = penetration > 0 || a->vz < b->vz;
-        if (penetration > 0)
+        /* Still seat the upper disc exactly. Sub-pixel settling alone
+         * doesn't warrant rebuilding the grid for another solver pass. */
+        int changed = penetration > .05f || a->vz < b->vz;
+        if (penetration > 0) {
             a->z += penetration;
+            (a == first ? current : prior)->moved = 1;
+        }
         if (a->vz < b->vz)
             a->vz = b->vz;
         if (pass == 0) {
@@ -119,6 +135,7 @@ static inline int contact(Coin *a, Coin *b, int pass) {
     dy /= d;
 #endif
     float sep = r - d;
+    current->moved = prior->moved = 1;
     a->x += dx * sep * wa;
     a->y += dy * sep * wa;
     b->x -= dx * sep * wb;
@@ -135,30 +152,32 @@ static inline int contact(Coin *a, Coin *b, int pass) {
 }
 static int solve(Pusher *p, float face, int pass) {
     int changed = 0;
-    // Zero is the end of a chain. Keep only one byte per slot and leave the
-    // outer rows/columns empty. No memset of the per-coin links is needed.
-    _Static_assert(CPR_MAX < 256, "bucket indices must fit in a byte");
-    uint8_t head[PITCH * PITCH] = {0}, next[CPR_MAX + 1];
+    /* Direct links avoid multiplying an index by sizeof(Coin) per candidate.
+     * The sentinel border keeps the original row-major collision order. */
+    Link *head[PITCH * PITCH] = {0}, links[CPR_MAX];
+    static const int8_t offsets[] = {-PITCH-1, -PITCH, -PITCH+1, -1, 0, 1,
+                                     PITCH-1, PITCH, PITCH+1};
     for (int i = 0; i < p->count; ++i) {
         Coin *a = &p->coins[i];
+        Link *current = &links[i];
+        current->moved = 0;
         if (a->state == STATE_FALLING)
             continue;
+        current->coin = a;
         int k = bucket(a);
         float x = a->x, y = a->y;
-        for (int r = k - PITCH; r <= k + PITCH; r += PITCH) {
-            for (int u = r - 1; u <= r + 1; ++u)
-                for (int j = head[u]; j; j = next[j])
-                    changed |= contact(a, &p->coins[j - 1], pass);
-        }
+        for (unsigned u = 0; u < sizeof offsets / sizeof offsets[0]; ++u)
+            for (Link *l = head[k + offsets[u]]; l; l = l->next)
+                changed |= contact(current, l, pass);
         if (x != a->x || y != a->y)
             k = bucket(a);
-        next[i + 1] = head[k];
-        head[k] = (uint8_t)(i + 1);
+        current->next = head[k];
+        head[k] = current;
     }
-    // Integration already resolved walls. Once no position or supporting
-    // velocity changes, another projection would repeat the same queries.
-    if (changed)
-        for (int i = 0; i < p->count; i++)
+    /* Walls were resolved during integration. Check both participants
+     * after all contacts, including a last tiny correction at shelf height. */
+    for (int i = 0; i < p->count; ++i)
+        if (links[i].moved)
             walls(&p->coins[i], p->rail, face);
     return changed;
 }

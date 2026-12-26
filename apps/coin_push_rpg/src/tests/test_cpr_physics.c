@@ -1,6 +1,17 @@
 #include "check.h"
 #include "cpr_pusher.h"
+#include <limits.h>
 static Pusher p;
+static void sine_table(void) {
+    const int base[] = {INT_MIN, -720, 0, 720, INT_MAX - 359};
+    for (unsigned i = 0; i < sizeof base / sizeof base[0]; ++i)
+        for (int j = 0; j < 360; ++j) {
+            int angle = base[i] + j;
+            int d = (angle % 360 + 360) % 360;
+            float u = (float)(d % 180) * (180 - d % 180);
+            CHECK(cpr_sine(angle) == (d >= 180 ? -4.f : 4.f) * u / (40500 - u));
+        }
+}
 static void step(int n) {
     while (n--)
         cpr_step(&p, 6, 28);
@@ -246,6 +257,7 @@ static void vertical(void) {
     CHECK(gates == 1 && dividers && total == 1);
 }
 int main(void) {
+    sine_table();
     disc();
     mechanics();
     stack();

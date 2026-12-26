@@ -1,18 +1,48 @@
 #include "cpr_scene.h"
 #include "graphics3d.h"
 
-enum { PIXELS = CPR_W * CPR_H, CAP = 2048 };
-_Alignas(16) static uint16_t static_color[PIXELS], static_depth[PIXELS], depth[PIXELS];
+enum { DEPTH_PIXELS = VIEW_W * VIEW_H };
+#ifdef CPR_BOARD_G32S107
+/* PSRAM holds all six compact terrain pairs. The 4 MiB WASM host uses
+ * one replaceable entry and shares the same full-detail bake path. */
+enum { CAP = 6144, ALIGN = 64, TERRAIN_COUNT = 6 };
+static int clean_sides;
+#else
+enum { CAP = 2048, ALIGN = 16, TERRAIN_COUNT = 1 };
+#endif
+typedef struct {
+    _Alignas(ALIGN) uint16_t color[DEPTH_PIXELS], z[DEPTH_PIXELS];
+    int key;
+} Terrain;
+static Terrain terrain[TERRAIN_COUNT];
+_Alignas(ALIGN) static uint16_t depth[DEPTH_PIXELS];
+static const graphics3d_rect_t viewport = {132 - VIEW_X, 0, 590, VIEW_H};
 static graphics3d_target_t target;
+static uint8_t coarse[CAP];
 static graphics3d_vertex_t verts[CAP];
 static graphics3d_indexed_triangle_t faces[CAP];
 static int nv, nf;
 int cpr_batches, cpr_triangles, cpr_bakes, cpr_errors;
 
-static void flush(void) {
+static void submit(const graphics3d_rect_t *clip) {
     if (nf) {
+#ifdef CPR_BOARD_G32S107
+        /* A tall stack near the lip can project beyond the normal band.
+         * The retained sides are still pristine on entry, so draw the full
+         * mesh, publish those tiles and restore them on the next frame. */
+        if (clean_sides) {
+            for (int i = 0; i < nv; ++i) {
+                if ((unsigned)(verts[i].x - (MACHINE_LEFT - VIEW_X) * 16) >
+                    (MACHINE_RIGHT - MACHINE_LEFT) * 16u) {
+                    clean_sides = 0;
+                    cpr_hud |= HUD_SIDES;
+                    break;
+                }
+            }
+        }
+#endif
         graphics3d_indexed_batch_t batch = {verts, nv, NULL, 0, faces, nf};
-        if (graphics3d_draw_indexed(&target, NULL, &batch, GRAPHICS3D_INCREMENTAL, NULL) !=
+        if (graphics3d_draw_indexed_lod(&target, clip, &batch, coarse, nf, NULL) !=
             GRAPHICS3D_OK)
             cpr_errors++;
         cpr_batches++;
@@ -20,12 +50,14 @@ static void flush(void) {
     }
     nv = nf = 0;
 }
+static void flush(void) { submit(&viewport); }
 static inline void reserve(void) {
     if (nv > CAP - 48 || nf > CAP - 48)
         flush();
 }
 static inline float zoom(Vec p) {
-    return 950.f / cpr_clip(1200.f - .91f * p.y - .414f * p.z, 460.f, 2600.f);
+    float d = 1200.f - .91f * p.y - .414f * p.z;
+    return 950.f / (d < 460.f ? 460.f : d > 2600.f ? 2600.f : d);
 }
 Screen screen_at(Vec p) {
     float k = zoom(p);
@@ -38,14 +70,21 @@ Vec anchor(float x, float y, float depth_y) {
     float z = (28 + .414f * depth_y - t * (1200 - .91f * depth_y)) / (.91f - .414f * t);
     return vec(180 + (x - 427) * (1200 - .91f * depth_y - .414f * z) / 950.f, depth_y, z);
 }
-static inline int vertex(Vec p, int light) {
+static inline int project_x(float x, float k) {
+    return (int)(6832 + (x - 180) * 16 * k) - 16 * VIEW_X;
+}
+static inline float project(int index, Vec p, int light) {
     float k = zoom(p);
-    graphics3d_vertex_t *v = &verts[nv];
-    v->x = (int)(6832 + (p.x - 180) * 16 * k);
-    v->y = (int)(3840 + (28 + .414f * p.y - .91f * p.z) * 16 * k);
+    graphics3d_vertex_t *v = &verts[index];
+    v->x = project_x(p.x, k);
+    v->y = (int)(3840 + (28 + .414f * p.y - .91f * p.z) * 16 * k) - 16 * VIEW_Y;
     // Reciprocal camera depth is linear in screen space.
     v->z = (uint16_t)(65520 - 30000 * k);
     v->light = (uint8_t)light;
+    return k;
+}
+static inline int vertex(Vec p, int light) {
+    project(nv, p, light);
     return nv++;
 }
 static inline void tri(int a, int b, int c, Color col) {
@@ -94,25 +133,28 @@ static const float cy[12] = {0, .5f,  .8660254f,  1,  .8660254f,  .5f,
                              0, -.5f, -.8660254f, -1, -.8660254f, -.5f};
 // Incoming sun direction (-0.53, 0.29, 0.79). The face normal is
 // proportional to (nx, ny, (base - top) / height).
-static int shadow(float nx, float ny, float nz) {
-    float diffuse = (-.53f * nx + .29f * ny + .79f * nz) / cpr_root(1 + nz * nz);
+static int shadow(float nx, float ny, float nz, float inv_len) {
+    float diffuse = (-.53f * nx + .29f * ny + .79f * nz) * inv_len;
     return cpr_limit((int)(148 - 162 * diffuse), 9, 158);
 }
 void crystal(Vec p, float r, float d, float h, float taper, int n, Color color) {
     reserve();
     int i = nv;
     float skew = (1 - taper) * r / (h + .01f);
+    float inv_len = 1.f / cpr_root(1 + skew * skew);
+    /* The square and hexagonal rings divide the twelve sample directions. */
+    int step = 12 / n;
     for (int j = 0; j < n; j++) {
-        int k = j * 12 / n;
+        int k = j * step;
         float x = cx[k] * r, y = cy[k] * d;
         vertex(vec(p.x + x, p.y + y, p.z), 222);
         vertex(vec(p.x + x * taper, p.y + y * taper, p.z + h), 255);
     }
     for (int j = 0; j < n; j++) {
-        int a = i + j * 2, b = i + (j + 1) % n * 2, k = j * 12 / n;
+        int a = i + j * 2, b = j + 1 == n ? i : a + 2, k = j * step;
         if (!front(a, b, a + 1))
             continue;
-        int shade = shadow(cx[k], cy[k], skew);
+        int shade = shadow(cx[k], cy[k], skew, inv_len);
         Color side = mix(color, 0x100d32, shade);
         tri(a, b, a + 1, side);
         if (taper)
@@ -146,8 +188,17 @@ void beam(Vec a, Vec b, float r, Color color) {
 }
 static const Color metal[KINDS] = {0xff994b, 0xe3f4ff, 0xffdc38, 0xffba13, 0xff2359, 0xfd6b37,
                                    0x60ffb6, 0x25daff, 0xf99fff, 0xffdf33, 0x9a78ff};
-static const float ring[10] = {1,           .70710678f, 0,          -.70710678f, -1,
-                               -.70710678f, 0,          .70710678f, 1,           .70710678f};
+/* Mirrored vertices have identical camera depth and projected Y even when
+ * tilted. Project each X separately to preserve Q4 rounding at the edges. */
+static inline void coin_pair(int i, int mirror, Vec p, float dx, int light) {
+    float k = project(i, vec(p.x + dx, p.y, p.z), light);
+    if (i != mirror) {
+        verts[mirror].x = project_x(p.x - dx, k);
+        verts[mirror].y = verts[i].y;
+        verts[mirror].z = verts[i].z;
+        verts[mirror].light = (uint8_t)light;
+    }
+}
 void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
     reserve();
     float sn = tilt ? cpr_sine(tilt) : 0, cs = tilt ? cpr_sine(90 - tilt) : 1;
@@ -161,14 +212,18 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
     int glint = 1 + ((spin & 255) * 6 >> 8);
     // On crowded beds, terminate the shallow end facets in a single
     // chamfer. Preserve the octagonal silhouette and full upper cap.
-    int narrow = tilt == 0 && r == 14 && D.count >= 175;
+    int narrow = tilt == 0 && r == 14 && D.count >= 100;
     static const int shade[8] = {169, 126, 61, 97, 134, 181, 178, 175};
-    for (int j = 0; j < 8; j++) {
-        float x = ring[j], y = ring[(j + 6) & 7];
-        vertex(vec(p.x + x * r, p.y + y * r * cs, p.z - y * r * sn), 224);
-        vertex(vec(p.x + x * dr, p.y + y * dr * cs + thick * sn, p.z - y * dr * sn + thick * cs),
-               255);
+    static const float ring[] = {1, .70710678f, 0, -.70710678f, -1, -.70710678f, 0, .70710678f};
+    for (int row = 0; row < 5; ++row) {
+        int j = (row + 6) & 7, mirror = 6 - row;
+        int a = start + 2 * j, b = start + 2 * mirror;
+        float x = ring[j], y = ring[(row + 4) & 7];
+        coin_pair(a, b, vec(p.x, p.y + y * r * cs, p.z - y * r * sn), x * r, 224);
+        coin_pair(a + 1, b + 1, vec(p.x, p.y + y * dr * cs + thick * sn,
+                                     p.z - y * dr * sn + thick * cs), x * dr, 255);
     }
+    nv += 16;
     for (int j = 0; j < 8; j++) {
         int a = start + 2 * j, b = start + ((j + 1) & 7) * 2;
         if (front(a, b, a + 1)) {
@@ -189,68 +244,176 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
                              : col;
         tri(h, h + j * 2, h + j * 2 + 2, c);
     }
-    if (kind >= GIANT || tilt == 90 || (p.y > 245 && r == 14 && (spin & 3) == 1 && !narrow)) {
+    /* Keep the existing cap engraving independent of the skirt threshold. */
+    if (kind >= GIANT || tilt == 90 ||
+        (p.y > 245 && r == 14 && (spin & 3) == 1 && (tilt || D.count < 175))) {
         Vec t = vec(p.x, p.y + (thick + .45f) * sn, p.z + (thick + .45f) * cs);
-        int a = vertex(vec(t.x - r * .43f, t.y, t.z), 255);
-        vertex(vec(t.x, t.y - r * .61f * cs, t.z + r * .61f * sn), 255);
-        vertex(vec(t.x + r * .43f, t.y, t.z), 255);
-        vertex(vec(t.x, t.y + r * .61f * cs, t.z - r * .61f * sn), 255);
+        int a = nv;
+        coin_pair(a, a + 2, t, -r * .43f, 255);
+        project(a + 1, vec(t.x, t.y - r * .61f * cs, t.z + r * .61f * sn), 255);
+        project(a + 3, vec(t.x, t.y + r * .61f * cs, t.z - r * .61f * sn), 255);
+        nv += 4;
         tri(a, a + 1, a + 3, WHITE);
         tri(a + 1, a + 2, a + 3, mix(col, INK, 125));
     }
 }
 
-// Draw translucent shells after opaque actors. Composite only the small
-// bounding square of each depth-tested shield, retaining the near rim.
-void bubble(Vec p, float r) {
-    static uint16_t under[80 * 80];
-    Screen s = screen_at(p);
-    int x = cpr_limit(s.x - 40, 0, CPR_W - 80), y = cpr_limit(s.y - 40, 0, CPR_H - 80);
-    flush();
-    for (int j = 0; j < 80; j++)
-        for (int i = 0; i < 80; i++)
-            under[j * 80 + i] = target.color[(y + j) * target.color_stride + x + i];
-    crystal(vec(p.x, p.y, p.z - r), r * .48f, r * .48f, r, 2, 6, 0x399aff);
-    crystal(p, r, r, r, .45f, 6, 0x75deff);
-    flush();
-    for (int j = 0; j < 80; j++)
-        for (int i = 0; i < 80; i++) {
-            uint16_t *v = &target.color[(y + j) * target.color_stride + x + i],
-                     u = under[j * 80 + i];
-            if (*v != u) {
-                int dx = i - 40, dy = j - 40;
-                int rim = (int)(r * zoom(p) * .76f);
-                if (dx * dx + dy * dy > rim * rim) {
-                    *v = (uint16_t)(((*v & 0xf7de) >> 1) + 0x3bef);
-                    continue;
-                }
-                unsigned m = ((u & 0xf7de) >> 1) + ((*v & 0xf7de) >> 1);
-                *v = (uint16_t)(((u & 0xf7de) >> 1) + ((m & 0xf7de) >> 1));
+/* Pad positions and camera are fixed. Rasterize all six shells into disjoint
+ * atlas cells in one batch at startup. Their Z values stay in camera space:
+ * heroes, projectiles and overlapping shields still occlude per pixel. */
+enum { CELL = 80, SHELL_PIXELS = PARTY * CELL * CELL };
+_Alignas(ALIGN) static uint16_t shell_rgb[SHELL_PIXELS], shell_z[SHELL_PIXELS],
+                               shell_rim[SHELL_PIXELS];
+static struct {
+    int x, y;
+    uint8_t left[CELL], right[CELL];
+} shell[PARTY];
+
+static void bake_shields(void) {
+    const float r = 33;
+    target = (graphics3d_target_t){shell_rgb, shell_z, SHELL_PIXELS, SHELL_PIXELS,
+                                  CELL, PARTY * CELL, CELL, CELL};
+    if (graphics3d_clear_depth(&target, NULL, GRAPHICS3D_DEPTH_FAR) != GRAPHICS3D_OK)
+        ++cpr_errors;
+    for (int slot = 0; slot < PARTY; ++slot) {
+        Vec p = cpr_shield_center(slot);
+        Screen s = screen_at(p);
+        int x = shell[slot].x = (s.x - VIEW_X - CELL / 2 + 4) & ~7;
+        int y = shell[slot].y = s.y - VIEW_Y - CELL / 2;
+        int rim = (int)(r * zoom(p) * .76f);
+        int first = nv;
+        crystal(vec(p.x, p.y, p.z - r), r * .48f, r * .48f, r, 2, 6, 0x399aff);
+        crystal(p, r, r, r, .45f, 6, 0x75deff);
+        for (int k = first; k < nv; ++k) {
+            verts[k].x -= x * 16;
+            verts[k].y -= y * 16;
+            if ((unsigned)verts[k].x >= CELL * 16 || (unsigned)verts[k].y >= CELL * 16)
+                ++cpr_errors;
+            verts[k].y += slot * CELL * 16;
+        }
+        for (int j = 0; j < CELL; ++j)
+            for (int i = 0; i < CELL; ++i) {
+                int dx = x + i + VIEW_X - s.x, dy = j - CELL / 2;
+                shell_rim[(slot * CELL + j) * CELL + i] =
+                    dx * dx + dy * dy > rim * rim ? 0xffff : 0;
             }
+    }
+    submit(NULL);
+    for (int slot = 0; slot < PARTY; ++slot)
+        for (int j = 0; j < CELL; ++j) {
+            const uint16_t *z = shell_z + (slot * CELL + j) * CELL;
+            int l = 0, h = CELL;
+            while (l < h && z[l] == GRAPHICS3D_DEPTH_FAR)
+                ++l;
+            while (l < h && z[h-1] == GRAPHICS3D_DEPTH_FAR)
+                --h;
+            shell[slot].left[j] = (uint8_t)(l & ~1);
+            shell[slot].right[j] = (uint8_t)((h + 1) & ~1);
         }
 }
+
+static inline uint32_t aligned_pair(const uint16_t *p) {
+    uint32_t word;
+    __builtin_memcpy(&word, __builtin_assume_aligned(p, 4), sizeof word);
+    return word;
+}
+
+/* Blend two RGB565 pixels per word. The mask excludes occluded or unchanged
+ * lanes. Read the live background in place so adjacent shells blend in order. */
+void cpr_shields(unsigned active) {
+    flush();
+    const uint32_t even = 0xf7def7deu;
+    for (int slot = 0; slot < PARTY; ++slot) {
+        if (!(active & (1u << slot)))
+            continue;
+        for (int j = 0; j < CELL; ++j) {
+            int y = shell[slot].y + j, x = shell[slot].x;
+            uint16_t *dst = target.color + y * target.color_stride + x;
+            uint16_t *z = target.depth + y * target.depth_stride + x;
+            for (int i = shell[slot].left[j]; i < shell[slot].right[j]; i += 2) {
+                int k = (slot * CELL + j) * CELL + i;
+                uint32_t old = aligned_pair(z + i), front = aligned_pair(shell_z + k);
+                uint32_t mask = ((uint16_t)front < (uint16_t)old ? 0xffffu : 0) |
+                                ((front >> 16) < (old >> 16) ? 0xffff0000u : 0);
+                if (!mask)
+                    continue;
+                uint32_t nearest = (front & mask) | (old & ~mask);
+                __builtin_memcpy(__builtin_assume_aligned(z + i, 4), &nearest, 4);
+                uint32_t a, b = aligned_pair(shell_rgb + k), rim = aligned_pair(shell_rim + k);
+                if ((uintptr_t)dst & 3)
+                    __builtin_memcpy(&a, dst + i, 4);
+                else
+                    a = aligned_pair(dst + i);
+                if ((uint16_t)a == (uint16_t)b)
+                    mask &= 0xffff0000u;
+                if ((a >> 16) == (b >> 16))
+                    mask &= 0xffffu;
+                uint32_t base = (a & even) >> 1, light = (b & even) >> 1;
+                uint32_t inner = base + (((base + light) & even) >> 1);
+                uint32_t result = (a & ~mask) | (inner & mask & ~rim) |
+                                  ((light + 0x3bef3befu) & mask & rim);
+                if ((uintptr_t)dst & 3)
+                    __builtin_memcpy(dst + i, &result, 4);
+                else
+                    __builtin_memcpy(__builtin_assume_aligned(dst + i, 4), &result, 4);
+            }
+        }
+    }
+}
+static void bind_view(uint16_t *pixels, int stride, uint16_t *z) {
+    /* Local Q4 coordinates keep depth compact. The color plane is a view
+     * directly into the final framebuffer, so there is no compositing copy. */
+    target = (graphics3d_target_t){pixels + VIEW_Y * stride + VIEW_X, z,
+                                   (size_t)(VIEW_H - 1) * stride + VIEW_W, DEPTH_PIXELS,
+                                   VIEW_W, VIEW_H, stride, VIEW_W};
+    cpr_surface(pixels, stride);
+}
+
+static void bake(int scene, Terrain *t, uint16_t *scratch, int stride) {
+    if (!cpr_bakes) {
+        __builtin_memset(coarse, 1, sizeof coarse);
+        bake_shields();
+    }
+#ifdef CPR_BOARD_G32S107
+    clean_sides = 0;
+    cpr_hud = HUD_ALL;
+#endif
+    bind_view(scratch, stride, t->z);
+    if (graphics3d_clear_depth(&target, NULL, GRAPHICS3D_DEPTH_FAR) != GRAPHICS3D_OK)
+        ++cpr_errors;
+    cpr_terrain(scene);
+    flush();
+    cpr_capture_terrain(t->color, scratch, stride);
+    t->key = scene + 1;
+    ++cpr_bakes;
+}
+
+#ifdef CPR_BOARD_G32S107
+void cpr_prepare_scenes(uint16_t *scratch) {
+    for (int i = 0; i < TERRAIN_COUNT; ++i)
+        if (!terrain[i].key)
+            bake(i, &terrain[i], scratch, CPR_LAND_STRIDE);
+}
+#endif
+
 void cpr_scene(uint16_t *pixels, int stride) {
-    static int cached = -1;
     int scene = P.mode == ARCADE      ? 5
                 : P.mode == TOWER     ? 4
                 : P.mode == CHALLENGE ? P.challenge + 1
                                       : P.stage / 5;
-    int key = scene + P.mode * 8;
-    if (key != cached) {
-        target = (graphics3d_target_t){static_color, static_depth, PIXELS, PIXELS,
-                                       CPR_W,        CPR_H,        CPR_W,  CPR_W};
-        cpr_surface(static_color, CPR_W);
-        graphics3d_clear_depth(&target, NULL, GRAPHICS3D_DEPTH_FAR);
-        cpr_terrain(scene);
-        flush();
-        cached = key;
-        cpr_bakes++;
-    }
-    cpr_surface(pixels, stride);
-    cpr_restore(pixels, static_color, stride);
-    cpr_restore(depth, static_depth, CPR_W);
-    target = (graphics3d_target_t){
-        pixels, depth, (size_t)stride * (CPR_H - 1) + CPR_W, PIXELS, CPR_W, CPR_H, stride, CPR_W};
+    Terrain *t = &terrain[TERRAIN_COUNT == 1 ? 0 : scene];
+    if (t->key != scene + 1)
+        bake(scene, t, pixels, stride);
+    int narrow = 0;
+#ifdef CPR_BOARD_G32S107
+    narrow = clean_sides && P.mode == ARCADE && !(cpr_hud & HUD_SIDES);
+    if (!narrow)
+        cpr_hud |= HUD_SIDES;
+    clean_sides = P.mode == ARCADE;
+#endif
+    bind_view(pixels, stride, depth);
+    cpr_restore(pixels, t->color, stride, narrow);
+    cpr_restore_depth(depth, t->z, narrow);
     cpr_batches = cpr_triangles = 0;
     cpr_reels();
     cpr_mechanism();

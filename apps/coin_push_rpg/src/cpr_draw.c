@@ -1,5 +1,6 @@
 #include "cpr_draw.h"
 #include "cpr_font.h"
+#include <stdbool.h>
 #if defined(__riscv_xingenicaie) && __RISCV_FEATURE_AIE_BITS == 128
 #include <riscv_aie.h>
 typedef aie_vuint16_t Pixel8 __attribute__((aligned(16), may_alias));
@@ -45,6 +46,11 @@ static inline void fill(uint16_t *p, int n, uint16_t c) {
 
 static inline void copy_pixels(uint16_t *dst, const uint16_t *src, int n) {
 #ifdef CPR_AIE
+    if (n >= 8 && !(((uintptr_t)dst ^ (uintptr_t)src) & 15u))
+        while ((uintptr_t)dst & 15u) {
+            *dst++ = *src++;
+            --n;
+        }
     if (!(((uintptr_t)dst | (uintptr_t)src) & 15u)) {
         for (; n >= 32; n -= 32, dst += 32, src += 32) {
             Pixel8 *d = (Pixel8 *)dst;
@@ -55,6 +61,8 @@ static inline void copy_pixels(uint16_t *dst, const uint16_t *src, int n) {
             d[2] = c;
             d[3] = e;
         }
+        for (; n >= 8; n -= 8, dst += 8, src += 8)
+            *(Pixel8 *)dst = *(const Pixel8 *)src;
     }
 #endif
 #if defined(__GNUC__) || defined(__clang__)
@@ -309,16 +317,138 @@ void cpr_surface(uint16_t *pixels, int stride) {
     fb = pixels;
     pitch = stride;
 }
-void cpr_restore(uint16_t *out, const uint16_t *in, int stride) {
-    if (stride == CPR_W)
-        copy_pixels(out, in, CPR_W * CPR_H);
-    else
-        for (int y = 0; y < CPR_H; y++)
-            copy_pixels(out + y * stride, in + y * CPR_W, CPR_W);
+void cpr_capture_terrain(uint16_t *out, const uint16_t *in, int stride) {
+    for (int y = 0; y < VIEW_H; ++y)
+        copy_pixels(out + y * VIEW_W, in + (VIEW_Y + y) * stride + VIEW_X, VIEW_W);
 }
+void cpr_restore(uint16_t *out, const uint16_t *in, int stride, int narrow) {
+    int x = narrow ? MACHINE_LEFT : 132;
+    int width = narrow ? MACHINE_RIGHT - MACHINE_LEFT : 590;
+    for (int y = 0; y < VIEW_H; ++y)
+        copy_pixels(out + (VIEW_Y + y) * stride + x, in + y * VIEW_W + (x - VIEW_X), width);
+}
+void cpr_restore_depth(uint16_t *out, const uint16_t *in, int narrow) {
+    if (!narrow) {
+        copy_pixels(out, in, VIEW_W * VIEW_H);
+        return;
+    }
+    for (int y = 0; y < VIEW_H; ++y) {
+        int offset = y * VIEW_W + MACHINE_LEFT - VIEW_X;
+        copy_pixels(out + offset, in + offset, MACHINE_RIGHT - MACHINE_LEFT);
+    }
+}
+#ifdef CPR_BOARD_G32S107
+unsigned cpr_hud = HUD_ALL;
+static const uint16_t *retained;
+
+/* Cache the displayed width of the three 47-pixel control bars. Timers
+ * advance every tick, but their 45 interior pixels change much less often. */
+static int control_pixels(int value, int total) {
+    return 45 * cpr_limit(value, 0, total) / total;
+}
+
+/* Compare exact display inputs, keeping independently animated regions separate. */
+static unsigned hud_changes(void) {
+    static int old_mag[8 + MAG], old_cards[PARTY][8], old_status[14], old_funds[4];
+    static int old_lamps[4], old_ticket[3];
+    static int old_bag[3], old_top[5], old_bottom[6], old_rewards[3];
+    int mag[8 + MAG] = {P.mode, P.stage, P.floor, cpr_boss(), P.mode == ARCADE ? P.gold : 0,
+                        M.loaded, M.reload, 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE]};
+    for (int i = 0; i < M.loaded; ++i)
+        mag[8+i] = M.ammo[i];
+    unsigned dirty = U.clang && P.mode != ARCADE ? HUD_TOP : 0;
+    int ticket[3] = {M.issued, M.ticket, U.paper < 14 ? U.paper : 14};
+    int lamps[4] = {P.mode == ARCADE};
+    if (P.mode == ARCADE) {
+        lamps[1] = G.frame / 6 % 5;
+        lamps[2] = U.prize_time ? M.lamp + 1 : 0;
+        lamps[3] = !!U.shock;
+    } else {
+        int limit = cpr_limit_party();
+        for (int i = 0; i < PARTY; ++i) {
+            int id = P.team[i];
+            int card[8] = {id, i < limit};
+            if (id != HEROES) {
+                Hero *h = &P.hero[id];
+                card[1] = h->hp;
+                card[2] = h->shield;
+                card[3] = h->pay;
+                card[4] = h->combo;
+                card[5] = !!U.hit[id];
+                card[6] = cpr_hp(id);
+                card[7] = cpr_wage(id);
+            }
+            if (__builtin_memcmp(old_cards[i], card, sizeof card)) {
+                __builtin_memcpy(old_cards[i], card, sizeof card);
+                dirty |= HUD_CARD0 << i;
+            }
+        }
+    }
+    int funds[4] = {P.gold, P.gems, P.tickets, P.dust};
+    int status[14] = {P.mode};
+    if (P.mode == ARCADE) {
+        if (M.wheel)
+            status[1] = 1 + wheel_angle();
+        else
+            for (int i = 0; i < 8; ++i)
+                status[2+i] = M.lanes[i];
+    } else {
+        int battle[] = {cpr_boss(), B.hp[0], B.hp[1], B.hp[2], B.max, B.angry,
+                        !!B.frost, !!B.poison, !!B.burn, !!B.rest, B.charge * 108 / 300,
+                        !!M.combo_time, M.combo};
+        __builtin_memcpy(status + 1, battle, sizeof battle);
+    }
+    int bag[3] = {M.jp, M.muted, P.tickets};
+    int top[5] = {M.automatic, M.swing, M.fast, (int)cpr_hints(), U.new_gear};
+    int quake = 540 - 90 * P.talent[QUAKE];
+    int rail = U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL];
+    int bottom[6] = {M.multi, !!U.shake, !!D.rail, control_pixels(quake - M.quake, quake),
+                     control_pixels(1200 - M.cooldown, 1200), control_pixels(D.rail, rail)};
+    int rewards[3] = {P.mode};
+    if (P.mode == ARCADE) {
+        rewards[1] = wheel_slot();
+    } else {
+        rewards[1] = M.spins + !!M.spinning;
+        rewards[2] = M.spinning || U.flash_gate ? M.spin_index + 1 : 0;
+    }
+#define TRACK(key, flag) do {                                               \
+    if (__builtin_memcmp(old_##key, key, sizeof key)) {                     \
+        __builtin_memcpy(old_##key, key, sizeof key);                       \
+        dirty |= flag;                                                     \
+    }                                                                      \
+} while (0)
+    TRACK(mag, HUD_MAG);
+    TRACK(lamps, HUD_PARTY);
+    TRACK(ticket, HUD_TICKET);
+    TRACK(funds, HUD_FUNDS);
+    TRACK(status, HUD_STATUS);
+    TRACK(bag, HUD_BAG);
+    TRACK(top, HUD_TOP);
+    TRACK(bottom, HUD_BOTTOM);
+    TRACK(rewards, HUD_REWARDS);
+#undef TRACK
+    return dirty;
+}
+
+unsigned cpr_render_cached(uint16_t *pixels) {
+    unsigned changes = hud_changes();
+    bool overlay = U.paused || U.tab;
+    cpr_hud = retained == pixels && !overlay ? changes : HUD_ALL;
+    retained = overlay ? NULL : pixels;
+    cpr_scene(pixels, CPR_LAND_STRIDE);
+    cpr_machine();
+    cpr_controls();
+    return cpr_hud;
+}
+#endif
+
 void cpr_game_render(uint16_t *pixels, int stride) {
     if (!pixels || stride < CPR_W)
         return;
+#ifdef CPR_BOARD_G32S107
+    retained = NULL;
+    cpr_hud = HUD_ALL;
+#endif
     cpr_scene(pixels, stride);
     cpr_machine();
     cpr_controls();

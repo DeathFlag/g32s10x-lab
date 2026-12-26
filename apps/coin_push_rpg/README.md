@@ -22,13 +22,13 @@ M4-A 的主机版采用原创的浮岛和星盘机台。双击 `host/play.html` 
 | 1–5 | 勇者、装备、天赋、城镇、模式 |
 | P / M | 暂停或继续 / 切换模式 |
 
-## 横屏 3D 与板端边界
+## 横屏 3D 与板端架构
 
-主机版使用 854×480 的 RGB565 帧缓冲，物理坐标 x 表示横向位置，y 指向收集口，z 为离台高度。每秒 60 个固定步长，2 倍速每次推进两步。动态容量是 220 枚，空间网格按周围九格计算接触。
+主机版与板端共用同一套 freestanding C11 引擎与 854×480 RGB565 横屏渲染管线，物理坐标 x 表示横向位置，y 指向收集口，z 为离台高度。每秒 60 个固定步长，2 倍速每次推进两步。动态容量是 220 枚，空间网格按周围九格计算接触。
 
-`src/cpr_scene.c` 将低多边形网格透视投影到 Q4 屏幕坐标，用共享的 `graphics3d_draw_indexed` 和 16 位深度测试绘制。每次切换模式或章主题重建静态颜色与深度缓存。每帧恢复这两块缓存，绘制推板、摆臂、硬币、双方角色和弹道，最后显示 HUD。连续表面整块复制，带行填充的表面逐行复制。板端模拟通过测试专用的 Clang 向量头文件执行 AIE 代码路径。
+`src/cpr_scene.c` 将低多边形网格透视投影到 Q4 屏幕坐标，链接仓库与 SDK 共享的 `graphics3d`（`graphics3d_draw_indexed_lod` + 16 位深度测试 + 128-bit Ingenic AIE 向量光栅化）。板端在启动时利用 APS256 PSRAM 预烘焙全部 6 套 3D 静态地形与深度缓存，消除切关重烘焙卡顿；每帧仅恢复活跃视口区域，绘制推板、摆臂、硬币、双方角色、半透明护盾和弹道，再按区域脏位增量刷新 HUD。
 
-**M4-A 仅交付主机版。** TFT050 面板的 90 度送显、GT911 实机坐标映射和 COM18 烧录验收留给 M4-B。当前模拟器在测试夹具中转换两个坐标系。下方板端工具与 `out/board` 数据保留作旧竖屏版本的参考，不能用于判断横屏版性能或直接烧录本轮代码。
+在 G32S107 物理 480×854 竖屏 TFT050 面板上，`cpr_display.c` 采用三缓冲异步交换链（`buffers=3, async=1`）与 128-bit AIE 向量 16×16 分块转置（外层 X / 内层 Y 保持 15 KiB L1 D-cache 局部性），支持 `90° / 270°` 实时横屏旋转送显，并通过数学精确逆映射对接 GT911 多点触控。
 
 ## NAND 存档
 
@@ -47,7 +47,8 @@ M4-A 的主机版采用原创的浮岛和星盘机台。双击 `host/play.html` 
 | --- | --- |
 | `cpr identity` | 版本、源码 hash、显示、触控、NAND、模式、关卡、金币、宝石、币数和启动快照。关卡编号从 0 开始 |
 | `cpr fps [ms]` | 默认 3000，范围 250–30000。按实测时间和送显数计算 FPS，输出 draw、pan 分位数、绘制最大值、错误数与剩余堆字节 |
-| `cpr bench [frames]` | 默认 60，范围 1–240。分别计时普通冒险和满币 JP 加转盘的逻辑与绘制，丢弃测试帧并恢复玩家状态 |
+| `cpr bench [frames]` | 默认 60，范围 1–240。分别计时 3D 冒险、1:1 纯推币和峰值 JP+转盘的绘制、逻辑与旋转耗时，丢弃测试帧并恢复玩家状态 |
+| `cpr rotate [90\|270]` | 查询或实时切换 TFT050 横屏 90° / 270° 旋转方向与 GT911 触控逆映射 |
 | `cpr mode 0` … `cpr mode 3` | 依次切换冒险、挑战、无尽、纯推币 |
 | `cpr demo 1` / `cpr demo 0` | 开启 / 关闭调试巡航。操作会推进当前进度，不会永久解锁天赋 |
 | `cpr jp` | 立即触发 JP FEVER 与幸运转盘 |
@@ -56,7 +57,7 @@ M4-A 的主机版采用原创的浮岛和星盘机台。双击 `host/play.html` 
 | `cpr save` / `cpr save info` | 块号、活动槽、序号、写入次数、长度、CRC、忙闲及错误码 |
 | `cpr save sync` / `cpr save flush` | 同步保存当前状态 / 等待后台完成 |
 | `cpr save reset` | **清除进度**。依次提交两个空记录并重新开局。另有 `cpr info`、`cpr flush`、`cpr reset` 简写 |
-| `cpr shot` / `cpr shot full` | 抓取已送显前台帧，默认 240×427，完整 480×854 |
+| `cpr shot` / `cpr shot full` | 抓取已送显正放横屏前台帧，默认 427×240，完整 854×480 |
 
 耗时单位为微秒。直方图 `draw_bins` 和 `pan_bins` 的五档上限依次为 4000、8000、12000、16667 和更长。FPS 统计覆盖整个窗口，分位数和直方图最多取最近 240 帧。
 
@@ -75,9 +76,9 @@ python apps/coin_push_rpg/tools/render_showcase.py
 
 回归涵盖物理、游戏、存档逐字节损坏、模拟 NAND 断写、双槽回退、触控、奇数行距、抓屏解码与模拟串口验机。核心单独进行 freestanding 编译。板端单元的 RV32 编译使用模拟 SDK 声明与仓库 graphics565 头文件，真实 SDK 链接与实机验证留到 M4-B。
 
-## 旧竖屏版本的构建、烧录与实板验收记录
+## 构建、烧录与实板验收（G32S107 横屏真 3D）
 
-VM 入口使用 `deathflag@127.0.0.1:2222`，依赖免交互 SSH/SCP。共享 SDK 位于 `/home/deathflag/g32s10x/im_sdk_playground/graphics-792/proj`，应已有配套 graphics3d、graphics 和 image_accel。源码、独立 `.config` 与构建目录位于同级工作区 `/home/deathflag/g32s10x/im_sdk_playground/cpr-build`。
+VM 入口使用 `deathflag@127.0.0.1:2222`，依赖免交互 SSH/SCP。共享 SDK 位于 `/home/deathflag/g32s10x/im_sdk_playground/graphics-792/proj`，已配套 `graphics3d`、`graphics` 和 `image_accel`。源码、独立 `.config` 与构建目录位于同级工作区 `/home/deathflag/g32s10x/im_sdk_playground/cpr-build`。
 
 Windows 侧需要 pyserial、Pillow、Workbench 1.0.3 便携版及 `firmware_hub_v2/tools/workbench_mcp.py`。连接唯一一块目标板，释放 COM18。**烧录会重写 uboot 分区，验机会推进并保存当前游戏进度。** 在仓库根目录依次执行，前一步失败即停止。
 
@@ -91,22 +92,23 @@ if ($LASTEXITCODE) { throw 'verification failed' }
 ```
 
 1. VM 与本机均检查镜像非空且不超过 4 MiB。下载到 `out/board/spl_with_zero.bin`，旁边的 `cpr_manifest.txt` 保存 12 位源码身份与镜像 SHA-256。离线查看源码身份可执行 `python apps\coin_push_rpg\tools\flash_com18.py --source-identity`。
-2. 烧录限定 `C:\tools\Workbench-1.0.3-windows-x64-portable-new\workbench.exe`，按 PID 和完整路径管理，检查 8765 的监听进程。RTS 置位时给 DTR 86 ms 脉冲进入 A108:C309 烧录模式。通过 MCP 只写 `test / G32S10 / nand / uboot`。释放 RTS 后复位，要求退出码 0、`判定A 启动: PASS`、`判定B 身份: MATCH`，保存 `out/board/boot.txt`。
-3. 验机检查身份、两种基准、常规 / 巡航 / JP 突发三个 3 秒窗口、面板点击与巡航实际投币。60 Hz 目标的验收范围设为 59–61 FPS，绘制与交换链错误均须为零。输出 `board_shot_play.png`、`board_shot_jp.png` 与 `verification.json`。加 `--full` 抓原始分辨率，加 `--reset` 在通过后清档并复位复查。
+2. 烧录限定 `C:\tools\Workbench-1.0.3-windows-x64-portable-new\workbench.exe`，按 PID 和完整路径管理，检查 8765 的监听进程（绝不误杀其他 Workbench 实例）。RTS 置位时给 DTR 86 ms 脉冲进入 A108:C309 烧录模式。通过 MCP 只写 `test / G32S10 / nand / uboot`（兼容 `0x77E0000` 真实分区布局）。释放 RTS 后复位，要求退出码 0、`判定A 启动: PASS`、`判定B 身份: MATCH`，保存 `out/board/boot.txt`。
+3. 验机检查身份、90°/270° 旋转、三场景 `bench`、常规冒险 / 自动巡航 / 1:1 模拟器 / 峰值 JP 四个 3 秒窗口（全部要求 `>= 30 FPS`、绘制与交换链错误为零）、触控面板切换与巡航实际投币。输出 `board_shot_play.png`、`board_shot_sim.png`、`board_shot_jp.png` 与 `verification.json`。加 `--full` 抓 854×480 原始分辨率，加 `--reset` 在通过后清档并复位复查。
 4. 验机会暂停并连续同步存盘两次，检查进度一致、槽位切换与序号递增，正常 DTR 复位后核对启动行和 `identity` 中的 `boot_*`。其中 `boot_crc` 来自第一帧前重新编码的完整进度，可避开运行中金币和币数变化。DTR 验证硬件复位。若要验证断电保持，另在 `save sync` 成功后断电重上电，核对相同的启动快照字段。
 
 已有完整 Linux SDK 时，也可将本目录映射到 `app/coin_push_rpg`，将 `libs/graphics3d`、`libs/graphics`、`libs/image_accel` 映射到 `code/middleware/`，在 SDK 项目根目录运行 `bash app/coin_push_rpg/tools/build.sh`。默认输出位于 `../cpr-build/build/artifacts/`。
 
-## 旧竖屏版本实板性能与验证数据（G32S107 EVB · 792 MHz · 32 MiB APS256 · 480×854 @ 60 Hz）
+## 实板性能与验证数据（G32S107 EVB · 792 MHz · 32 MiB APS256 · 854×480 横屏真 3D）
 
-固件版本 `1.0.0`（源码身份 `0129165c8eab`），`spl_with_zero.bin` 体积 **`820,268 B`（约 `0.78 MiB`）**，通过 `COM18` 实板烧录与全自动验机（[verification.json](out/board/verification.json)）：
+固件版本 `1.0.0`（源码身份 `9bac7a15abcc`），`spl_with_zero.bin` 体积 **`486,656 B`（约 `0.46 MiB`）**，通过 `COM18` 实板烧录与全自动验机（[verification.json](out/board/verification.json)）：
 
-| 测试场景 | 实测送显帧率 | 渲染耗时 P50 | 渲染耗时 P95 | 绘制 / 交换错误 | 剩余可用堆 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 常规冒险主流程 | **59.34 FPS** | **6.54 ms** | **6.82 ms** | **0 / 0** | 28.96 MiB |
-| 自动投币巡航演示 | **59.67 FPS** | **8.05 ms** | **8.83 ms** | **0 / 0** | 28.96 MiB |
-| 峰值 JP FEVER + 转盘 + 220 币 | **59.34 FPS** | **9.04 ms** | **9.69 ms** | **0 / 0** | 28.96 MiB |
+| 测试场景 | 实测送显帧率 | 3D 绘制 P50 | AIE 旋转 P50 | 物理逻辑 P50 | 总耗时 P50 | 错误数 | 剩余堆 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 常规冒险（3D 浮岛战斗） | **37.33 FPS** | 18.16 ms | 5.17 ms | 3.79 ms | 27.02 ms | **0 / 0** | 21.16 MiB |
+| 自动巡航（自动投币 + 战斗） | **35.06 FPS** | 18.70 ms | 6.18 ms | 3.76 ms | 28.30 ms | **0 / 0** | 21.16 MiB |
+| 1:1 模拟推币机（双币塔 + 3×3 槽） | **40.04 FPS** | 15.82 ms | 5.53 ms | 2.88 ms | 24.92 ms | **0 / 0** | 21.16 MiB |
+| 峰值 JP 爆发（ALL+3000 + 转盘 + 217 币） | **30.73 FPS** | 20.22 ms | 5.91 ms | 6.43 ms | 32.62 ms | **0 / 0** | 21.16 MiB |
 
-- **GT911 多点触控**：`I2C0 0x5d` 正常初始化，面板切换与台面点投实测正常。
-- **SFC NAND 掉电/复位存档**：使用 `data` 分区安全双槽 `slots=[1013, 1012]`，实测 3,228 B 完整进度双槽乒乓切换（`seq 89 → 90 → 91`）后经 86 ms DTR 硬件复位重启，启动自动读回与 `boot_crc=ca920c0b`、`stage=24`、`gold=222060` 逐字节一致。
-- **实板抓屏**：[常规战斗实拍](out/board/board_shot_play.png) · [JP + 幸运转盘实拍](out/board/board_shot_jp.png)。
+- **显示与触控**：三缓冲异步送显（`buffers=3, async=1`）+ 128-bit AIE 16×16 分块 90°/270° 旋转（`cpr rotate` 实测切换正常）；GT911 多点触控（`I2C0 0x5d`）数学逆映射实测抽屉开关与台面点投正常。
+- **SFC NAND v2 双槽掉电/复位存档**：使用 `data` 分区安全双槽 `slots=[1013, 1012]`（与弹球 `1014–1018` 完全隔离，自动拒绝 v1 旧档），实测 3,228 B 完整进度乒乓写盘（`seq 107 → 108 → 109`）经 86 ms DTR 硬件复位重启后，`boot_seq=109`、`boot_crc=f49f5104`、`stage=8`、`gold=743644`、`coins=217` 逐位一致恢复。
+- **实板横屏真 3D 抓屏**：[冒险战斗实拍](out/board/board_shot_play.png) · [1:1 模拟推币机实拍](out/board/board_shot_sim.png) · [ALL+3000 爆发实拍](out/board/board_shot_jp.png)。

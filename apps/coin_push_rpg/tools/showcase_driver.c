@@ -2,13 +2,21 @@
 #include <assert.h>
 #include <stdio.h>
 
+#ifdef CPR_BOARD_G32S107
+_Alignas(64) static uint16_t pixels[CPR_LAND_STRIDE * CPR_H];
+#else
 static uint16_t pixels[CPR_W * CPR_H];
+#endif
 static void advance(int n) {
     while (n--)
         cpr_game_tick();
 }
 static void snap(const char *name) {
+#ifdef CPR_BOARD_G32S107
+    cpr_render_cached(pixels);
+#else
     cpr_game_render(pixels, CPR_W);
+#endif
 #ifdef _MSC_VER
     FILE *f = 0;
     fopen_s(&f, name, "wb");
@@ -18,7 +26,8 @@ static void snap(const char *name) {
     assert(f && !cpr_errors);
     printf("%s: %d tris, %d coins\n", name, cpr_triangles, D.count);
     if (f) {
-        fwrite(pixels, sizeof pixels, 1, f);
+        for (int y = 0; y < CPR_H; ++y)
+            fwrite(pixels + y * CPR_SCENE_PITCH, sizeof(uint16_t), CPR_W, f);
         fclose(f);
     }
 }
@@ -49,6 +58,10 @@ static void formation(int mode, int index, int group) {
     cpr.ui.banner = 0;
 }
 int main(void) {
+#ifdef CPR_BOARD_G32S107
+    cpr_prepare_scenes(pixels);
+    assert(cpr_bakes == 6 && !cpr_errors);
+#endif
     formation(ADVENTURE, 11, 0);
     cpr.m.swing = 0;
     cpr.m.aim = 81;

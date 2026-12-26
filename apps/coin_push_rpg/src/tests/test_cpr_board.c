@@ -1,6 +1,7 @@
 /* Run the production board units against page-accurate, fault-injected media.
  * Include them here to step the actual worker deterministically without threads. */
 #include "check.h"
+#include <limits.h>
 #include <stdarg.h>
 #include "../../cpr_nand_store.c"
 #include "../../cpr_display.c"
@@ -19,7 +20,14 @@ static FILE *wire;
 void os_mutex_init(int *m) { *m = 0; }
 void os_mutex_lock(int *m) { CHECK(!*m); *m = 1; }
 void os_mutex_unlock(int *m) { CHECK(*m); *m = 0; }
-void os_msleep(unsigned n) { clock_us += n * 1000; process_pending(); }
+void os_msleep(unsigned n) {
+    clock_us += n * 1000;
+    process_pending();
+    if (n == 3000) { /* deterministic 40 fps sampling window for cmd_fps */
+        for (unsigned i = 0; i < 120; ++i)
+            CHECK(!cpr_display_present(7000 + i, 2000 + i, 1500, false));
+    }
+}
 thread_ptr_t os_thread_create(const char *name, unsigned stack, void (*fn)(void *), void *ctx)
 {
     (void)name; (void)stack; (void)fn; (void)ctx;
@@ -88,6 +96,38 @@ static bool reboot(void)
     cpr_game_init(0);
     CHECK(!cpr_nand_store_init());
     return cpr_nand_store_load();
+}
+static void test_legacy(void)
+{
+    memset(media, 0xff, sizeof media);
+    CHECK(!reboot() && state.slot_blocks[0] == 1013 && state.slot_blocks[1] == 1012);
+    cpr.p.gold = 9999;
+    Record old = {.h = {MAGIC, 1, 598, CPR_SAVE_BYTES, 0, 0}};
+    CHECK(cpr_game_save_encode(old.payload, CPR_SAVE_BYTES) == 3228);
+    CHECK(old.payload[4] == 2 && old.payload[5] == 0);
+    old.payload[4] = 1; /* Version is outside the game body CRC. */
+    CHECK(!cpr_game_save_decode(old.payload, CPR_SAVE_BYTES));
+    for (int i = 3; i <= 4; ++i) {
+        old.h.seq++;
+        old.h.crc = cpr_nand_crc32(old.payload, old.h.length);
+        old.h.header_crc = header_crc(&old.h);
+        memcpy(media[i], &old, sizeof old);
+    }
+    restore_game();
+    CHECK(!s_boot.loaded && !s_boot.seq && !state.length && !erases && s_boot.gold == 1500);
+    cpr.p.gold = 1111;
+    CHECK(!cpr_nand_store_save_sync() && state.seq == 1 && !state.active_slot);
+    CHECK(reboot() && cpr.p.gold == 1111 && state.seq == 1); /* v1 seq=599 loses */
+    CHECK(!cpr_nand_store_save_sync() && state.seq == 2 && state.active_slot == 1);
+    CHECK(media[4][0][sizeof(Header)+4] == 2 && media[3][0][sizeof(Header)+4] == 2);
+    for (fail_page = 0; fail_page <= 1; ++fail_page) {
+        cpr.p.gold = 2222;
+        CHECK(cpr_nand_store_save_sync() < 0 && state.seq == 2);
+        CHECK(reboot() && state.active_slot == 1 && cpr.p.gold == 1111);
+        CHECK(state.slot_blocks[0] == 1013 && state.slot_blocks[1] == 1012);
+    }
+    fail_page = -1;
+    erases = 0;
 }
 static void test_storage(void)
 {
@@ -172,15 +212,19 @@ static void test_storage(void)
     worker_fail = false;
 }
 
-static im_input_event_t events[] = {
+static const im_input_event_t gesture[] = {
     {3, {306, 330}, 1, false}, {9, {27, 630}, 2, false},
     {9, {-1, -1}, 3, true}, {3, {306, 552}, 4, false}, {3, {-1, -1}, 5, true}
 };
-static unsigned cursor;
+static im_input_event_t events[32];
+static unsigned cursor, queued_events;
 static int handle;
 static lcd_panel_t panel;
-_Alignas(16) static uint16_t screen[CPR_H * CPR_W];
+enum { PANEL_STRIDE = CPR_PANEL_W + 3 };
+_Alignas(64) static uint16_t screen[CPR_PANEL_H * PANEL_STRIDE + 1];
 static uint16_t padded[CPR_H * (CPR_W + 1) + 1];
+static uint32_t shown, draw_history[CPR_DISPLAY_HISTORY];
+static bool fail_present, bad_stride;
 
 uint64_t sys_time_get_us(void) { return ++clock_us; }
 int board_touch_init(void) { return 0; }
@@ -188,7 +232,7 @@ im_input_handle_t *im_input_open(const char *name) { (void)name; return &handle;
 int im_input_read(im_input_handle_t *h, im_input_event_t *e, unsigned wait)
 {
     CHECK(h && !wait);
-    if (cursor == 5)
+    if (cursor == queued_events)
         return -1;
     *e = events[cursor++];
     return 0;
@@ -197,39 +241,39 @@ bool im_touch_event_is_release(const im_input_event_t *e) { return e->released; 
 void lcd_tft050_v30a05t_set_pins(const lcd_tft050_v30a05t_pin_config_t *p) { (void)p; }
 const lcd_panel_t *lcd_tft050_v30a05t_get_panel(void) { return &panel; }
 int fb_dpu_register(const lcd_panel_t *p) { CHECK(p->timing.refresh_hz == 60); return 0; }
-int fb_dpu_register_buffers(const lcd_panel_t *p, unsigned n) { CHECK(n == 2); return fb_dpu_register(p); }
+int fb_dpu_register_buffers(const lcd_panel_t *p, unsigned n) { CHECK(n == 3); return fb_dpu_register(p); }
 int fb_open(const char *name, fb_handle_t **h) { (void)name; *h = &handle; return 0; }
 int fb_enable(fb_handle_t *h) { return !h; }
 int fb_get_info(fb_handle_t *h, fb_info_t *out) { *out = (fb_info_t){480,854}; return !h; }
 int fb_disable(fb_handle_t *h) { return !h; }
 int fb_close(fb_handle_t *h) { return !h; }
 int board_lcd_backlight_set(bool on) { return !on; }
-int graphics565_swapchain_init(fb_handle_t *h, bool triple) { return !h || triple; }
+int graphics565_swapchain_init(fb_handle_t *h, bool triple) { return !h || !triple; }
 int graphics565_swapchain_acquire(graphics565_surface_t *s)
 {
-    *s = (graphics565_surface_t){screen, CPR_W * CPR_H, CPR_W, CPR_H, CPR_W};
+    *s = (graphics565_surface_t){screen, CPR_PANEL_H * PANEL_STRIDE, CPR_PANEL_W, CPR_PANEL_H,
+                                bad_stride ? 479 : PANEL_STRIDE};
     return 0;
 }
 void graphics565_swapchain_discard(void) {}
-int graphics565_swapchain_present(uint32_t us) { return !us; }
+int graphics565_swapchain_present(uint32_t us) {
+    if (fail_present)
+        return -1;
+    draw_history[shown++ % CPR_DISPLAY_HISTORY] = us;
+    return 0;
+}
 int graphics565_swapchain_wait_idle(void) { return 0; }
-uint32_t graphics565_swapchain_stride(void) { return CPR_W; }
 unsigned graphics565_swapchain_measure(graphics565_swapchain_state_t *s, uint32_t first,
                                        uint32_t *draws, uint32_t *pans, unsigned max)
 {
-    (void)first; (void)draws; (void)pans; (void)max;
-    *s = (graphics565_swapchain_state_t){0};
-    return 0;
-}
-int graphics565_swapchain_copy_front(const graphics565_surface_t *s, uint32_t step)
-{
-    // The fixture presents a portrait surface to the existing RLE protocol.
-    // M4-B owns the physical swapchain and touch mapping.
-    CHECK(CPR_W == CPR_DISP_H && CPR_H == CPR_DISP_W);
-    for (unsigned y = 0; y < s->height; ++y)
-        for (unsigned x = 0; x < s->width; ++x)
-            s->pixels[y * s->stride + x] = screen[(CPR_H - 1 - x * step) * CPR_W + y * step];
-    return 0;
+    *s = (graphics565_swapchain_state_t){.presented=shown, .submitted=shown, .time_us=clock_us,
+                                         .buffers=3, .asynchronous=true};
+    unsigned n = shown - first < max ? shown - first : max;
+    for (unsigned i = 0; i < n; ++i) {
+        draws[i] = draw_history[(shown - n + i) % CPR_DISPLAY_HISTORY];
+        pans[i] = 100;
+    }
+    return n;
 }
 int im_shell_register_command(const im_shell_command_t *cmd) { return !cmd; }
 int im_shell_printf(const char *fmt, ...)
@@ -241,6 +285,260 @@ int im_shell_printf(const char *fmt, ...)
     return rc;
 }
 
+static void verify_panel(unsigned rot, unsigned pitch)
+{
+    for (unsigned y = 0; y < 480; ++y)
+        for (unsigned x = 0; x < 854; ++x) {
+            unsigned px = rot == 90 ? 479 - y : y;
+            unsigned py = rot == 90 ? x : 853 - x;
+            CHECK(screen[py * pitch + px] == s_land_fb[y * CPR_LAND_STRIDE + x]);
+        }
+    for (unsigned y = 0; y < 854; ++y)
+        for (unsigned x = 480; x < pitch; ++x)
+            CHECK(screen[y * pitch + x] == 0xa5a5);
+    CHECK(screen[854 * pitch] == 0xa5a5);
+}
+
+static void test_rotation(void)
+{
+    CHECK(CPR_PANEL_W == 480 && CPR_PANEL_H == 854 && cpr_display_rotation() == 90);
+    CHECK(!((uintptr_t)s_land_fb & 63) && sizeof s_land_fb == 864 * 480 * 2);
+    bad_stride = true;
+    CHECK(!cpr_display_acquire(NULL));
+    bad_stride = false;
+    char *toggle[] = {"cpr", "rotate"}, *invalid[] = {"cpr", "rotate", "180"};
+    CHECK(cpr_shell_handler(3, invalid, NULL) && cpr_display_rotation() == 90);
+    for (unsigned i = 0; i < CPR_LAND_STRIDE * CPR_H; ++i)
+        s_land_fb[i] = (uint16_t)(i ^ (i >> 16) * 307);
+    static const int samples[][6] = {
+        /* raw x,y, logical x,y at 90, logical x,y at 270 */
+        {0,0,     0,479,   853,0}, {479,0,   0,0,     853,479},
+        {0,853,   853,479, 0,0},   {479,853, 853,0,   0,479},
+        {240,427, 427,239, 426,240}, {239,426, 426,240, 427,239},
+        {INT_MIN,INT_MAX, 853,479, 0,0}, {521,-1, 0,0, 853,479}
+    };
+    enum { N = sizeof samples / sizeof samples[0] };
+    for (int dir = 0; dir < 2; ++dir) {
+        unsigned rot = dir ? 270 : 90;
+        CHECK(cpr_display_rotation() == rot);
+        for (unsigned pitch = 480; pitch <= PANEL_STRIDE; ++pitch) {
+            memset(screen, 0xa5, sizeof screen);
+            cpr_display_blit(screen, pitch, s_land_fb);
+            verify_panel(rot, pitch);
+        }
+        cursor = 0;
+        events[0] = (im_input_event_t){16,{0,0},1,false};
+        events[1] = (im_input_event_t){1,{-1,-1},2,true}; /* orphan UP */
+        for (unsigned i = 0; i < N; ++i) {
+            events[2+i] = (im_input_event_t){i*2+1,{samples[i][0],samples[i][1]},3+i,false};
+            events[2+2*N-1-i] = (im_input_event_t){i*2+1,{-1,-1},22-i,true};
+        }
+        queued_events = 2 + 2*N;
+        cpr_touch_ev_t ev[2*N];
+        CHECK(cpr_display_poll_touch(ev, N) == N);
+        CHECK(cpr_display_poll_touch(ev+N, N) == N);
+        for (int i = 0; i < N; ++i) {
+            cpr_touch_ev_t a = ev[i], b = ev[2*N-1-i];
+            CHECK(a.id == i*2+1 && a.event == DOWN && a.timestamp_us == (unsigned)i+3);
+            CHECK(a.x == samples[i][2+dir*2] && a.y == samples[i][3+dir*2]);
+            CHECK(b.id == a.id && b.event == UP && b.x == a.x && b.y == a.y);
+        }
+        CHECK(!cpr_shell_handler(2, toggle, NULL));
+    }
+    CHECK(cpr_display_rotation() == 90 && cpr_display_touch_events_seen() == 4*N);
+    char *set[] = {"cpr", "rotate", "270"};
+    CHECK(!cpr_shell_handler(3, set, NULL) && cpr_display_rotation() == 270);
+    set[2] = "90";
+    CHECK(!cpr_shell_handler(3, set, NULL) && cpr_display_rotation() == 90);
+    CHECK(cmd_shot(false) != 0);
+    fail_present = true;
+    CHECK(render_frame(100) && !shown && cmd_shot(true) != 0);
+    fail_present = false;
+    for (unsigned i = 0; i < CPR_DISPLAY_HISTORY + 7; ++i)
+        CHECK(!cpr_display_present(i, i + 123, 1500, (i & 1) != 0));
+    cpr_display_state_t snap;
+    cpr_samples_t timing;
+    shown -= 2; /* presenter still owns two frames beyond the completed window */
+    CHECK(cpr_display_measure(&snap, 0, &timing) == CPR_DISPLAY_HISTORY);
+    CHECK(timing.jp_frames == CPR_DISPLAY_HISTORY / 2);
+    for (unsigned i = 0; i < CPR_DISPLAY_HISTORY; ++i) {
+        CHECK(timing.rot[i] == shown-CPR_DISPLAY_HISTORY+i+123);
+        CHECK(timing.logic[i] == 1500 && timing.work[i] == timing.draw[i]+timing.rot[i]+1500);
+    }
+    shown += 2;
+}
+
+static void test_frame_budget(void)
+{
+    uint32_t phase = 0;
+    unsigned ticks = 0;
+    for (int i = 0; i < 1000; ++i)
+        ticks += frame_ticks(&phase, 1000);
+    CHECK(ticks == 60 && phase == 0);
+    phase = 950000;
+    CHECK(frame_ticks(&phase, 35000) == 2 && phase == 50000);
+    CHECK(frame_ticks(&phase, 0) == 0 && phase == 50000);
+    CHECK(frame_ticks(&phase, 3000000) == 2 && phase == 50000);
+
+    cpr_game_init(2107);
+    cpr_mode(ARCADE, 0);
+    cpr.m.wheel = 20;
+    cpr.m.quake = 100;
+    cpr.m.cooldown = 100;
+    cpr.table.rail = 100;
+    cpr.ui.rail_total = 480;
+    cpr_render_cached(s_land_fb);
+    --cpr.m.wheel;
+    --cpr.m.quake;
+    --cpr.m.cooldown;
+    --cpr.table.rail;
+    ++cpr.m.lanes[0];
+    ++cpr.b.charge;
+    ++cpr.m.spins;
+    unsigned mask = HUD_BOTTOM | HUD_REWARDS | HUD_STATUS | HUD_FUNDS;
+    CHECK(!(cpr_render_cached(s_land_fb) & mask));
+    ++cpr.p.gold;
+    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_FUNDS);
+    cpr.m.wheel = 30; /* moving within one sector */
+    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_STATUS);
+    cpr.m.wheel = 35; /* crosses a prize boundary */
+    CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_STATUS | HUD_REWARDS));
+    cpr.table.rail = 0;
+    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_BOTTOM);
+}
+
+static void test_left_hud(void)
+{
+    cpr_game_init(2107);
+    cpr.p.talent[ROSTER] = PARTY - 3;
+    for (int i = 0; i < PARTY; ++i)
+        cpr.p.team[i] = i;
+    CHECK(cpr_in_team(4) == 4);
+    unsigned mask = HUD_PARTY | HUD_TICKET;
+    cpr_render_cached(s_land_fb);
+    CHECK(!(cpr_render_cached(s_land_fb) & mask));
+    for (int i = 0; i < PARTY; ++i) {
+        ++cpr.p.hero[i].pay;
+        unsigned card = HUD_CARD0 << i;
+        CHECK((cpr_render_cached(s_land_fb) & mask) == card);
+        for (int y = 0; y < CPR_H; y += TILE) {
+            int top = PARTY_Y + CARD_H * i;
+            int end = i == PARTY-1 ? TICKET_Y : top + CARD_H;
+            CHECK(tile_changed(0, y, card) == (y < end && y + TILE > top));
+        }
+    }
+    ++cpr.m.issued;
+    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_TICKET);
+    CHECK(!tile_changed(0, 352, HUD_TICKET) && tile_changed(0, 368, HUD_TICKET));
+    cpr.ui.flights[0].id[0] = 4;
+    cpr.ui.flights[0].x = 0;
+    cpr.ui.flights[0].life = 1;
+    CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_CARD0 << 4));
+    cpr_game_render(screen, CPR_W);
+    for (int y = 0; y < CPR_H; ++y)
+        CHECK(!memcmp(screen + y * CPR_W, s_land_fb + y * CPR_LAND_STRIDE, 132 * 2));
+}
+
+static void test_page_reuse(void)
+{
+    /* Render a complete reference stream first, then replay with retained
+     * HUD regions and three independently ageing panel pages. */
+    enum { STEPS = 180 };
+    static uint32_t expected[STEPS];
+    _Alignas(64) static uint16_t pages[3][480 * 854];
+    int reused = 0, narrow = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        cpr_game_init(2107);
+        cpr.m.automatic = 1;
+        for (int i = 0; i < STEPS; ++i) {
+            if (i == 15 || i == 23)
+                cpr_game_key('1');
+            if (i == 40 || i == 44)
+                cpr_game_key('p');
+            if (i == 52)
+                cpr_pay(24, 55);
+            if (i == 65 || i == 66) {
+                cpr.p.cleared = 25;
+                cpr_mode(ADVENTURE, i - 61); /* cross 4 -> 5 mid-window */
+            }
+            if (i == 84)
+                cpr_mode(ARCADE, 0);
+            if (i == 93)
+                force_jp();
+            if (i == 120)
+                cpr_game_key('w');
+            if (i == 148)
+                cpr_mode(ADVENTURE, 0);
+            if (i == 164)
+                cpr.m.muted ^= 1;
+            cpr_game_tick();
+            /* Deliberately project a high stack into the retained tower
+             * bands. On the next frame both color and Z must be restored. */
+            if (i == 130 || i == 138) {
+                Coin *coin = &cpr.table.coins[0];
+                coin->x = i == 130 ? 0 : 360;
+                coin->y = 357;
+                coin->z = 325;
+            }
+            if (i == 131 || i == 139)
+                cpr.table.coins[0].x = 180;
+            unsigned rot = (i / 47) % 2 ? 270 : 90;
+            CHECK(!cpr_display_set_rotation(rot));
+            if (!pass) {
+                cpr_game_render(screen, CPR_W);
+                expected[i] = cpr_nand_crc32((const uint8_t *)screen, CPR_W*CPR_H*2);
+                continue;
+            }
+            unsigned change = cpr_render_cached(s_land_fb);
+            reused += change != HUD_ALL;
+            if (i == 130 || i == 131 || i == 138 || i == 139)
+                CHECK(change & HUD_SIDES);
+            if (!(change & HUD_SIDES)) {
+                CHECK(cpr.p.mode == ARCADE);
+                ++narrow;
+            }
+            uint16_t *page = pages[i%3];
+            cpr_display_update(page, 480, s_land_fb, change);
+            for (unsigned y = 0; y < 480; ++y)
+                for (unsigned x = 0; x < 854; ++x) {
+                    unsigned px = rot == 90 ? 479-y : y, py = rot == 90 ? x : 853-x;
+                    screen[y*854+x] = page[py*480+px];
+                }
+            if (expected[i] != cpr_nand_crc32((const uint8_t *)screen, CPR_W*CPR_H*2)) {
+                fprintf(stderr, "HUD mismatch at frame %d mask=%u\n", i, change);
+                exit(1);
+            }
+        }
+    }
+    CHECK(reused > STEPS/2 && narrow > 40 && !cpr_errors);
+    CHECK(cpr_bakes == 6);
+    cpr_display_discard();
+    CHECK(!cpr_display_set_rotation(90));
+}
+
+static void test_shields(void)
+{
+    cpr_game_init(2107);
+    for (int i = 0; i < PARTY; ++i) {
+        cpr.p.team[i] = i;
+        cpr.p.hero[i].hp = 50;
+        cpr.p.hero[i].shield = 25;
+    }
+    cpr_game_render(screen, CPR_W);
+    CHECK(cpr_batches == 1 && !cpr_errors);
+    cpr_game_render(padded + 1, CPR_W + 1);
+    for (int y = 0; y < CPR_H; ++y)
+        CHECK(!memcmp(padded + 1 + y * (CPR_W+1), screen + y * CPR_W, CPR_W*2));
+    for (int i = 0; i < PARTY; ++i)
+        cpr.p.hero[i].shield = 0;
+    cpr_game_render(padded, CPR_W);
+    int changed = 0;
+    for (int y = 37; y < 430; ++y)
+        for (int x = 132; x < 280; ++x)
+            changed += screen[y * CPR_W + x] != padded[y * CPR_W + x];
+    CHECK(changed > 1000 && !cpr_errors);
+}
+
 static void test_board(void)
 {
     memset(media, 0xff, sizeof media);
@@ -250,16 +548,23 @@ static void test_board(void)
     CHECK(bins[0] == 2 && bins[1] == 1 && bins[2] == 1 && bins[3] == 2 && bins[4] == 1);
     CHECK(!cpr_display_init() && cpr_display_touch_ready());
     restore_game();
+    cpr_prepare_scenes(s_land_fb);
+    CHECK(cpr_bakes == 6 && !cpr_errors);
+    s_app_ready = 1;
+    test_rotation();
+    cursor = 0;
+    queued_events = 5;
+    memcpy(events, gesture, sizeof gesture);
     cpr_touch_ev_t ev[5];
     CHECK(cpr_display_poll_touch(ev, 4) == 4);
     CHECK(cpr_display_poll_touch(ev + 4, 1) == 1);
     CHECK(ev[0].event == DOWN && ev[1].event == DOWN && ev[2].event == UP);
-    CHECK(ev[2].x == 27 && ev[2].y == 630);
-    CHECK(ev[3].event == MOVE && ev[4].event == UP && ev[4].x == 306 && ev[4].y == 552);
+    CHECK(ev[2].x == 630 && ev[2].y == 452);
+    CHECK(ev[3].event == MOVE && ev[4].event == UP && ev[4].x == 552 && ev[4].y == 173);
     for (int i = 0; i < 4; ++i)
-        touch_event(ev[i].id, ev[i].event, ev[i].y, CPR_H - 1 - ev[i].x);
+        touch_event(ev[i].id, ev[i].event, ev[i].x, ev[i].y);
     CHECK(cpr.ui.held && cpr.m.aim > 300 && cpr.m.quake && cpr.p.gold == 1499);
-    touch_event(ev[4].id, ev[4].event, ev[4].y, CPR_H - 1 - ev[4].x);
+    touch_event(ev[4].id, ev[4].event, ev[4].x, ev[4].y);
     CHECK(!cpr.ui.held && !cpr.ui.drag);
     touch_event(0, DOWN, 410, 15);
     touch_event(0, DOWN, 228, 307);
@@ -282,7 +587,6 @@ static void test_board(void)
     memset(cpr.b.hp, 0, sizeof cpr.b.hp);
     tick();
     CHECK(s_urgent && cpr.p.cleared == 1);
-    s_app_ready = 1;
     char *bad[] = {"cpr", "mode", "garbage"};
     CHECK(cpr_shell_handler(3, bad, NULL) != 0 && !s_game_lock);
     char *demo[] = {"cpr", "demo", "1"};
@@ -290,9 +594,6 @@ static void test_board(void)
     unsigned count = cpr.table.count;
     tick();
     CHECK((unsigned)cpr.table.count > count && !cpr.m.automatic);
-    static Game saved;
-    saved = cpr;
-    CHECK(!cmd_bench(10) && !memcmp(&saved, &cpr, sizeof cpr));
     force_jp();
     CHECK(cpr.ui.shock && cpr.m.wheel);
     for (int k = 0; k < 3; ++k) {
@@ -314,18 +615,64 @@ static void test_board(void)
 #else
     wire = fopen("frames.txt", "wb");
 #endif
-    CHECK(wire && !cmd_shot(false) && !cmd_shot(true));
-    cpr.ui.paused = 0;
-    cpr_game_render(screen, CPR_W);
-    CHECK(!cmd_shot(false));
+    CHECK(wire);
+    cpr_game_init(2107);
+    s_demo = false;
+    print_ready();
+    CHECK(!cmd_identity());
+    CHECK(!cmd_fps(3000));
+    for (int scene = 0; scene < 3; ++scene) {
+        unsigned rot = scene == 1 ? 270 : 90;
+        CHECK(!cpr_display_set_rotation(rot));
+        if (scene == 1)
+            cpr_mode(ARCADE, 0);
+        if (scene == 2)
+            force_jp();
+        for (int i = 0; i < 15; ++i)
+            tick();
+        memset(screen, 0xa5, sizeof screen);
+        CHECK(!render_frame(1500) && cpr_triangles > 1800 && !cpr_errors);
+        verify_panel(rot, PANEL_STRIDE);
+        if (!scene) {
+            static Game saved;
+            saved = cpr;
+            static uint16_t prior[CPR_LAND_STRIDE * CPR_H];
+            memcpy(prior, s_land_fb, sizeof s_land_fb);
+            uint32_t n = shown;
+            CHECK(!cmd_bench(60) && shown == n && !memcmp(&saved, &cpr, sizeof cpr));
+            CHECK(!memcmp(prior, s_land_fb, sizeof s_land_fb));
+        }
+        CHECK(!cmd_shot(false));
+        for (unsigned i = 0; i < 427*240; ++i)
+            CHECK(s_shot_buf[i] == s_land_fb[(i/427)*2*CPR_LAND_STRIDE + (i%427)*2]);
+        CHECK(!cmd_shot(true));
+        for (unsigned y = 0; y < CPR_H; ++y)
+            CHECK(!memcmp(s_shot_buf+y*854, s_land_fb+y*CPR_LAND_STRIDE, 854*2));
+    }
+    char *pause[] = {"cpr","key","p"};
+    CHECK(!cpr_shell_handler(3, pause, NULL) && cpr.ui.paused);
+    CHECK(!cmd_save("flush") && !cmd_save("sync"));
+    unsigned first = state.seq, active = state.active_slot, crc = state.crc;
+    CHECK(!cmd_save("sync") && state.seq == first+1 && state.active_slot != active && state.crc == crc);
+    int final_gold = cpr.p.gold, final_stage = cpr.p.stage;
+    restore_game();
+    CHECK(s_boot.loaded && s_boot.seq == first+1 && s_boot.crc == crc && s_boot.mode == ARCADE);
+    CHECK(s_boot.gold == final_gold && s_boot.stage == final_stage);
+    print_ready();
+    CHECK(!cmd_identity());
     fclose(wire);
     wire = NULL;
 }
 
 int main(void)
 {
+    test_legacy();
     test_storage();
     test_board();
-    printf("cpr_board PASS: %u assertions, A/B power cuts, full restore, GT9xx, stride, RLE\n", checks);
+    test_frame_budget();
+    test_left_hud();
+    test_shields();
+    test_page_reuse();
+    printf("cpr_board PASS: %u assertions, v1 rejection, v2 A/B power cuts, GT911 90/270, stride, RLE\n", checks);
     return 0;
 }

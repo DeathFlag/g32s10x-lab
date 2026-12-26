@@ -1,7 +1,7 @@
 #include "cpr_game.h"
 // Explicit little-endian wire layout. No ABI padding, pointers or native floats.
 // Header: CPR1, version, length, CRC32. Body includes 220 fixed 12-byte slots.
-enum { HEADER = 12, VERSION = 2, SAVE_CAP = 4095 };
+enum { HEADER = 12, SAVE_CAP = 4095 };
 typedef struct {
     uint8_t *out;
     const uint8_t *in;
@@ -239,7 +239,7 @@ size_t cpr_game_save_encode(uint8_t *buf, size_t cap) {
     size_t length = s.pos;
     s.pos = 0;
     transfer(&s, 0x31525043, 4);
-    transfer(&s, VERSION, 2);
+    transfer(&s, CPR_SAVE_VERSION, 2);
     transfer(&s, (uint32_t)length, 2);
     transfer(&s, crc32(buf + HEADER, length - HEADER), 4);
     return length;
@@ -247,7 +247,7 @@ size_t cpr_game_save_encode(uint8_t *buf, size_t cap) {
 int cpr_game_save_decode(const uint8_t *buf, size_t len) {
     if (buf && len >= HEADER && len <= SAVE_CAP) {
         Stream s = {0, buf, 0, len, 0};
-        if (transfer(&s, 0, 4) == 0x31525043 && transfer(&s, 0, 2) == VERSION &&
+        if (transfer(&s, 0, 4) == 0x31525043 && transfer(&s, 0, 2) == CPR_SAVE_VERSION &&
             transfer(&s, 0, 2) == len && transfer(&s, 0, 4) == crc32(buf + HEADER, len - HEADER)) {
             cpr = (Game){0};
             body(&s);

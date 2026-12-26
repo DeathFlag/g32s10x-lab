@@ -55,8 +55,8 @@ static void terrace(int side, int pos, int scene) {
         crystal(q, 6, 6, 4 + k % 3 * 4, .3f, 6, k % 2 ? t.trim : mix(t.grass, INK, 81));
     }
 }
-static void cabinet(Palette t) {
-    Color body = P.mode == ARCADE ? 0x116690 : 0x443585;
+static void cabinet(Palette t, int arcade) {
+    Color body = arcade ? 0x116690 : 0x443585;
     block(vec(180, -12, 0), 394, 22, 310, 0x181735);
     for (int j = 0; j < 12; j++)
         for (int i = 0; i < 9; i++) {
@@ -83,7 +83,7 @@ static void cabinet(Palette t) {
         // Braziers on the front pylons.
         crystal(vec(x, 346, 22), 15, 15, 21, .7f, 6, 0x45245c);
         crystal(vec(x, 346, 43), 11, 11, 8, 1.45f, 6, AMBER);
-        crystal(vec(x, 346, 51), 10, 10, 28, 0, 6, P.mode == ARCADE ? 0x00eeff : 0xff5823);
+        crystal(vec(x, 346, 51), 10, 10, 28, 0, 6, arcade ? 0x00eeff : 0xff5823);
         crystal(vec(x, 353, 51), 6, 6, 17, 0, 6, 0xfff7a3);
     }
     block(vec(180, 180, -26), 360, 360, 26, 0x3b364e);
@@ -91,7 +91,7 @@ static void cabinet(Palette t) {
         block(vec(15 + 30 * i, 182, -2), 29, 355, 2.3f, i % 2 ? 0x495776 : 0x485070);
     block(vec(180, 361, -18), 367, 5, 18, 0x16142d);
     block(vec(180, 362, -5), 365, 5, 6, AMBER);
-    if (P.mode != ARCADE) {
+    if (!arcade) {
         // Brass inlay around the astral dial, behind the pin plane.
         for (int i = 0; i < 24; i++) {
             int a = i * 15;
@@ -141,8 +141,11 @@ static void cabinet(Palette t) {
 }
 void cpr_terrain(int scene) {
     Palette t = biomes[scene];
-    grad(0, 0, CPR_W, 258, t.sky, t.haze);
-    grad(0, 258, CPR_W, 222, t.haze, t.sky);
+    /* Preserve the original gradient phase while omitting the opaque HUD. */
+    for (int y = VIEW_Y; y < 258; ++y)
+        rect(132, y, 590, 1, mix(t.sky, t.haze, y * 256 / 258));
+    for (int y = 258; y < VIEW_Y + VIEW_H; ++y)
+        rect(132, y, 590, 1, mix(t.haze, t.sky, (y - 258) * 256 / 222));
     for (int j = 0; j < 100; j++)
         spark((j * 149) % 854, (j * 31) % 221, 1 + j % 3, mix(t.haze, WHITE, 120));
     oval(651, 85, 34, 34, scene == 3 ? 0xff3d5e : 0xfff2bb);
@@ -165,7 +168,7 @@ void cpr_terrain(int scene) {
             }
         }
     }
-    cabinet(t);
+    cabinet(t, scene == 5);
 }
 void cpr_mechanism(void) {
     float face = cpr_front(&D);
@@ -226,6 +229,7 @@ void cpr_mechanism(void) {
         }
 }
 static Vec offset(Vec p, float x, float y, float z) { return vec(p.x + x, p.y + y, p.z + z); }
+Vec cpr_shield_center(int slot) { return offset(pad(0, slot), 0, 0, 31); }
 static void hero(Vec p, int id, int thrust) {
     Color c = U.hit[id] ? WHITE : classes[id], dark = mix(c, INK, 128);
     int robe = id == 2 || id == 3 || id == 9;
@@ -452,9 +456,12 @@ void cpr_actors(void) {
             beam(offset(p, 7, 24, 227), q, 6, ICE);
             beam(q, offset(p, 4, 19, 17), 5, WHITE);
         }
+    unsigned shields = 0;
     for (int i = 0; i < PARTY; i++) {
         int id = P.team[i];
         if (id < HEROES && P.hero[id].hp && P.hero[id].shield)
-            bubble(offset(pad(0, i), 0, 0, 31), 33);
+            shields |= 1u << i;
     }
+    if (shields)
+        cpr_shields(shields);
 }

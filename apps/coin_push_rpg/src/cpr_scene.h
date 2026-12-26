@@ -19,5 +19,6 @@ void medallion(Vec base, float r, float thick, int tilt, int kind, int spin);
 void cpr_terrain(int scene);
 void cpr_actors(void);
 void cpr_mechanism(void);
-void bubble(Vec center, float r);
+Vec cpr_shield_center(int slot);
+void cpr_shields(unsigned active);
 #endif

@@ -55,13 +55,17 @@ static uint32_t header_crc(const Header *h)
     return cpr_nand_crc32((const uint8_t *)h, offsetof(Header, header_crc));
 }
 
-/* A verified zero-length record is a reset marker. Never resurrect the
- * older save after a power cut between reset and the next ordinary save. */
+/* The outer NAND journal is still CPR1/version 1. Its payload has its own
+ * little-endian version and CRC. Reject portrait saves before ranking seq:
+ * v1 and v2 use the same 3228 bytes and can both have valid outer CRCs.
+ * Zero-length journal entries remain authoritative reset markers. */
 static bool valid(const Record *r)
 {
     const Header *h = &r->h;
+    const uint8_t *p = r->payload;
     return h->magic == MAGIC && h->version == 1 &&
-           (h->length == CPR_SAVE_BYTES || h->length == 0) &&
+           (h->length == 0 || (h->length == CPR_SAVE_BYTES && !memcmp(p, "CPR1", 4) &&
+            (p[4] | (p[5] << 8)) == CPR_SAVE_VERSION && (p[6] | (p[7] << 8)) == CPR_SAVE_BYTES)) &&
            h->header_crc == header_crc(h) &&
            h->crc == cpr_nand_crc32(r->payload, h->length);
 }
@@ -145,6 +149,16 @@ static unsigned discover(void)
         state.active_slot = 1; /* first write goes to A */
     for (unsigned i = 0; i < free_count && count < 2; ++i)
         state.slot_blocks[count++] = spare[i];
+    /* Keep A/B numbering stable after a torn A or a legacy record in A. */
+    if (count == 2 && state.slot_blocks[0] < state.slot_blocks[1]) {
+        uint32_t b = state.slot_blocks[0];
+        state.slot_blocks[0] = state.slot_blocks[1];
+        state.slot_blocks[1] = b;
+        io = slots[0];
+        slots[0] = slots[1];
+        slots[1] = io;
+        state.active_slot ^= 1U;
+    }
     return count;
 }
 
@@ -261,6 +275,7 @@ bool cpr_nand_store_load(void)
             return true;
         }
     }
+    state.seq = state.length = state.crc = 0;
     return false;
 }
 

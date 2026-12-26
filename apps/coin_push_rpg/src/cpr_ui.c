@@ -337,7 +337,7 @@ static void select_mode(void) {
     cost(404, 352, "出征", U.position + 1, "关");
     button(LEFT + 414, 329, 138, 62, "下一关", ICE, 0);
 }
-void cpr_controls(void) {
+static void top_controls(void) {
     rect(132, 0, 590, 37, INK);
     button(132, 0, 84, 37, "自动投币", MINT, M.automatic);
     button(216, 0, 84, 37, "自动摆臂", ICE, M.swing);
@@ -350,6 +350,8 @@ void cpr_controls(void) {
             oval(x + 51, 7, 4, 4, i == 1 && U.new_gear ? PINK : AMBER);
     }
     button(674, 0, 48, 37, "暂停", PINK, 0);
+}
+static void bottom_controls(void) {
     rect(132, 430, 122, 50, INK);
     rect(600, 430, 122, 50, INK);
     button(135, 430, 60, 50, "投币", AMBER, 1);
@@ -363,6 +365,12 @@ void cpr_controls(void) {
     if (D.rail)
         bar(668, 437, 47, 5, D.rail, U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL],
             MINT);
+}
+void cpr_controls(void) {
+    if (cpr_hud & HUD_TOP)
+        top_controls();
+    if (cpr_hud & HUD_BOTTOM)
+        bottom_controls();
     if (U.tab) {
         shade(37, 393);
         box(136, 55, 582, 368, 0x6998ac, 0x111d35);

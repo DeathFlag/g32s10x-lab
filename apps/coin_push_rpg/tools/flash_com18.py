@@ -16,13 +16,17 @@ APP = Path(__file__).resolve().parents[1]
 BOARD = APP / "out" / "board"
 
 
+def source_files(app=APP):
+    """App-only inputs shared by the source identity and VM archive."""
+    files = [p for d in (app, app / "src") for p in d.glob("*.[ch]") if p.is_file()]
+    files.extend([app / "CMakeLists.txt", app / "g32s107_evb_cpr_defconfig"])
+    return sorted(files, key=lambda p: p.relative_to(app).as_posix())
+
+
 def source_identity(app=APP):
     """Mirror CMake's sorted source SHA list after LF normalization."""
-    files = [p for d in (app, app / "src") for p in d.glob("*.[ch]")]
-    files.extend(app.glob("*defconfig"))
-    files.append(app / "CMakeLists.txt")
     sha = hashlib.sha256(b"cpr_board=g32s107_60hz")
-    for path in sorted(files, key=lambda p: p.relative_to(app).as_posix()):
+    for path in source_files(app):
         digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         sha.update(b"\n" + digest.encode("ascii"))
     return sha.hexdigest()[:12]
@@ -42,7 +46,8 @@ def check_boot(lines, expected):
     started = any("payload entered" in line for line in lines)
     ready = [line for line in lines if "CPR ready version=" in line]
     matched = len(ready) == 1 and re.search(
-        rf"CPR ready version=1\.0\.0 hash={expected} width=480 height=854 lcd_hz=60\b",
+        rf"CPR ready version=1\.0\.0 hash={re.escape(expected)} width=854 height=480 "
+        r"panel=480x854 rot=90 lcd_hz=60(?:\s|$)",
         ready[0]) is not None
     print("判定A 启动:", "PASS" if started else "FAIL")
     print("判定B 身份:", "MATCH" if matched else "MISMATCH", "expected=" + expected)
