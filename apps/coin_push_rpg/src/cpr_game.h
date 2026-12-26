@@ -1,0 +1,129 @@
+#ifndef CPR_GAME_H
+#define CPR_GAME_H
+#include "cpr_pusher.h"
+#include <stddef.h>
+enum {
+    CPR_W = 480,
+    CPR_H = 854,
+    HEROES = 12,
+    PARTY = 6,
+    BAG = 48,
+    NODES = 24,
+    BUILDINGS = 6,
+    MONSTERS = 3
+};
+enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
+enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
+enum { ATK, DISCOUNT, CRIT, POWER, VENOM, LUCK, BARRIER, VALUE, HUNT, AFFIXES };
+enum { DOWN, MOVE, UP };
+enum { S_DROP = 1, S_WIN = 2, S_HIT = 4, S_PRIZE = 8, S_JP = 16 };
+enum {
+    AUTO,
+    MOTOR,
+    RAIL,
+    QUAKE,
+    NOZZLE,
+    GIANTS,
+    ROSTER,
+    WAGES,
+    MIGHT,
+    HEALTH,
+    ARMOR,
+    MEDIC,
+    PRECISION,
+    BRUTAL,
+    TOXIN,
+    FIND,
+    BOUNTY,
+    MINT,
+    GATE,
+    MATCH,
+    FORTUNE,
+    POOL,
+    STORM,
+    FEVER
+};
+typedef struct {
+    uint8_t slot, grade, level, owner, affix[3];
+} Gear; // grade 0 = empty, owner 1..12
+typedef struct {
+    int star, trait, hp, shield, pay, combo;
+} Hero;
+typedef struct {
+    int gold, gems, tickets, dust;
+    int cleared, stage, challenge, trophies, floor, best, mode;
+    int talent[NODES], town[BUILDINGS], team[PARTY], recycle;
+    Hero hero[HEROES];
+    Gear bag[BAG];
+} Profile;
+typedef struct {
+    int hp[MONSTERS], max, charge, wave, turn, poison, burn, frost, angry, rest;
+} Battle;
+typedef struct {
+    int jp, slots[3], spinning, spins, wheel, wheels, prize, rain, chests, flood, rage;
+    int quake, cooldown, aim, multi, automatic, muted;
+    int paid, record;
+} Machine;
+typedef struct {
+    int id, x, y, amount, life, critical, ultimate;
+} Effect;
+typedef struct {
+    int paused, held, drag, repeat, shake, tab, slide, page, selected, position, item, branch, target;
+    int banner, sound, shock, flashing;
+    const char *notice;
+    Effect fx[24];
+    int next;
+} Interface;
+typedef struct {
+    Pusher table;
+    Profile p;
+    Battle b;
+    Machine m;
+    Interface ui;
+    uint32_t rng, frame;
+} Game;
+extern Game cpr;
+extern const char *const hero_names[HEROES],
+    *const skills[HEROES], *const backgrounds[6],
+                               *const traits[6], *const affixes[AFFIXES],
+                                                     *const towns[BUILDINGS],
+                                                         *const passives[BUILDINGS],
+                                                             *const talents[NODES],
+                                                                 *const bosses[9], *const regions[5],
+                                                                                       *const prizes[8];
+extern const int rarity[HEROES], multipliers[4];
+int cpr_roll(int n);
+void cpr_gain(int *value, int n);
+void cpr_note(const char *s);
+int cpr_limit_party(void);
+int cpr_in_team(int id);
+int cpr_recruit(int id);
+int cpr_swap(int id, int pos);
+int cpr_origin(int id);
+int cpr_stat(int id, int stat);
+int cpr_hp(int id);
+int cpr_wage(int id);
+int cpr_drop(int grade);
+int cpr_equip(int id, int item);
+int cpr_best(int id);
+int cpr_forge(int item, int action);
+int cpr_study(int node);
+int cpr_build(int town);
+int cpr_boss(void);
+int cpr_enemy_count(void);
+void cpr_encounter(void);
+void cpr_mode(int mode, int index);
+void cpr_pay(int amount, int x);
+void cpr_battle(void);
+void cpr_clear_wave(void);
+void cpr_reward(int prize);
+void cpr_collect(int kind, int tier, int x, int gate);
+int cpr_shoot(void);
+void cpr_game_init(uint32_t seed);
+void cpr_game_tick(void);
+void cpr_game_touch(int event, int x, int y);
+void cpr_game_key(int key);
+void cpr_game_render(uint16_t *pixels, int stride);
+size_t cpr_game_save_encode(uint8_t *buf, size_t cap);
+int cpr_game_save_decode(const uint8_t *buf, size_t len);
+#endif

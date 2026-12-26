@@ -56,3 +56,17 @@ if(BUILD_TESTING)
         ${npd}/npd_game.c ${npd}/npd_font.c ${npd}/npd_table_art.c)
     target_include_directories(npd_game PRIVATE ${npd})
 endif()
+
+if(BUILD_TESTING)
+    set(cpr apps/coin_push_rpg/src)
+    add_lab_test(cpr_physics
+        ${cpr}/tests/test_cpr_physics.c ${cpr}/cpr_pusher.c ${cpr}/cpr_math.c)
+    target_include_directories(cpr_physics PRIVATE ${cpr})
+
+    add_lab_test(cpr_game
+        ${cpr}/tests/test_cpr_game.c
+        ${cpr}/cpr_math.c ${cpr}/cpr_pusher.c ${cpr}/cpr_game.c
+        ${cpr}/cpr_rpg.c ${cpr}/cpr_save.c ${cpr}/cpr_draw.c
+        ${cpr}/cpr_stage.c ${cpr}/cpr_machine.c ${cpr}/cpr_ui.c ${cpr}/cpr_font.c)
+    target_include_directories(cpr_game PRIVATE ${cpr})
+endif()

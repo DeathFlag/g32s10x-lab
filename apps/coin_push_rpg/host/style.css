@@ -1,0 +1,8 @@
+*{box-sizing:border-box}
+body{margin:0;color:#fef1d4;background:radial-gradient(ellipse at 55% 42%,#232547,#0a0e20 72%);font:16px/1.7 "Microsoft YaHei",sans-serif}
+main{display:flex;align-items:center;justify-content:center;gap:clamp(30px,6vw,100px);height:100vh;height:100dvh;overflow:hidden}
+canvas{display:block;aspect-ratio:480/854;width:min(100vw,calc((100vh - 32px)*480/854));height:auto;box-shadow:0 0 0 2px #16192c,0 0 0 4px #63608b,0 14px 70px #05061faa;image-rendering:pixelated;touch-action:none;user-select:none}
+small,dd,output{color:#68edd1} h1{font-size:42px;letter-spacing:6px;line-height:1.3;margin:10px 0 24px;color:#ffda79}
+section{width:224px} p{font-size:14px;color:#b6c1e1} dl{display:grid;grid-template-columns:1fr auto;gap:8px;margin:25px 0;border-block:1px solid #394261;padding:22px 0;font-size:14px}
+dd{margin:0;text-align:right} output{font-size:13px}
+@media(max-width:800px),(max-height:600px){section{display:none}canvas{width:min(100vw,calc(100dvh * 480 / 854));box-shadow:none}}
