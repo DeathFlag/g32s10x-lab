@@ -21,11 +21,13 @@ const char *const talents[NODES] = {
     "自动巡航", "推板提速", "护栏延时", "震台冷却", "连发提速", "巨币投放", "扩编席位", "减少薪资",
     "全团攻击", "全团生命", "护盾共鸣", "战地治疗", "精准暴击", "暴击威力", "剧毒侵袭", "寻宝大师",
     "首领追猎", "铸币增值", "感应扩容", "三连概率", "星珠转盘", "奖池充能", "瀑布增量", "狂暴延时"};
-const char *const regions[5] = {"浮空林地", "铜锈矿井", "余烬沙海", "月白冰原", "星渊王庭"};
-const char *const bosses[9] = {"苔冠树王", "熔炉巨像", "赤砂蝎皇", "霜翼女王",  "蚀星魔神",
+const char *const regions[5] = {"浮空林地", "炽岩熔窟", "极光雪原", "幽影古堡", "星穹王座"};
+const char *const bosses[9] = {"苔冠树王", "熔炉巨像", "晶霜蝎皇", "夜翼女王",  "蚀星魔神",
                                "石像巨魔", "恶魔领主", "贪婪金龙", "虚空九头蛇"};
 
-int cpr_limit_party(void) { return 3 + T[ROSTER]; }
+int cpr_limit_party(void) {
+    return 3 + T[ROSTER];
+}
 int cpr_in_team(int id) {
     for (int i = 0; i < cpr_limit_party(); i++)
         if (P.team[i] == id)
@@ -106,7 +108,9 @@ static void reroll(Gear *g) {
     for (int i = 0; i < 3; i++)
         g->affix[i] = i < 1 + g->grade / 2 ? 1 + cpr_roll(AFFIXES) : 0;
 }
-static int score(const Gear *g) { return g->grade * 10 + g->level * 2; }
+static int score(const Gear *g) {
+    return g->grade * 10 + g->level * 2;
+}
 int cpr_drop(int grade) {
     grade = cpr_limit(grade, 1, 5);
     int weak = -1;
@@ -128,6 +132,7 @@ int cpr_drop(int grade) {
     *g = (Gear){.grade = grade, .slot = cpr_roll(4)};
     reroll(g);
     cpr_note(grade == 5 ? "传说装备入袋" : "获得新装备");
+    cpr.ui.new_gear = 1;
     return weak;
 }
 int cpr_equip(int id, int item) {
@@ -278,6 +283,13 @@ void cpr_mode(int mode, int index) {
     cpr.ui.banner = 0;
     for (int i = 0; i < 24; i++)
         cpr.ui.fx[i].life = 0;
+    for (int i = 0; i < CPR_MAX; i++)
+        cpr.ui.flights[i].life = 0;
+    for (int i = 0; i < HEROES; i++)
+        cpr.ui.hit[i] = cpr.ui.heal[i] = 0;
+    for (int i = 0; i < MONSTERS; i++)
+        cpr.ui.enemy_hit[i] = 0;
+    cpr.ui.flashing = 0;
 }
 static int first(void) {
     for (int i = 0; i < MONSTERS; i++)
@@ -286,8 +298,10 @@ static int first(void) {
     return -1;
 }
 static void damage(int i, int amount) {
-    if (i >= 0 && B.hp[i] > 0)
+    if (i >= 0 && B.hp[i] > 0) {
         B.hp[i] = cpr_limit(B.hp[i] - amount, 0, B.max);
+        cpr.ui.enemy_hit[i] = 4;
+    }
 }
 void cpr_clear_wave(void) {
     if (P.mode == ARCADE || B.rest)
@@ -312,7 +326,8 @@ static void attack(int id, int target) {
     int dmg = (13 + h->star * 8 + rarity[id] * 6 + cpr_stat(id, ATK) * 2) *
               (10 + P.town[2] + 2 * T[MIGHT]) / 10;
     if (boss >= 0)
-        dmg = dmg * (100 + 15 * T[BOUNTY] + (h->trait == 1 ? 40 : 0) + 4 * cpr_stat(id, HUNT)) / 100;
+        dmg =
+            dmg * (100 + 15 * T[BOUNTY] + (h->trait == 1 ? 40 : 0) + 4 * cpr_stat(id, HUNT)) / 100;
     if (ult)
         dmg *= 3;
     if (id == 10) {
@@ -356,7 +371,12 @@ static void attack(int id, int target) {
                 int hp = ally->hp + (ult ? 35 : 9) + 4 * T[MEDIC];
                 if (hp > cpr_hp(k))
                     shield(k, hp - cpr_hp(k));
-                ally->hp = cpr_limit(hp, 0, cpr_hp(k));
+                int actual = cpr_limit(hp, 0, cpr_hp(k)) - ally->hp;
+                if (actual > 0) {
+                    cpr.ui.healed[k] = actual + (cpr.ui.heal[k] ? cpr.ui.healed[k] : 0);
+                    cpr.ui.heal[k] = 32;
+                }
+                ally->hp += actual;
             }
         }
     }
@@ -367,13 +387,23 @@ static void attack(int id, int target) {
         for (int j = 0; j < MONSTERS; j++)
             if (j != target)
                 damage(j, dmg);
-    Effect *fx = &cpr.ui.fx[cpr.ui.next++ % 24];
-    *fx = (Effect){id, 0, target, dmg, 32, crit, ult};
-    cpr.ui.sound |= S_HIT;
+    cpr.ui.next = (cpr.ui.next + 1) % 24;
+    // Reserve the caption through impact and fade. Expiration of an older hit
+    // must not move a still-visible number to a different row.
+    unsigned used = 0;
+    for (int i = 0; i < 24; i++)
+        if (i != cpr.ui.next && cpr.ui.fx[i].life)
+            used |= 1u << cpr.ui.fx[i].cell;
+    int cell = cpr_in_team(id);
+    while (used & (1u << cell))
+        cell = (cell + 1) % 24;
+    cpr.ui.fx[cpr.ui.next] = (Effect){id, target, dmg, 32, crit, ult, cell};
+    cpr.ui.sound |= S_HIT | (crit ? S_CRIT : 0);
 }
 void cpr_pay(int amount, int x) {
     if (P.mode == ARCADE || B.rest || first() < 0)
         return;
+    int recipients[PARTY], count = 0;
     for (int i = 0; i < cpr_limit_party(); i++) {
         int id = P.team[i];
         if (id == HEROES)
@@ -381,14 +411,23 @@ void cpr_pay(int amount, int x) {
         Hero *h = P.hero + id;
         if (!h->hp)
             continue;
-        Effect *fx = &cpr.ui.fx[cpr.ui.next++ % 24];
-        *fx = (Effect){.id = id, .x = x, .life = 22};
+        recipients[count++] = id;
         int wage = cpr_wage(id);
         h->pay = cpr_limit(h->pay + (amount + P.town[3]) * (cpr.m.rage ? 2 : 1), 0, wage * 3);
         while (h->pay >= wage && first() >= 0) {
             h->pay -= wage;
             attack(id, first());
         }
+    }
+    if (count) {
+        Interface *ui = &cpr.ui;
+        int n = ui->flight;
+        ui->flight = (n + 1) % CPR_MAX;
+        ui->flights[n].x = x;
+        ui->flights[n].life = 28;
+        ui->flights[n].id[0] = recipients[ui->recipient % count];
+        ui->flights[n].id[1] = count > 1 ? recipients[(ui->recipient + 1) % count] : HEROES;
+        ui->recipient = (ui->recipient + 1) % count;
     }
 }
 
@@ -415,8 +454,8 @@ static void victory(void) {
                 cpr_gain(&P.tickets, 5);
                 cpr_drop(3 + cpr_roll(3));
             }
-            const char *unlocks[] = {"解锁巨币连发", "解锁宝箱双掉", "红宝石额外加一", "扭蛋币额外加一",
-                                     "全章通关  法球触发转盘"};
+            const char *unlocks[] = {"解锁巨币连发", "解锁宝箱双掉", "红宝石额外加一",
+                                     "扭蛋币额外加一", "全章通关  法球触发转盘"};
             cpr_note(boss >= 0 ? unlocks[boss] : "通关  已解锁下一关");
         }
         if (P.stage < 24)
@@ -480,6 +519,7 @@ void cpr_battle(void) {
         if (!alive || boss == 8 || (boss >= 0 && B.turn % 3 == 0)) {
             int n = (id == 0 || id == 10) ? hit * 2 / 3 : hit;
             int absorb = cpr_limit(n, 0, h->shield);
+            cpr.ui.hit[id] = 6;
             h->shield -= absorb;
             h->hp = cpr_limit(h->hp - n + absorb, 0, cpr_hp(id));
         }
@@ -491,4 +531,50 @@ void cpr_battle(void) {
         B.wave = 0;
         cpr_note("全队休整  即将重新出击");
     }
+}
+
+// Mirror the workshop rules without mutating the profile or spending currency.
+unsigned cpr_hints(void) {
+    unsigned result = 0;
+    int best[4] = {0}, worn[HEROES][4] = {{0}};
+    int loose[6] = {0}, total[6] = {0};
+    for (int i = 0; i < BAG; i++) {
+        const Gear *g = &P.bag[i];
+        if (!g->grade)
+            continue;
+        total[g->grade]++;
+        if (g->owner)
+            worn[g->owner - 1][g->slot] = score(g);
+        else {
+            loose[g->grade]++;
+            if (best[g->slot] < score(g))
+                best[g->slot] = score(g);
+        }
+        if (g->level < 10 && P.gold >= 50 && P.dust >= 5 + g->level)
+            result |= 2;
+    }
+    // The selected item may be worn. Both consumed pieces must be loose.
+    for (int i = 1; i < 5; i++)
+        if (loose[i] >= 2 && total[i] >= 3)
+            result |= 2;
+    for (int i = 0; i < HEROES; i++) {
+        int star = P.hero[i].star;
+        if (star < 5 && P.gold >= 100 * (1 + star) && P.tickets >= 1 + rarity[i])
+            result |= 1;
+        if (star)
+            for (int j = 0; j < 4; j++)
+                if (best[j] > worn[i][j])
+                    result |= 2;
+    }
+    for (int i = 0; i < NODES; i++) {
+        int lv = T[i];
+        if (lv < (i == AUTO ? 1 : 3) && P.gold >= 150 * (lv + 1) && P.gems >= lv)
+            result |= 4;
+    }
+    for (int i = 0; i < BUILDINGS; i++) {
+        int lv = P.town[i];
+        if (lv < 10 && P.gold >= 250 * (lv + 1) && P.gems >= lv + 1)
+            result |= 8;
+    }
+    return result;
 }

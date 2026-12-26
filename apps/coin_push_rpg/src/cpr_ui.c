@@ -7,6 +7,8 @@ static const char *const branches[] = {"推币工坊", "冒险团编队", "BD �
 
 static void toggle(int tab) {
     U.tab = U.tab == tab ? 0 : tab;
+    if (U.tab == 2)
+        U.new_gear = 0;
     U.held = 0;
     U.drag = 0;
     U.target = P.challenge;
@@ -40,7 +42,7 @@ void cpr_game_key(int key) {
     case 's':
         if (!M.quake) {
             cpr_shake(&D);
-            M.quake = 540 - 90 * P.talent[QUAKE];
+            U.quake_total = M.quake = 540 - 90 * P.talent[QUAKE];
             U.shake = 18;
         }
         break;
@@ -219,7 +221,11 @@ static void heroes(void) {
         cost(230, 569, "花费", 100 * (1 + h->star), "金");
         cost(359, 569, "扭蛋", 1 + rarity[id], "枚");
     }
-    button(0, 600, 160, 57, h->star == 5 ? "已满星" : h->star ? "升星" : "招募", AMBER, h->star < 5);
+    button(0, 600, 160, 57,
+           h->star == 5 ? "已满星"
+           : h->star    ? "升星"
+                        : "招募",
+           AMBER, h->star < 5);
     button(160, 600, 160, 57, "重洗 3 宝石", ICE, 0);
     button(320, 600, 160, 57, "最优装备", MINT, 0);
     for (int i = 0; i < 6; i++) {
@@ -381,6 +387,7 @@ void cpr_controls(void) {
             }
     }
     rect(0, 724, 480, 130, INK);
+    unsigned hints = cpr_hints();
     const char *quick[] = {"投币", "倍率", "自动", "震台", "护栏"};
     const char *sub[] = {"长按连发",
                          M.multi == 0   ? "x1"
@@ -397,20 +404,38 @@ void cpr_controls(void) {
         int on = !i || (i == 2 && M.automatic) || (i == 4 && D.rail);
         button(i * 96, 725, 96, 64, "", cd && !on ? STEEL : color, on);
         center(x, 735, quick[i], on ? INK : WHITE);
-        if (cd)
-            cost(x - 17, 757, "", (cd + 59) / 60, "");
-        else
+        if (cd) {
+            int sec = (cd + 59) / 60;
+            label(number(x - (sec > 9 ? 13 : 9), 754, sec, on ? INK : AMBER), 754, "s",
+                  on ? INK : AMBER);
+        } else
             center(x, 757, sub[i], on ? INK : color);
+        if (i >= 3) {
+            int duration =
+                i == 3 ? (U.quake_total ? U.quake_total : 540 - 90 * P.talent[QUAKE]) : 1200;
+            bar(x - 35, 775, 70, 5, duration - cd, duration, color);
+            if (i == 4 && D.rail)
+                bar(x - 35, 770, 70, 5, D.rail,
+                    U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL], MINT);
+        }
         if (U.tab == i + 1) {
             rect(x - 46, 790, 92, 62, NAVY);
             rect(x - 44, 790, 88, 3, MINT);
         }
         if (i)
             rect(i * 96, 802, 1, 38, STEEL);
+        if ((hints & (1u << i)) || (i == 1 && U.new_gear)) {
+            int a = x + 29, b = 804;
+            Color c = i == 1 && U.new_gear ? 0xff3954 : 0xffb71b;
+            oval(a, b, 8, 8, mix(c, INK, G.frame % 60 < 30 ? 145 : 205));
+            oval(a, b, 6, 6, WHITE);
+            oval(a, b, 5, 5, c);
+            rect(a - 2, b - 3, 3, 2, WHITE);
+        }
         tab_icon(x, 808, i, color);
         center(x, 826, tabs[i], U.tab == i + 1 ? MINT : WHITE);
     }
-    if (U.banner && U.notice) {
+    if (U.banner && U.notice && !U.shock) {
         int y = U.tab ? 294 : 654;
         box(85, y, 310, 34, AMBER, INK);
         center(240, y + 9, U.notice, AMBER);

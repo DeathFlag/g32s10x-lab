@@ -8,13 +8,19 @@ Game cpr;
 const int multipliers[4] = {1, 3, 5, 10};
 const char *const prizes[8] = {"金币雨",   "能量护栏", "薪资狂暴", "宝箱雨",
                                "幸运转盘", "全盘大奖", "宝石袋",   "扭蛋币"};
-int cpr_roll(int n) { return (int)(cpr_rand(&cpr.rng) % (unsigned)n); }
-void cpr_gain(int *v, int n) { *v = cpr_limit(*v + n, 0, 99999999); }
+int cpr_roll(int n) {
+    return (int)(cpr_rand(&cpr.rng) % (unsigned)n);
+}
+void cpr_gain(int *v, int n) {
+    *v = cpr_limit(*v + n, 0, 99999999);
+}
 void cpr_note(const char *s) {
     U.notice = s;
     U.banner = 75;
 }
-static int skill(int id) { return P.mode != ARCADE && cpr_in_team(id) >= 0 && P.hero[id].hp > 0; }
+static int skill(int id) {
+    return P.mode != ARCADE && cpr_in_team(id) >= 0 && P.hero[id].hp > 0;
+}
 static int team_bonus(int stat) {
     int sum = 0;
     if (P.mode != ARCADE)
@@ -82,9 +88,11 @@ void cpr_game_init(uint32_t seed) {
     cpr_add(&D, STAR, 1, 166, 225, 6);
     for (int i = 0; i < 24; i++)
         cpr_add(&D, random_kind(), 1, 20 + (i % 12) * 29, 22 + 32 * (i / 12), CPR_SHELF);
-    D.rail = 150;
+    U.rail_total = D.rail = 150;
 }
-static void guard(void) { D.rail = 480 + 120 * T[RAIL]; }
+static void guard(void) {
+    U.rail_total = D.rail = 480 + 120 * T[RAIL];
+}
 void cpr_reward(int prize) {
     if ((unsigned)prize > CAPSULE)
         return;
@@ -129,12 +137,15 @@ static void collect(int kind, int tier, int x, int gate, int bonus) {
     const int values[KINDS] = {1, 5, 25, 100, 0, 0, 0, 0, 0, 0, 10};
     if ((unsigned)kind >= KINDS)
         return;
-    int value = values[kind] * tier * (100 + 10 * P.town[4] + 10 * T[MINT] + team_bonus(VALUE)) / 100;
+    int value =
+        values[kind] * tier * (100 + 10 * P.town[4] + 10 * T[MINT] + team_bonus(VALUE)) / 100;
     cpr_gain(&P.gold, value);
     cpr_gain(&M.paid, value);
     if (M.paid > M.record)
         M.record = M.paid;
-    U.sound |= S_WIN;
+    U.sound |= S_WIN | (S_COIN << (kind <= GIANT ? kind : 2));
+    if (U.sound / S_COUNT < 15)
+        U.sound += S_COUNT;
     if (kind == RUBY)
         cpr_gain(&P.gems, tier + (P.cleared >= 15));
     if (kind == CHEST) {
@@ -168,7 +179,9 @@ static void collect(int kind, int tier, int x, int gate, int bonus) {
     }
     cpr_pay((2 + values[kind] / 5) * tier, x);
 }
-void cpr_collect(int kind, int tier, int x, int gate) { collect(kind, tier, x, gate, 0); }
+void cpr_collect(int kind, int tier, int x, int gate) {
+    collect(kind, tier, x, gate, 0);
+}
 int cpr_shoot(void) {
     int mult = multipliers[M.multi];
     if (P.gold < mult && P.mode != ARCADE) {
@@ -239,9 +252,11 @@ static void lottery(void) {
         M.spinning = P.mode == ARCADE ? 24 : 42;
     }
     if (M.spinning) {
-        if (M.spinning % 3 == 0)
+        if (M.spinning % 3 == 0) {
+            U.sound |= S_REEL;
             for (int i = 0; i < 3; i++)
                 M.slots[i] = cpr_roll(12) == 11 ? JACKPOT : cpr_roll(5);
+        }
         if (--M.spinning == 0) {
             if (cpr_roll(100) < 18 + 6 * T[MATCH] + 3 * P.town[5] + (P.mode == ARCADE ? 20 : 0))
                 M.slots[1] = M.slots[2] = M.slots[0];
@@ -249,6 +264,9 @@ static void lottery(void) {
                 cpr_reward(M.slots[0]);
         }
     }
+    int t = M.wheel - 20;
+    if (t > 0 && (t * t / 225 != (t - 1) * (t - 1) / 225 || t == 1))
+        U.sound |= S_TICK;
     if (M.wheel && --M.wheel == 0)
         cpr_reward(M.prize);
     if (!M.wheel && M.wheels) {
@@ -277,6 +295,18 @@ void cpr_game_tick(void) {
     for (int i = 0; i < 24; i++)
         if (U.fx[i].life)
             U.fx[i].life--;
+    for (int i = 0; i < CPR_MAX; i++)
+        if (U.flights[i].life)
+            U.flights[i].life--;
+    for (int i = 0; i < HEROES; i++) {
+        if (U.hit[i])
+            U.hit[i]--;
+        if (U.heal[i])
+            U.heal[i]--;
+    }
+    for (int i = 0; i < MONSTERS; i++)
+        if (U.enemy_hit[i])
+            U.enemy_hit[i]--;
     U.slide = cpr_limit(U.slide + (U.tab ? 42 : -42), 0, 390);
     dispenser();
     cpr_step(&D, 6 + T[MOTOR] + 2 * skill(8) + (M.rage ? 2 : 0),

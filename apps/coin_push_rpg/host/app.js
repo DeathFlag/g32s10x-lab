@@ -38,30 +38,85 @@
     const r=i>>11,g=(i>>5)&63,b=i&31;
     lut[i]=0xff000000|((b<<3|b>>2)<<16)|((g<<2|g>>4)<<8)|(r<<3|r>>2);
   }
-  let audio;
-  function unlock(){
-    if(!window.AudioContext) return;
-    audio ??= new AudioContext();
-    if(audio.state==='suspended')audio.resume();
+  let audio, bus, lastWin = -1, run = 0, voices = 0, limit = 36;
+  function unlock() {
+    if (!window.AudioContext) return;
+    if (!audio) {
+      audio = new AudioContext();
+      bus = audio.createGain();
+      bus.gain.value = .65;
+      bus.connect(audio.destination);
+    }
+    if (audio.state === 'suspended') audio.resume();
   }
-  // Short synthesized cabinet effects. No audio assets or backing track.
-  function ping(freq,seconds,type){
-    if(!audio || audio.state!=='running')return;
-    const osc=audio.createOscillator(),gain=audio.createGain(),t=audio.currentTime;
-    osc.type=type;
-    osc.frequency.setValueAtTime(freq,t);
-    osc.frequency.exponentialRampToValueAtTime(freq*1.45,t+seconds);
-    gain.gain.setValueAtTime(.038,t);
-    gain.gain.exponentialRampToValueAtTime(.0001,t+seconds);
-    osc.connect(gain).connect(audio.destination);
-    osc.start(); osc.stop(t+seconds);
+  // Short, band-limited cabinet transients. A bounded voice count also
+  // covers a full stack landing between two requestAnimationFrame calls.
+  function tone(hz, end, length, level, wave = 'sine', delay = 0) {
+    if (voices >= limit) return;
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    const t = audio.currentTime + delay;
+    osc.type = wave;
+    osc.frequency.setValueAtTime(hz, t);
+    osc.frequency.exponentialRampToValueAtTime(end, t + length);
+    gain.gain.setValueAtTime(.0001, t);
+    gain.gain.linearRampToValueAtTime(level, t + .002);
+    gain.gain.exponentialRampToValueAtTime(.0001, t + length);
+    osc.connect(gain).connect(bus);
+    voices++;
+    osc.onended = () => { voices--; osc.disconnect(); gain.disconnect(); };
+    osc.start(t);
+    osc.stop(t + length + .003);
   }
-  function sound(mask){
-    if(mask&16)ping(330,.65,'sawtooth');
-    if(mask&8)ping(950,.35,'triangle');
-    if(mask&4)ping(130,.09,'triangle');
-    if(mask&2)ping(1290,.15,'sine');
-    if(mask&1)ping(700,.075,'sine');
+  const pitches = [698, 880, 1175, 1568];
+  const sparkle = [1, 1.25, 1.5, 2, 2.5, 3];
+  function sound(mask) {
+    if (!mask || !audio || audio.state !== 'running') return;
+    const now = audio.currentTime;
+    if (mask & 16) {
+      limit = 48;
+      tone(186, 45, .48, .19, 'triangle');
+      tone(300, 2800, .42, .055, 'sawtooth');
+      [523, 659, 784, 1047, 1568].forEach((f,i) => {
+        tone(f, f*1.006, .93, .09, 'triangle', .025*i);
+        tone(f*2, f*2, .42, .035, 'sine', .13+.025*i);
+      });
+      limit = 36;
+    } else if (mask & 8) {
+      tone(820, 1640, .22, .10, 'triangle');
+      tone(1640, 1650, .28, .055, 'sine', .08);
+    }
+    if (mask & 1) {
+      tone(2450, 1770, .054, .075);
+      tone(1010, 1070, .19, .09, 'triangle', .018);
+      tone(3180, 3130, .09, .034, 'sine', .018);
+    }
+    if (mask & 2) {
+      if (now - lastWin > .24) run = 0;
+      lastWin = now;
+      const count = Math.min(6, Math.max(1, mask >>> 12));
+      const values = pitches.filter((_,i) => mask & (256 << i));
+      for (let i=0; i<count; i++) {
+        const f = values[i % values.length] || pitches[0];
+        const delay = .031*i;
+        tone(f, f*.994, .21, .075, 'sine', delay);
+        tone(2.71*f, 2.66*f, .082, .03, 'sine', delay);
+        if (run) {
+          const a = 660*sparkle[run % sparkle.length];
+          tone(a, a*1.01, .16, .056, 'triangle', delay+.012);
+        }
+        run++;
+      }
+    }
+    if (mask & 128) {
+      tone(3600, 125, .108, .066, 'sawtooth');
+      tone(240, 48, .16, .14, 'triangle', .023);
+      tone(1920, 1560, .19, .043, 'sine', .034);
+    } else if (mask & 4) tone(198, 78, .082, .093, 'triangle');
+    if (mask & 32) tone(1140, 480, .037, .055, 'square');
+    if (mask & 64) {
+      tone(1600, 520, .038, .066, 'triangle');
+      tone(560, 209, .065, .045, 'square', .008);
+    }
   }
   let pointer=null;
   function input(ev,kind){

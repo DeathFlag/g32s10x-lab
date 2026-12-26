@@ -33,6 +33,15 @@ foreach ($file in $files) {
 Write-Host "[PASS] embedded hygiene: $($files.Count) core files"
 & python "$app\tools\gen_font.py" --check
 if ($LASTEXITCODE) { throw 'Regenerate the UI font' }
+& python "$app\tools\gen_art.py" --check
+if ($LASTEXITCODE) { throw 'Regenerate the art atlas' }
+$cmake = Get-Content -LiteralPath (Join-Path $app '..\..\CMakeLists.txt') -Raw
+$list = [regex]::Match($cmake, 'add_lab_test\(cpr_game\s+([^)]*)\)').Groups[1].Value
+$cmakeSources = [regex]::Matches($list, '\$\{cpr\}/(cpr_\w+\.c)') | ForEach-Object { $_.Groups[1].Value }
+if (Compare-Object ($core | ForEach-Object { Split-Path $_ -Leaf }) $cmakeSources) {
+    throw 'cpr_game source list differs from src'
+}
+Write-Host "[PASS] CMake matches all $($core.Count) core sources"
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Push-Location -LiteralPath $temp
@@ -43,6 +52,15 @@ try {
             & clang @flags @arch -ffreestanding -fno-builtin -c @core
             if ($LASTEXITCODE) { throw "Freestanding compilation failed on $target" }
             Write-Host "[PASS] freestanding objects: $target"
+            $objects = (Get-ChildItem -Filter 'cpr_*.o').FullName
+            $total = (& llvm-size --totals @objects | Select-Object -Last 1).Trim() -split '\s+'
+            if ($LASTEXITCODE -or $total[-1] -ne '(TOTALS)') { throw 'Object size check failed' }
+            $rom = [int]$total[0] + [int]$total[1]
+            Write-Host "  $target object totals: text+data=$rom bytes, bss=$($total[2]) bytes (before linking)"
+            $imports = & llvm-nm --undefined-only @objects
+            if ($LASTEXITCODE -or ($imports -match '\bU (malloc|calloc|realloc|free|printf|sqrtf?|sinf?|cosf?|powf?)$')) {
+                throw 'Forbidden runtime dependency'
+            }
         }
         Invoke-CprTest 'cpr_physics' @("$src\cpr_math.c","$src\cpr_pusher.c")
         Invoke-CprTest 'cpr_game' $core

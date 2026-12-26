@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const local = name => fileURLToPath(new URL(name, import.meta.url));
@@ -40,7 +41,75 @@ const html=read('index.html').replace('/* CSS */',()=>read('style.css'))
   .replace('BASE64',()=>bytes.toString('base64')).replace('/* JS */',()=>read('app.js'));
 assert(!/<(?:script|link)[^>]+(?:src|href)=/i.test(html));
 assert.deepEqual(Buffer.from(html.match(/const embedded = "([^"]+)"/)[1],'base64'),bytes);
-new Function(read('app.js'));
+// Execute both embedded scripts with the real WASM and a deterministic
+// WebAudio scheduler double. No browser, network or speaker is required.
+const events = {}, voices = [], errors = [];
+let raf, status = {}, elapsed = 0, frames = 0, forced = 0, real = 0;
+const canvas = {
+  getContext: () => ({
+    createImageData: (w,h) => ({data:new Uint8ClampedArray(w*h*4)}),
+    putImageData(image) { assert.equal(image.data[3],255); frames++; }
+  }),
+  addEventListener() {}
+};
+function param() {
+  const p = {values:[]};
+  for (const op of ['setValueAtTime','linearRampToValueAtTime','exponentialRampToValueAtTime']) {
+    p[op] = (v,t) => {
+      assert(Number.isFinite(v) && v>0 && t>=elapsed);
+      p.values.push(v);
+    };
+  }
+  return p;
+}
+class AudioContext {
+  state = 'running';
+  destination = {};
+  get currentTime() { return elapsed; }
+  createGain() { return {gain:param(),connect(v){return v;},disconnect(){}}; }
+  createOscillator() {
+    return {frequency:param(),connect(v){return v;},disconnect(){},
+      start(t) { this.at=t; voices.push(this); },
+      stop(t) { assert(t>this.at && t-this.at<1); this.end=t; }};
+  }
+}
+const sandbox = vm.createContext({
+  console: {error(err){errors.push(err);}}, atob,btoa,performance:{now:()=>0},
+  window:{AudioContext},AudioContext,
+  document:{querySelector:s=>s==='canvas'?canvas:status},
+  localStorage:{getItem:()=>null,setItem(){}}, setInterval(){},
+  addEventListener:(event,handler)=>{events[event]=handler;},
+  requestAnimationFrame:cb=>{raf=cb;},
+  WebAssembly: {async instantiate(raw){
+    const {instance} = await WebAssembly.instantiate(raw);
+    const api=instance.exports;
+    return {instance:{exports:{...api,sounds(){
+      real=api.sounds();
+      return forced || real;
+    }}}};
+  }}
+});
+for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g))
+  await vm.runInContext(match[1], sandbox);
+assert.deepEqual(errors,[]);
+events.keydown({key:' ',preventDefault(){}});
+function play(mask) {
+  forced=mask;
+  elapsed+=.017;
+  raf(elapsed*1000);
+  const notes=voices.splice(0);
+  for(const v of notes) v.onended();
+  return notes;
+}
+assert.equal(play(0).length,3);
+assert(real & 1);
+const coins = [0,1,2,3].map(k=>play(2 | (256<<k) | 4096)[0].frequency.values[0]);
+assert.equal(new Set(coins).size,4);
+assert(new Set(play(2 | 256 | (6<<12)).map(v=>v.at)).size>=6);
+for (const [mask,min] of [[32,1],[64,2],[128,3],[16,12]])
+  assert(play(mask).length>=min);
+assert.equal(frames,10);
+console.log('HTML PASS: inline startup and frames, WebAudio schedules for drop, values, streak, reels, wheel, crit and JP');
 fs.writeFileSync(local('play.html'),html);
 console.log('WASM PASS: 0 imports, input, modes, RGB565, save '+n+' bytes');
 console.log('wasm '+bytes.length+' bytes, play.html '+Buffer.byteLength(html)+' bytes');

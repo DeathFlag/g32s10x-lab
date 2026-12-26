@@ -16,7 +16,18 @@ enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
 enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
 enum { ATK, DISCOUNT, CRIT, POWER, VENOM, LUCK, BARRIER, VALUE, HUNT, AFFIXES };
 enum { DOWN, MOVE, UP };
-enum { S_DROP = 1, S_WIN = 2, S_HIT = 4, S_PRIZE = 8, S_JP = 16 };
+enum {
+    S_DROP = 1,
+    S_WIN = 2,
+    S_HIT = 4,
+    S_PRIZE = 8,
+    S_JP = 16,
+    S_REEL = 32,
+    S_TICK = 64,
+    S_CRIT = 128,
+    S_COIN = 256,
+    S_COUNT = 4096
+};
 enum {
     AUTO,
     MOTOR,
@@ -65,14 +76,20 @@ typedef struct {
     int paid, record;
 } Machine;
 typedef struct {
-    int id, x, y, amount, life, critical, ultimate;
+    int id, target, amount, life, critical, ultimate, cell;
 } Effect;
 typedef struct {
-    int paused, held, drag, repeat, shake, tab, slide, page, selected, position, item, branch, target;
+    int paused, held, drag, repeat, shake, tab, slide, page, selected, position, item, branch,
+        target;
     int banner, sound, shock, flashing;
     const char *notice;
     Effect fx[24];
-    int next;
+    struct {
+        int x, id[2], life;
+    } flights[CPR_MAX];
+    int next, flight, recipient;
+    int hit[HEROES], heal[HEROES], healed[HEROES], enemy_hit[MONSTERS];
+    int quake_total, rail_total, new_gear;
 } Interface;
 typedef struct {
     Pusher table;
@@ -83,14 +100,10 @@ typedef struct {
     uint32_t rng, frame;
 } Game;
 extern Game cpr;
-extern const char *const hero_names[HEROES],
-    *const skills[HEROES], *const backgrounds[6],
-                               *const traits[6], *const affixes[AFFIXES],
-                                                     *const towns[BUILDINGS],
-                                                         *const passives[BUILDINGS],
-                                                             *const talents[NODES],
-                                                                 *const bosses[9], *const regions[5],
-                                                                                       *const prizes[8];
+extern const char *const hero_names[HEROES], *const skills[HEROES];
+extern const char *const backgrounds[6], *const traits[6], *const affixes[AFFIXES];
+extern const char *const towns[BUILDINGS], *const passives[BUILDINGS], *const talents[NODES];
+extern const char *const bosses[9], *const regions[5], *const prizes[8];
 extern const int rarity[HEROES], multipliers[4];
 int cpr_roll(int n);
 void cpr_gain(int *value, int n);
@@ -106,6 +119,7 @@ int cpr_wage(int id);
 int cpr_drop(int grade);
 int cpr_equip(int id, int item);
 int cpr_best(int id);
+unsigned cpr_hints(void);
 int cpr_forge(int item, int action);
 int cpr_study(int node);
 int cpr_build(int town);
