@@ -9,7 +9,7 @@ try {
     $flags = @("--target=wasm32","-std=c11","-O3","-ffreestanding","-nostdlib","-fno-builtin",
                "-Wall","-Wextra","-Werror","-I$src","-I$PSScriptRoot\wasm_include",
                "-Wl,--no-entry","-Wl,--export-memory","-Wl,--strip-all",
-               "-Wl,--initial-memory=2097152","-Wl,--max-memory=2097152")
+               "-Wl,--initial-memory=3145728","-Wl,--max-memory=3145728")
     & clang @flags @exports @core "$PSScriptRoot\wasm_shim.c" -o $wasm
     if ($LASTEXITCODE) { throw "wasm32 compilation failed" }
     & node "$PSScriptRoot\make_play.mjs" $wasm

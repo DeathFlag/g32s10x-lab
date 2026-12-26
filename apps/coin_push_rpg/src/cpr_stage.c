@@ -465,8 +465,7 @@ void cpr_stage(void) {
     if (U.shock > 32) {
         for (int i = 0; i < 6; i++) {
             int a = ((90 - U.shock) * 16 + i * 105) % 640 - 126;
-            line(a, 246, a + 95, 35, 6, PEACH);
-            line(a + 3, 246, a + 98, 35, 3, 0xffec87);
+            cpr_beam(a, 1);
         }
     }
     if (P.mode != ARCADE)

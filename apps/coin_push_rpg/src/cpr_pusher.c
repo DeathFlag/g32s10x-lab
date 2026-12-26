@@ -31,9 +31,19 @@ void cpr_shake(Pusher *p) {
     }
 }
 
-// Cell diameter >= largest contact distance. Rebuild between projection passes.
-enum { GRID = 10 };
-static int cell(float v) { return cpr_limit((int)(v / 41), 0, GRID - 1); }
+// A one-cell sentinel border allows all nine buckets to be walked in
+// fixed order, including near the rails. Cell side exceeds two giant radii.
+enum { GRID = 10, PITCH = GRID + 2 };
+static inline int cell(float v) {
+    int i = (int)v / 41;
+    return i < 0 ? 0 : i >= GRID ? GRID - 1 : i;
+}
+static inline int bucket(const Coin *c) {
+    return (cell(c->y) + 1) * PITCH + cell(c->x) + 1;
+}
+static inline float clamp(float x, float lo, float hi) {
+    return x < lo ? lo : x > hi ? hi : x;
+}
 static void walls(Coin *a, int rail, float face) {
     float r = a->radius, stop = r + (a->z < CPR_SHELF - .01f ? face : 0);
     if (a->y < stop) {
@@ -55,10 +65,10 @@ static void walls(Coin *a, int rail, float face) {
     }
 }
 
-static void contact(Coin *a, Coin *b, int pass) {
+static inline int contact(Coin *a, Coin *b, int pass) {
     float dx = a->x - b->x, dy = a->y - b->y, d2 = dx * dx + dy * dy, r = a->radius + b->radius;
     if (d2 >= r * r)
-        return;
+        return 0;
     if (a->z < b->z) {
         Coin *t = a;
         a = b;
@@ -70,32 +80,46 @@ static void contact(Coin *a, Coin *b, int pass) {
     // A landing can rest on the lower face. An eccentric load slides off.
     if (penetration <= 2.55f) {
         if (penetration < -.08f)
-            return;
+            return 0;
+        int changed = penetration > 0 || a->vz < b->vz;
         if (penetration > 0)
             a->z += penetration;
         if (a->vz < b->vz)
             a->vz = b->vz;
         if (pass == 0) {
-            float height = cpr_clip((a->z - 6) * .004f, 0, .19f);
+            float height = clamp((a->z - 6) * .004f, 0, .19f);
             if (d2 > r * r * .16f) {
                 a->vx += dx * .014f;
                 a->vy += dy * .014f + .06f + height;
             } else {
                 a->vx += (b->vx - a->vx) * .22f;
                 a->vy += (b->vy - a->vy) * .22f;
-                a->vy += height * cpr_clip(b->vy, 0, 3);
+                a->vy += height * clamp(b->vy, 0, 3);
             }
         }
-        return;
+        return changed;
     }
     if (d2 < .0001f) {
         dx = .01f;
         dy = 0;
         d2 = .0001f;
     }
-    float d = cpr_root(d2), wa = b->mass / (a->mass + b->mass), wb = 1 - wa;
+    // Only two masses are produced by cpr_add. Constant ratios remove a
+    // floating-point divide for every contact, including mixed pairs.
+    float wa = a->mass == b->mass ? .5f : a->mass > b->mass ? 1.f / 4.4f : 3.4f / 4.4f;
+    float wb = 1 - wa;
+#if defined(__riscv) && defined(__riscv_flen) && __riscv_flen >= 32
+    // RV32F has a correctly rounded square root. No libm call or allocation.
+    float d;
+    __asm__("fsqrt.s %0, %1" : "=f"(d) : "f"(d2));
+    float inv = 1.f / d;
+    dx *= inv;
+    dy *= inv;
+#else
+    float d = cpr_root(d2);
     dx /= d;
     dy /= d;
+#endif
     float sep = r - d;
     a->x += dx * sep * wa;
     a->y += dy * sep * wa;
@@ -109,24 +133,34 @@ static void contact(Coin *a, Coin *b, int pass) {
         b->vx -= dx * impulse * wb;
         b->vy -= dy * impulse * wb;
     }
+    return 1;
 }
-static void solve(Pusher *p, float face, int pass) {
-    int head[GRID * GRID], next[CPR_MAX];
-    for (int i = 0; i < GRID * GRID; i++)
-        head[i] = -1;
-    for (int i = 0; i < p->count; i++) {
-        Coin *a = p->coins + i;
-        int cx = cell(a->x), cy = cell(a->y);
-        for (int y = cy ? cy - 1 : 0; y <= cy + 1 && y < GRID; y++)
-            for (int x = cx ? cx - 1 : 0; x <= cx + 1 && x < GRID; x++)
-                for (int j = head[y * GRID + x]; j >= 0; j = next[j])
-                    contact(a, p->coins + j, pass);
-        int k = cell(a->y) * GRID + cell(a->x);
-        next[i] = head[k];
-        head[k] = i;
+static int solve(Pusher *p, float face, int pass) {
+    int changed = 0;
+    // Zero is the end of a chain. Keep only one byte per slot and leave the
+    // outer rows/columns empty. No memset of the per-coin links is needed.
+    _Static_assert(CPR_MAX < 256, "bucket indices must fit in a byte");
+    uint8_t head[PITCH * PITCH] = {0}, next[CPR_MAX + 1];
+    for (int i = 0; i < p->count; ++i) {
+        Coin *a = &p->coins[i];
+        int k = bucket(a);
+        float x = a->x, y = a->y;
+        for (int r = k - PITCH; r <= k + PITCH; r += PITCH) {
+            for (int u = r - 1; u <= r + 1; ++u)
+                for (int j = head[u]; j; j = next[j])
+                    changed |= contact(a, &p->coins[j - 1], pass);
+        }
+        if (x != a->x || y != a->y)
+            k = bucket(a);
+        next[i + 1] = head[k];
+        head[k] = (uint8_t)(i + 1);
     }
-    for (int i = 0; i < p->count; i++)
-        walls(&p->coins[i], p->rail, face);
+    // Integration already resolved walls. Once no position or supporting
+    // velocity changes, another projection would repeat the same queries.
+    if (changed)
+        for (int i = 0; i < p->count; i++)
+            walls(&p->coins[i], p->rail, face);
+    return changed;
 }
 
 // One 60 Hz frame. The rear scraper holds coins on the return stroke.
@@ -152,9 +186,9 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
             }
             if (!upper && a->y < face + a->radius && a->z < CPR_SHELF && a->vy < delta && delta > 0)
                 a->vy = delta;
-            a->vx = cpr_clip(a->vx, -6, 6);
-            a->vy = cpr_clip(a->vy, -6, 6);
-            a->vz = cpr_clip(a->vz - .29f, -4, 5);
+            a->vx = clamp(a->vx, -6, 6);
+            a->vy = clamp(a->vy, -6, 6);
+            a->vz = clamp(a->vz - .29f, -4, 5);
             a->x += a->vx * .5f;
             a->y += a->vy * .5f;
             a->z += a->vz * .5f;
@@ -166,7 +200,8 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
             walls(a, p->rail, face);
         }
         for (int pass = 0; pass < 4; pass++)
-            solve(p, face, pass);
+            if (!solve(p, face, pass))
+                break;
         for (int i = p->count - 1; i >= 0; i--) {
             Coin *a = p->coins + i;
             if (a->x < 0 || a->x > CPR_WIDTH)

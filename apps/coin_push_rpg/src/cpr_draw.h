@@ -40,6 +40,8 @@ void coin_icon(int x, int y, int r, int kind, int spin);
 enum { DECK_TOP = 315, DECK_END = 677 };
 int cpr_wall(int y);
 void cpr_landscape(int scene);
+void cpr_panel(void (*paint)(void));
+void cpr_beam(int x, int upper);
 void cpr_sprite(int index, int x, int y, int scale, int flash);
 void cpr_token(int index, int x, int y, int sweep, int clip);
 void cpr_pay_lights(void);

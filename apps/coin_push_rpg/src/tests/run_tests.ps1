@@ -64,6 +64,39 @@ try {
         }
         Invoke-CprTest 'cpr_physics' @("$src\cpr_math.c","$src\cpr_pusher.c")
         Invoke-CprTest 'cpr_game' $core
+        # Supply only the missing SDK declarations in a disposable include tree.
+        # Compile against the actual graphics565 headers and exercise the AIE path.
+        New-Item -ItemType Directory -Path os | Out-Null
+        foreach ($header in 'fb','board_sfc','im_error','im_log','im_sfc_device','im_sfc_nand',
+                 'os/os','board_lcd','board_pins','board_touch','fb_dpu','im_input','im_time',
+                 'im_touch','lcd_tft050_v30a05t','im_shell') {
+            Set-Content -LiteralPath "$header.h" -Encoding Ascii -Value '#include "board_mock.h"'
+        }
+        $libs = (Resolve-Path "$app\..\..\libs").Path
+        $flags += @("-I$temp","-I$PSScriptRoot","-I$libs\graphics\include",
+                    "-I$libs\image_accel\tests\host","-I$libs\image_accel\tests\host\sim_include",
+                    '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1',
+                    '-D__riscv_xingenicaie=1','-D__RISCV_FEATURE_AIE_BITS=128')
+        Invoke-CprTest 'cpr_board' $core
+        & python -B "$PSScriptRoot\test_board_tools.py" frames.txt
+        if ($LASTEXITCODE) { throw 'Board tooling regression failed' }
+
+        # Compile the board units separately for RV32. The SDK is simulated.
+        @'
+#include <stddef.h>
+void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
+int memcmp(const void *, const void *, size_t);
+int strcmp(const char *, const char *);
+char *strchr(const char *, int);
+'@ | Set-Content -LiteralPath string.h -Encoding Ascii
+        @'
+#include <stddef.h>
+void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
+'@ | Set-Content -LiteralPath stdlib.h -Encoding Ascii
+        & clang @flags @arch -ffreestanding -fno-builtin -c "$app\main.c" "$app\cpr_display.c" "$app\cpr_nand_store.c" "$src\cpr_draw.c"
+        if ($LASTEXITCODE) { throw 'RV32 board compilation with mock SDK failed' }
+        Write-Host '[PASS] RV32 board objects with mock SDK and graphics565 headers'
     } finally { Pop-Location }
 } finally {
     if (Test-Path -LiteralPath $temp) {
