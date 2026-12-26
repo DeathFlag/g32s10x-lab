@@ -2,6 +2,7 @@
  * Include them here to step the actual worker deterministically without threads. */
 #include "check.h"
 #include <limits.h>
+#include <time.h>
 #include <stdarg.h>
 #include "../../cpr_nand_store.c"
 #include "../../cpr_display.c"
@@ -387,15 +388,16 @@ static void test_frame_budget(void)
     ++cpr.m.lanes[0];
     ++cpr.m.arcade_spins;
     unsigned mask = HUD_BOTTOM | HUD_REWARDS | HUD_STATUS | HUD_FUNDS | HUD_TICKET;
-    // The open arcade bed owns both bottom tile bands every frame.
-    unsigned bed = HUD_BOTTOM | HUD_REWARDS;
-    CHECK((cpr_render_cached(s_land_fb) & mask) == (bed | HUD_TICKET | HUD_STATUS));
+    // The open bed has no reward boxes or adventure controls.
+    CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_TICKET | HUD_STATUS));
     ++cpr.m.bank;
-    CHECK((cpr_render_cached(s_land_fb) & (HUD_MAG | mask)) == (bed | HUD_MAG));
+    CHECK((cpr_render_cached(s_land_fb) & (HUD_MAG | mask)) == HUD_MAG);
     cpr_game_key('v');
-    CHECK((cpr_render_cached(s_land_fb) & mask) == (bed | HUD_FUNDS));
+    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_FUNDS);
     ++cpr.m.pools[1];
-    CHECK(cpr_render_cached(s_land_fb) & HUD_PARTY);
+    CHECK((cpr_render_cached(s_land_fb) & HUD_PARTY) == (HUD_CARD0 << 1));
+    cpr.frame += 6;
+    CHECK((cpr_render_cached(s_land_fb) & HUD_PARTY) == (HUD_CARD0 | (HUD_CARD0 << 1)));
     cpr.table.rail = 60;
     CHECK(cpr_render_cached(s_land_fb) & HUD_BAG);
 }
@@ -416,18 +418,23 @@ static void test_left_hud(void)
         CHECK((cpr_render_cached(s_land_fb) & mask) == card);
         for (int y = 0; y < CPR_H; y += TILE) {
             int top = PARTY_Y + CARD_H * i;
-            int end = i == PARTY-1 ? TICKET_Y : top + CARD_H;
-            CHECK(tile_changed(0, y, card) == (y < end && y + TILE > top));
+            int end = top + CARD_H;
+            CHECK((cpr_tiles.row[y / TILE] & 1) == (y < end && y + TILE > top));
         }
     }
     ++cpr.m.issued;
     CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_TICKET);
-    CHECK(!tile_changed(0, 352, HUD_TICKET) && tile_changed(0, 368, HUD_TICKET));
+    CHECK(!(cpr_tiles.row[368/TILE] & 1) && (cpr_tiles.row[384/TILE] & 1));
     cpr.ui.pulse[4] = 18;
     CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_CARD0 << 4));
     cpr_game_render(screen, CPR_W);
     for (int y = 0; y < CPR_H; ++y)
-        CHECK(!memcmp(screen + y * CPR_W, s_land_fb + y * CPR_LAND_STRIDE, CPR_W * 2));
+        for (int x = 0; x < CPR_W; ++x) {
+            if (screen[y*CPR_W+x] != s_land_fb[y*CPR_LAND_STRIDE+x])
+                fprintf(stderr, "card pixel %d,%d expected %04x got %04x\n", x, y,
+                        screen[y*CPR_W+x], s_land_fb[y*CPR_LAND_STRIDE+x]);
+            CHECK(screen[y*CPR_W+x] == s_land_fb[y*CPR_LAND_STRIDE+x]);
+        }
 }
 
 static void test_page_reuse(void)
@@ -669,6 +676,155 @@ static void test_board(void)
     wire = NULL;
 }
 
+static void test_die_atlas(void)
+{
+    /* Populate more keys than the board atlas, including clipped cells,
+     * negative depth offsets and overlapping contact shadows. The odd
+     * reference stride selects scalar edges even in the AIE executable. */
+    for (int mode = 0; mode < 3; ++mode) {
+        cpr_game_init(2107);
+        if (mode)
+            cpr_mode(ARCADE, 0);
+        if (mode == 2)
+            M.view = 24;
+        D.count = 0;
+        for (int i = 0; i < CPR_MAX; ++i) {
+            int x = (i * 137) % 361, y = 38 + 36 * (1 + i % 9);
+            CHECK(cpr_add(&D, mode ? GOLD : i % 3, 1, x, y, i % 4 * 11));
+        }
+        for (int j = 0; j < 6; ++j) {
+            for (int i = 0; i < CPR_MAX; ++i) {
+                Coin *a = D.coins + i;
+                a->tilt = (i / 9 + j * 13) % 46;
+                if (i % 31 == 0)
+                    a->tilt = 68;
+                a->spin = (i + j) * 21;
+            }
+            cpr_game_render(padded + 1, CPR_W + 1);
+            CHECK(cpr_instances == CPR_MAX && !cpr_errors);
+            cpr_render_cached(s_land_fb);
+            CHECK(!cpr_die_triangles && cpr_instances == CPR_MAX);
+            for (int y = 0; y < CPR_H; ++y)
+                CHECK(!memcmp(padded + 1 + y * (CPR_W + 1),
+                              s_land_fb + y * CPR_LAND_STRIDE, CPR_W * 2));
+        }
+    }
+}
+
+/* Run the real two-tick path, including a late waterfall and lip spill,
+ * instead of timing a frozen board. Record references before replay so
+ * full rendering cannot invalidate the retained framebuffer mid-test. */
+static void live_benchmark(void)
+{
+    enum { FRAMES = 120, INTERVAL = 8, TILES = CPR_BANDS * (CPR_LAND_STRIDE / TILE) };
+    static uint16_t expected[FRAMES / INTERVAL][CPR_H * CPR_W];
+    _Alignas(64) static uint16_t pages[3][480 * 854];
+    static const char *names[] = {"normal", "cruise", "sim", "jp_burst", "boss+wheel+JP"};
+    for (int scene = 0; scene < 5; ++scene) {
+        cpr_game_init(2107);
+        if (scene == 2 || scene == 3)
+            cpr_mode(ARCADE, 0);
+        if (scene == 3) {
+            M.pools[3] = 15000;
+            force_jp();
+        }
+        if (scene == 4) {
+            P.cleared = 25;
+            P.talent[ROSTER] = 3;
+            for (int i = 0; i < PARTY; ++i) {
+                P.team[i] = i;
+                P.hero[i].star = 1;
+                P.hero[i].hp = P.hero[i].shield = 50;
+            }
+            cpr_mode(CHALLENGE, 3);
+            force_jp();
+        }
+        M.automatic = scene != 0;
+        int warm = scene == 3 ? 625 : scene == 1 ? 730 : scene == 2 ? 160 : 0;
+        for (int i = 0; i < warm; ++i)
+            cpr_game_tick();
+        if (scene >= 3)
+            while (D.count < CPR_MAX) {
+                int k = D.count;
+                CHECK(cpr_add(&D, GOLD, 1, 30 + (k % 11) * 30, 160 + k % 7 * 25, 50 + k % 70));
+            }
+        static Game start;
+        start = cpr;
+        for (int i = 0; i < FRAMES; ++i) {
+            cpr_game_tick();
+            cpr_game_tick();
+            if (i % INTERVAL == 0)
+                cpr_game_render(expected[i / INTERVAL], CPR_W);
+        }
+        static Game finish;
+        finish = cpr;
+        cpr = start;
+        cpr_display_discard();
+        cpr_render_cached(s_land_fb);
+        int count = 0, instances = 0, tris = 0, baked = 0, tiles = 0, full = 0, peak = 0;
+        clock_t logic = 0, draw = 0, rot = 0;
+        for (int i = 0; i < FRAMES; ++i) {
+            unsigned angle = i < FRAMES / 2 ? 90 : 270;
+            CHECK(!cpr_display_set_rotation(angle));
+            uint16_t *page = pages[i % 3];
+            clock_t a = clock();
+            cpr_game_tick();
+            cpr_game_tick();
+            clock_t b = clock();
+            unsigned hud = cpr_render_cached(s_land_fb);
+            clock_t c = clock();
+            cpr_display_update(page, CPR_H, s_land_fb, hud);
+            rot += clock() - c;
+            draw += c - b;
+            logic += b - a;
+            count += D.count;
+            instances += cpr_instances;
+            tris += cpr_triangles;
+            baked += cpr_die_triangles;
+            if (peak < cpr_triangles)
+                peak = cpr_triangles;
+            if (hud == HUD_ALL) {
+                tiles += TILES;
+                ++full;
+            } else {
+                for (int j = 0; j < CPR_BANDS; ++j)
+                    tiles += __builtin_popcountll(cpr_tiles.row[j]);
+            }
+            if (scene == 3) {
+                int deck = 0;
+                for (int j = 0; j < D.count; ++j)
+                    deck += D.coins[j].state != STATE_DROPPING && D.coins[j].z <= 120;
+                CHECK(cpr_instances >= deck);
+            }
+            if (i % INTERVAL)
+                continue;
+            const uint16_t *ref = expected[i / INTERVAL];
+            for (int y = 0; y < CPR_H; ++y)
+                for (int x = 0; x < CPR_W; ++x) {
+                    int panel = angle == 90 ? x * CPR_H + CPR_H - 1 - y : (CPR_W - 1 - x) * CPR_H + y;
+                    uint16_t pixel = ref[y * CPR_W + x];
+                    if (s_land_fb[y * CPR_LAND_STRIDE + x] != pixel || page[panel] != pixel) {
+                        fprintf(stderr, "%s frame %d at %d,%d: ref=%04x cached=%04x panel=%04x mask=%x\n",
+                                names[scene], i, x, y, pixel, s_land_fb[y*CPR_LAND_STRIDE+x], page[panel], hud);
+                        exit(1);
+                    }
+                }
+        }
+        CHECK(!memcmp(&cpr, &finish, sizeof cpr) && !cpr_errors);
+        CHECK(full < FRAMES / 10 && tiles < FRAMES * TILES * 3 / 4);
+        if (scene == 3)
+            CHECK(instances * 10 > count * 9 && tris + baked < FRAMES * 1800);
+        double us = 1e6 / (FRAMES * CLOCKS_PER_SEC);
+        printf("host %s (%d start): 2 ticks %.0f us, cached draw %.0f us, rotate %.0f us, "
+               "instances %.1f%%, mean live/bake tris %d/%d, peak live %d, dirty %.1f%%\n",
+               names[scene], start.table.count, logic * us, draw * us, rot * us,
+               100. * instances / count, tris / FRAMES, baked / FRAMES, peak,
+               100. * tiles / (FRAMES * TILES));
+    }
+    cpr_display_discard();
+    CHECK(!cpr_display_set_rotation(90));
+}
+
 int main(void)
 {
     test_legacy();
@@ -678,6 +834,8 @@ int main(void)
     test_left_hud();
     test_shields();
     test_page_reuse();
+    test_die_atlas();
+    live_benchmark();
     printf("cpr_board PASS: %u assertions, v1/v2 rejection, v3 A/B power cuts, GT911 90/270, stride, RLE\n", checks);
     return 0;
 }

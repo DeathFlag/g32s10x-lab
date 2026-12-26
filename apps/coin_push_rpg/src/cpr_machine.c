@@ -151,6 +151,8 @@ static void left(void) {
     if (P.mode == ARCADE) {
         const char *title[] = {"JP1", "JP2", "JP3", "ALL"};
         for (int i = 0; i < 4; i++) {
+            if (!(cpr_paint & (HUD_CARD0 << i)))
+                continue;
             int y = 53 + 57 * i, hot = (U.prize_time && i == M.lamp) || (i == 3 && U.shock);
             Color c = i == 3 ? 0xe859ff : 0xffac25;
             plate(5, y, 149, 47, 14, hot ? WHITE : 0xccc8ea, 0x403a54);
@@ -168,6 +170,8 @@ static void left(void) {
         return;
     }
     for (int i = 0; i < PARTY; i++) {
+        if (!(cpr_paint & (HUD_CARD0 << i)))
+            continue;
         int id = P.team[i], y = PARTY_Y + i * CARD_H;
         if (id == HEROES) {
             plate(8, y + 7, 116, 32, 9, 0x935e40, 0x4a2e32);
@@ -175,6 +179,8 @@ static void left(void) {
             continue;
         }
         Hero *h = &P.hero[id];
+        if (!h->hp)
+            cpr_portrait_base(10, y + 6);
         Color rim = U.hit[id] ? 0xff5644 : quality[rarity[id]];
         plate(18, y + 2, 114, 43, 10, 0xb87744, 0x713e2b);
         line(48, y + 21, 125, y + 20, 1, 0xd88544);
@@ -334,15 +340,7 @@ static void inventory(void) {
 }
 static void award_screen(int y) {
     static const char *titles[] = {"COIN", "TOWER", "JP1", "JP2", "JP3", "ALL", "CHASE", "DROP"};
-    for (int j = -54; j <= 54; j++)
-        for (int x = 0; x <= 88; x++) {
-            int v = j < 0 ? -j : j;
-            int t = x > v ? (8 * v / (x + 1)) : (8 * x / (v + 1));
-            Color c = t & 1 ? 0x8e1632 : 0x541525;
-            rect(427 + x, y + j, 1, 1, c);
-            if (x)
-                rect(427 - x, y + j, 1, 1, c);
-        }
+    cpr_rays(y);
     caption(427, y - 52, titles[M.award], 0xffea9d, 2, 32);
     char buf[12];
     caption(427, y - 16, decimal(buf, M.award_total), AMBER, 2, 32);
@@ -378,16 +376,19 @@ void cpr_reels(void) {
         return;
     for (int i = 0; i < 8; i++) {
         Screen p = screen_at(vec(22.5f + 45*i, 18, CPR_LANE_Z));
+        cpr_overlay(p.x - 13, p.y - 12, 27, 25);
         oval(p.x, p.y, 13, 12, M.collection & (1 << i) ? AMBER : INK);
         emblem(p.x, p.y, i);
     }
     int y = screen_at(vec(180, 22, 221)).y;
     if (M.arcade_spins && y > 91) {
         char buf[12];
+        cpr_overlay(380, y - 84, 94, 18);
         caption(427, y - 83, decimal(buf, M.arcade_spins), AMBER, 1, 32);
     }
     if (y + 50 < VIEW_Y)
         return;
+    cpr_overlay(332, y - 56, 191, 115);
     if (!M.spinning && !M.line_time && (M.display_time || M.payout_queue)) {
         award_screen(y);
         return;
@@ -510,10 +511,12 @@ static void impacts(void) {
                 int normal = cpr_limit(p.x - 31, 615, 625);
                 x = k ? cpr_limit(p.x + 22, normal + 57, 683) : normal;
             }
+            cpr_overlay(x - 38, y - 1, 76, 34);
             caption(x, y, value, k ? 0xff7329 : 0xfffaff, k ? 2 : 1, cpr_limit(t * 4, 1, 32));
         }
     if (M.combo_time) {
         char buf[12];
+        cpr_overlay(532, 37, 94, 45);
         caption(579, 38, decimal(buf, M.combo), 0xffc335, M.combo < 1000 ? 2 : 1, 32);
         caption(579, 65, "COMBO", AMBER, 1, 32);
     }
@@ -523,6 +526,7 @@ void cpr_machine(void) {
         return;
     if (P.mode != ARCADE && (M.trigger_lock || M.loaded < MAG || P.gold < multipliers[M.multi])) {
         int supply = !M.trigger_lock && M.loaded && P.gold >= multipliers[M.multi];
+        cpr_overlay(404, 9, 46, 35);
         tint(404, 9, 46, 35, 0x36162a, 16);
         if (supply) {
             coin(427, 22, 10, AMBER);
@@ -538,20 +542,36 @@ void cpr_machine(void) {
             M.trigger_lock ? duration : 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE], ICE);
     }
     Screen g = screen_at(vec(cpr_gate(&D), 32, CPR_GATE_Z));
+    cpr_overlay(g.x - 24, g.y - 17, 48, 31);
     caption(g.x, g.y - 16, "BONUS", U.flash_gate ? WHITE : AMBER, 1, 32);
     caption(g.x, g.y - 3, "SPIN", WHITE, 1, 32);
     if (P.mode != ARCADE) {
         impacts();
         if (M.wheel && (!U.banner || U.notice == prizes[WHEEL])) {
+            cpr_overlay(677, 371, 158, 32);
             plate(677, 371, 158, 29, 10, AMBER, 0x541e32);
             center(756, 377, prizes[wheel_slot()], WHITE);
         }
     }
-    magazine();
-    left();
-    ticket_dispenser();
-    funds();
-    right();
-    inventory();
-    rewards();
+    if (U.banner && U.notice && !U.shock && U.notice != prizes[WHEEL]) {
+        if (P.mode == ARCADE)
+            cpr_overlay(0, 303, 203, 28);
+        else
+            cpr_overlay(614, 370, 240, 28);
+    }
+    cpr_widgets();
+    if (cpr_paint & HUD_MAG)
+        magazine();
+    if (cpr_paint & HUD_PARTY)
+        left();
+    if (cpr_paint & HUD_TICKET)
+        ticket_dispenser();
+    if (cpr_paint & HUD_FUNDS)
+        funds();
+    if (cpr_paint & HUD_STATUS)
+        right();
+    if (cpr_paint & HUD_BAG)
+        inventory();
+    if (cpr_paint & HUD_REWARDS)
+        rewards();
 }

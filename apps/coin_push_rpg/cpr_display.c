@@ -25,7 +25,7 @@ typedef aie_vuint16_t Vec8 __attribute__((aligned(16), may_alias));
 #endif
 
 #define CPR_GT9XX_TRACKS 16U /* GT9xx contact IDs are four bits. */
-enum { TILE = 16 };
+enum { TILE = CPR_TILE };
 _Static_assert(CPR_PANEL_W == CPR_H && CPR_PANEL_H == CPR_W && CPR_H % TILE == 0,
                "TFT050 must be the transpose of the landscape canvas");
 
@@ -45,7 +45,11 @@ static unsigned s_rotation = 90;
 enum { TIMINGS = CPR_DISPLAY_HISTORY + 2 };
 static struct { uint32_t rot, logic; bool jp; } s_times[TIMINGS];
 static uint32_t s_enqueued;
-static struct { uint16_t *dst; uint32_t stride; unsigned pending; } s_planes[3];
+static struct {
+    uint16_t *dst;
+    uint32_t stride;
+    CprTiles pending;
+} s_planes[3];
 
 uint64_t cpr_now_us(void)
 {
@@ -206,36 +210,14 @@ static inline void store_row(uint16_t *d, const uint16_t *s)
     }
 }
 
-static inline bool tile_changed(int x, int y, unsigned hud)
-{
-    if (x + TILE > MACHINE_LEFT && x < MACHINE_RIGHT)
-        return true;
-    if (x < MACHINE_LEFT) {
-        if (y < PARTY_Y && (hud & HUD_MAG))
-            return true;
-        if (y + TILE > TICKET_Y && (hud & HUD_TICKET))
-            return true;
-        if (hud & (cpr_card_at(y) | cpr_card_at(y + TILE - 1)))
-            return true;
-        if (y + TILE > 400 && (hud & HUD_BOTTOM))
-            return true;
-        // Heroes and shields extend beyond their nameplates.
-        return (hud & HUD_SIDES) && x + TILE > 96;
-    }
-    if (y < 104 && (hud & (HUD_TOP | HUD_FUNDS)))
-        return true;
-    if (y + TILE > 384 && (hud & HUD_BAG))
-        return true;
-    return (hud & HUD_SIDES) != 0;
-}
-
 static void rotate_tiles(uint16_t *restrict dst, uint32_t stride,
-                         const uint16_t *restrict land, unsigned hud)
+                         const uint16_t *restrict land, const CprTiles *tiles)
 {
     const bool cw = s_rotation == 90;
     /* Keep one 16-row panel band (15 KiB at native pitch) hot. Consecutive
      * tiles finish both halves of each 64-byte destination cache line. */
     for (int x = 0; x < CPR_W; x += TILE) {
+        uint64_t column = 1ULL << (x / TILE);
         int rows = CPR_W - x < TILE ? CPR_W - x : TILE;
         int py = cw ? x : CPR_W - 1 - x;
         int step = cw ? (int)stride : -(int)stride;
@@ -245,7 +227,7 @@ static void rotate_tiles(uint16_t *restrict dst, uint32_t stride,
         int dy = cw ? -CPR_LAND_STRIDE : CPR_LAND_STRIDE;
 #endif
         for (int y = 0; y < CPR_H; y += TILE) {
-            if (hud != HUD_ALL && !tile_changed(x, y, hud))
+            if (tiles && !(tiles->row[y / TILE] & column))
                 continue;
             int px = cw ? CPR_H - TILE - y : y;
             const uint16_t *src = land + y * CPR_LAND_STRIDE + x;
@@ -279,30 +261,35 @@ static void rotate_tiles(uint16_t *restrict dst, uint32_t stride,
     }
 }
 
-/* HUD changes accumulate separately for each physical page, including
- * pages that the presenter has not yet retired. Never write a leased-out page. */
+/* Each page accumulates the union of all erased and newly painted tiles
+ * since its own last presentation. Never touch a leased-out framebuffer. */
 void cpr_display_update(uint16_t *dst, uint32_t stride, const uint16_t *land, unsigned hud)
 {
     unsigned index = 3;
     for (unsigned i = 0; i < 3; ++i) {
-        if (s_planes[i].dst == dst && s_planes[i].stride == stride)
+        if (s_planes[i].dst == dst && s_planes[i].stride == stride) {
             index = i;
-        else {
-            s_planes[i].pending |= hud;
-            if (index == 3 && !s_planes[i].dst)
-                index = i;
+            break;
         }
+        if (!s_planes[i].dst)
+            index = i;
     }
     if (index == 3)
         index = 0;
-    if (s_planes[index].dst != dst || s_planes[index].stride != stride)
-        hud = HUD_ALL;
-    else
-        hud |= s_planes[index].pending;
-    rotate_tiles(dst, stride, land, hud);
+    bool fresh = s_planes[index].dst != dst || s_planes[index].stride != stride;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!s_planes[i].dst)
+            continue;
+        if (hud == HUD_ALL)
+            memset(&s_planes[i].pending, 0xff, sizeof(CprTiles));
+        else
+            for (int j = 0; j < CPR_BANDS; ++j)
+                s_planes[i].pending.row[j] |= cpr_tiles.row[j];
+    }
+    rotate_tiles(dst, stride, land, fresh || hud == HUD_ALL ? NULL : &s_planes[index].pending);
     s_planes[index].dst = dst;
     s_planes[index].stride = stride;
-    s_planes[index].pending = 0;
+    memset(&s_planes[index].pending, 0, sizeof(CprTiles));
 }
 
 void cpr_display_blit(uint16_t *dst, uint32_t stride, const uint16_t *land)

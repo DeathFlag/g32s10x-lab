@@ -422,8 +422,10 @@ static void bottom_controls(void) {
 }
 void cpr_controls(void) {
     if (!U.tab) {
-        top_controls();
-        bottom_controls();
+        if (cpr_paint & HUD_TOP)
+            top_controls();
+        if (cpr_paint & (P.mode == ARCADE ? HUD_BAG : HUD_BOTTOM))
+            bottom_controls();
     }
     if (U.tab) {
         shade(0, CPR_H);

@@ -75,6 +75,22 @@ static inline void copy_pixels(uint16_t *dst, const uint16_t *src, int n) {
         *dst++ = *src++;
 }
 
+/* The two halves of the jackpot sunburst are mirror images. Pad the
+ * source to match x=339 on the aligned landscape surface. */
+void cpr_rays(int y) {
+    _Alignas(16) static uint16_t rows[55][184];
+    if (!rows[0][3]) {
+        for (int v = 0; v <= 54; ++v)
+            for (int x = 0; x <= 88; ++x) {
+                int t = x > v ? 8 * v / (x + 1) : 8 * x / (v + 1);
+                rows[v][91-x] = rows[v][91+x] = rgb(t & 1 ? 0x8e1632 : 0x541525);
+            }
+    }
+    for (int j = -54; j <= 54; ++j)
+        if ((unsigned)(y + j) < CPR_H)
+            copy_pixels(fb + (y + j) * pitch + 339, rows[j < 0 ? -j : j] + 3, 177);
+}
+
 void rect(int x, int y, int w, int h, Color c) {
     int end = x + w, bottom = y + h;
     if (end > CPR_W)
@@ -390,39 +406,125 @@ void cpr_surface(uint16_t *pixels, int stride) {
 }
 void cpr_capture_terrain(uint16_t *out, const uint16_t *in, int stride) {
     for (int y = 0; y < VIEW_H; ++y)
-        copy_pixels(out + y * VIEW_W, in + (VIEW_Y + y) * stride + VIEW_X, VIEW_W);
+        copy_pixels(out + y * CPR_SCENE_PITCH, in + y * stride, VIEW_W);
 }
-void cpr_restore(uint16_t *out, const uint16_t *in, int stride, int narrow) {
-    int x = narrow ? MACHINE_LEFT : VIEW_X;
-    int width = narrow ? MACHINE_RIGHT - MACHINE_LEFT : VIEW_W;
-    for (int y = 0; y < VIEW_H; ++y) {
-        uint16_t *dst = out + y * stride;
-        const uint16_t *src = in + y * VIEW_W;
-        copy_pixels(dst + x, src + x, width);
+
 #ifdef CPR_BOARD_G32S107
-        if (narrow) {
-            if ((y < 48 && (cpr_hud & HUD_MAG)) || (y >= 48 && y < 294 && (cpr_hud & HUD_PARTY)))
-                copy_pixels(dst, src, MACHINE_LEFT);
-            if ((y < 104 && (cpr_hud & (HUD_TOP | HUD_FUNDS))) || (y >= 384 && (cpr_hud & HUD_BAG)))
-                copy_pixels(dst + MACHINE_RIGHT, src + MACHINE_RIGHT, VIEW_W - MACHINE_RIGHT);
-        }
-#endif
+unsigned cpr_hud = HUD_ALL, cpr_paint = HUD_ALL;
+static const uint16_t *retained;
+CprTiles cpr_tiles;
+static CprTiles meshes, overlays;
+
+static inline uint64_t columns(int left, int right) {
+    return ((1ULL << ((right + 15) >> 4)) - 1) & (~0ULL << (left >> 4));
+}
+
+static void mark(CprTiles *tiles, int x, int y, int w, int h) {
+    int r = x + w, b = y + h;
+    if (r <= 0 || b <= 0 || x >= CPR_W || y >= CPR_H)
+        return;
+    uint64_t mask = columns(x > 0 ? x : 0, r < CPR_W ? r : CPR_W);
+    for (int j = (y > 0 ? y : 0) >> 4; j < CPR_BANDS && j * 16 < b; ++j)
+        tiles->row[j] |= mask;
+}
+
+void cpr_mesh_bounds(int x, int y, int w, int h) { mark(&meshes, x, y, w, h); }
+void cpr_overlay(int x, int y, int w, int h) { mark(&overlays, x, y, w, h); }
+
+/* The same coverage serves two purposes. Before drawing, erase a changed
+ * widget (including its previous silhouette). After drawing, repaint any
+ * unchanged widget that a restored tile or a new object touched. */
+static void widget(int erase, unsigned bit, int x, int y, int r, int b) {
+    if (erase) {
+        if (cpr_hud & bit)
+            mark(&cpr_tiles, x, y, r - x, b - y);
+    } else {
+        uint64_t mask = columns(x, r);
+        for (int j = y >> 4; j * 16 < b; ++j)
+            if (cpr_tiles.row[j] & mask) {
+                cpr_paint |= bit;
+                break;
+            }
     }
 }
-void cpr_restore_depth(uint16_t *out, const uint16_t *in, int narrow) {
-    if (!narrow) {
-        copy_pixels(out, in, VIEW_W * VIEW_H);
+static void widgets(int erase) {
+    widget(erase, HUD_MAG, 3, 3, 275, 43);
+    widget(erase, HUD_TOP, 552, 2, 852, 37);
+    if (P.mode == ARCADE) {
+        for (int i = 0; i < 4; ++i)
+            widget(erase, HUD_CARD0 << i, 5, 53 + 57*i, 154, 103 + 57*i);
+        widget(erase, HUD_FUNDS, 768, 43, 849, 97);
+        widget(erase, HUD_BAG, 777, 398, 826, 450);
+    } else {
+        for (int i = 0; i < PARTY; ++i) {
+            int y = PARTY_Y + i * CARD_H;
+            widget(erase, HUD_CARD0 << i, 4, y, 133, y + CARD_H);
+        }
+        widget(erase, HUD_TICKET, 2, TICKET_Y + 6, 135, CPR_H);
+        widget(erase, HUD_FUNDS, 646, 42, CPR_W, 73);
+        widget(erase, HUD_STATUS, 606, 71, CPR_W, 140);
+        widget(erase, HUD_STATUS, 718, 140, CPR_W, 298);
+        widget(erase, HUD_BAG, 734, 414, 848, 476);
+        widget(erase, HUD_REWARDS, 242, 392, 604, CPR_H);
+        widget(erase, HUD_BOTTOM, 140, 427, 243, 479);
+        widget(erase, HUD_BOTTOM, 606, 427, 712, 479);
+    }
+}
+
+void cpr_widgets(void) {
+    cpr_paint = cpr_hud;
+    if (cpr_hud != HUD_ALL) {
+        for (int i = 0; i < CPR_BANDS; ++i) {
+            if (meshes.row[i] & ~columns(MACHINE_LEFT, MACHINE_RIGHT))
+                cpr_hud |= HUD_SIDES;
+            cpr_tiles.row[i] |= meshes.row[i] | overlays.row[i];
+        }
+        widgets(0);
+    }
+}
+
+/* Only last frame's geometry dirtied Z. Everywhere else it still equals
+ * the baked terrain, including tiles entered for the very first time. */
+static void restore_band(uint16_t *out, const uint16_t *in, int stride, uint64_t bits) {
+    while (bits) {
+        int first = __builtin_ctzll(bits);
+        int last = first + __builtin_ctzll(~(bits >> first));
+        int x = first * 16, right = last * 16;
+        int n = (right < VIEW_W ? right : VIEW_W) - x;
+        for (int j = 0; j < 16; ++j)
+            copy_pixels(out + j * stride + x, in + j * CPR_SCENE_PITCH + x, n);
+        bits &= ~0ULL << last;
+    }
+}
+
+void cpr_damage_begin(void) {
+    meshes = overlays = (CprTiles){0};
+}
+#endif
+
+void cpr_restore(uint16_t *out, const uint16_t *in, int stride, uint16_t *z, const uint16_t *saved_z) {
+#ifdef CPR_BOARD_G32S107
+    if (cpr_hud != HUD_ALL) {
+        cpr_tiles = overlays;
+        widgets(1);
+        for (int j = 0; j < CPR_BANDS; ++j) {
+            int y = j * CPR_TILE, i = y * CPR_SCENE_PITCH;
+            if (meshes.row[j] & ~columns(MACHINE_LEFT, MACHINE_RIGHT))
+                cpr_hud |= HUD_SIDES;
+            cpr_tiles.row[j] |= meshes.row[j];
+            restore_band(out + y * stride, in + i, stride, cpr_tiles.row[j]);
+            restore_band(z + i, saved_z + i, CPR_SCENE_PITCH, meshes.row[j]);
+        }
+        cpr_damage_begin();
         return;
     }
-    for (int y = 0; y < VIEW_H; ++y) {
-        int offset = y * VIEW_W + MACHINE_LEFT - VIEW_X;
-        copy_pixels(out + offset, in + offset, MACHINE_RIGHT - MACHINE_LEFT);
-    }
+    cpr_damage_begin();
+#endif
+    for (int y = 0; y < VIEW_H; ++y)
+        copy_pixels(out + y * stride, in + y * CPR_SCENE_PITCH, VIEW_W);
+    copy_pixels(z, saved_z, CPR_SCENE_PITCH * VIEW_H);
 }
 #ifdef CPR_BOARD_G32S107
-unsigned cpr_hud = HUD_ALL;
-static const uint16_t *retained;
-
 /* Cache the displayed width of the three 33-pixel control bars. Timers
  * advance every tick, but their 31 interior pixels change much less often. */
 static int control_pixels(int value, int total) {
@@ -432,24 +534,27 @@ static int control_pixels(int value, int total) {
 /* Compare exact display inputs, keeping independently animated regions separate. */
 static unsigned hud_changes(void) {
     static int old_mag[8 + MAG], old_cards[PARTY][9], old_status[14], old_funds[6];
-    static int old_lamps[8], old_ticket[5];
-    static int old_bag[6], old_top[6], old_bottom[6], old_rewards[3];
+    static int old_lamps[4][3], old_ticket[5];
+    static int old_bag[6], old_top[6], old_bottom[6], old_rewards[4];
     int mag[8 + MAG] = {P.mode, P.stage, P.floor, cpr_boss(), P.mode == ARCADE ? M.bank : 0,
                         M.loaded, M.reload, 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE]};
     for (int i = 0; i < M.loaded; ++i)
         mag[8+i] = M.ammo[i];
-    unsigned dirty = U.clang && P.mode != ARCADE ? HUD_TOP : 0;
+    unsigned dirty = 0;
     // Switching cabinets changes ownership of the entire bottom band.
     if ((old_mag[0] == ARCADE) != (P.mode == ARCADE))
         dirty = HUD_ALL;
     int ticket[5] = {M.issued, M.ticket, U.paper, P.mode, M.arcade_spins};
-    int lamps[8] = {P.mode == ARCADE};
     if (P.mode == ARCADE) {
-        lamps[1] = G.frame / 6 % 5;
-        lamps[2] = U.prize_time ? M.lamp + 1 : 0;
-        lamps[3] = !!U.shock;
-        for (int i = 0; i < 4; i++)
-            lamps[4+i] = M.pools[i];
+        int blink = (int)(G.frame / 6 % 5);
+        for (int i = 0; i < 4; ++i) {
+            int lamp[3] = {M.pools[i], (U.prize_time && i == M.lamp) || (i == 3 && U.shock),
+                           M.pools[i] < 10000 && blink == i};
+            if (__builtin_memcmp(lamp, old_lamps[i], sizeof lamp)) {
+                __builtin_memcpy(old_lamps[i], lamp, sizeof lamp);
+                dirty |= HUD_CARD0 << i;
+            }
+        }
     } else {
         int limit = cpr_limit_party();
         for (int i = 0; i < PARTY; ++i) {
@@ -472,30 +577,31 @@ static unsigned hud_changes(void) {
             }
         }
     }
-    int funds[6] = {P.gold, P.gems, P.tickets, P.dust, P.mode, M.camera};
+    int funds[6] = {P.mode, P.mode == ARCADE ? M.camera : P.gold, P.mode == ARCADE ? 0 : P.gems};
     int status[14] = {P.mode};
     if (P.mode == ARCADE) {
         status[1] = M.collection;
         for (int i = 0; i < 8; ++i)
             status[2+i] = M.lanes[i];
-        dirty |= HUD_BOTTOM | HUD_REWARDS;
-        if (M.view)
-            dirty |= HUD_TOP;
     } else {
         int battle[] = {cpr_boss(), B.hp[0], B.hp[1], B.hp[2], B.max, B.angry,
-                        !!B.frost, !!B.poison, !!B.burn, !!B.rest, B.charge * 108 / 300,
-                        !!M.combo_time, M.combo};
+                        !!B.frost, !!B.poison, !!B.burn,
+                        cpr_limit(B.charge, 0, 300) * (cpr_boss() >= 0 ? 147 : 66) / 300};
         __builtin_memcpy(status + 1, battle, sizeof battle);
     }
-    int bag[6] = {M.jp, M.muted, P.tickets, P.mode, P.mode == ARCADE && D.rail,
-                  P.mode == ARCADE ? M.cooldown : 0};
-    int top[6] = {M.automatic, M.swing, M.fast, (int)cpr_hints(), U.new_gear, M.muted};
+    int bag[6] = {P.mode, P.tickets, U.new_gear};
+    int top[6] = {M.automatic, M.swing, M.fast, P.mode != ARCADE && cpr_hints(), U.new_gear};
     int quake = 540 - 90 * P.talent[QUAKE];
     int rail = U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL];
     int bottom[6] = {M.multi, !!U.shake, !!D.rail, control_pixels(quake - M.quake, quake),
                      control_pixels(1200 - M.cooldown, 1200), control_pixels(D.rail, rail)};
-    int rewards[3] = {P.mode};
-    if (P.mode != ARCADE) {
+    int rewards[4] = {P.mode};
+    if (P.mode == ARCADE) {
+        bag[1] = !!D.rail;
+        bag[2] = bottom[4];
+        bag[3] = bottom[5];
+    } else {
+        rewards[3] = (M.jp * 6 + 99) / 100;
         rewards[1] = M.spins + !!M.spinning;
         rewards[2] = M.spinning || U.flash_gate ? M.spin_index + 1 : 0;
     }
@@ -506,13 +612,13 @@ static unsigned hud_changes(void) {
     }                                                                      \
 } while (0)
     TRACK(mag, HUD_MAG);
-    TRACK(lamps, HUD_PARTY);
     TRACK(ticket, HUD_TICKET);
     TRACK(funds, HUD_FUNDS);
     TRACK(status, HUD_STATUS);
     TRACK(bag, HUD_BAG);
     TRACK(top, HUD_TOP);
-    TRACK(bottom, HUD_BOTTOM);
+    if (P.mode != ARCADE)
+        TRACK(bottom, HUD_BOTTOM);
     TRACK(rewards, HUD_REWARDS);
 #undef TRACK
     return dirty;
@@ -520,9 +626,10 @@ static unsigned hud_changes(void) {
 
 unsigned cpr_render_cached(uint16_t *pixels) {
     unsigned changes = hud_changes();
-    bool overlay = U.paused || U.tab || (P.mode == ARCADE && U.banner);
+    bool overlay = U.paused || U.tab;
     cpr_hud = retained == pixels && !overlay ? changes : HUD_ALL;
-    retained = overlay ? NULL : pixels;
+    bool moving = P.mode == ARCADE && M.view > 0 && M.view < 24;
+    retained = overlay || moving ? NULL : pixels;
     cpr_scene(pixels, CPR_LAND_STRIDE);
     cpr_machine();
     cpr_controls();
@@ -535,7 +642,7 @@ void cpr_game_render(uint16_t *pixels, int stride) {
         return;
 #ifdef CPR_BOARD_G32S107
     retained = NULL;
-    cpr_hud = HUD_ALL;
+    cpr_paint = cpr_hud = HUD_ALL;
 #endif
     cpr_scene(pixels, stride);
     cpr_machine();

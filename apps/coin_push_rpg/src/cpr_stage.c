@@ -316,9 +316,11 @@ void cpr_mechanism(void) {
     block(vec(180, face - 4, CPR_SHELF), 331, 8, 1, 0xffcd57);
     for (int i = 0; i < 9; i++)
         block(vec(36 + 36 * i, face + 1, 4), 21, 3, 7, 0x513668);
+    cpr_bounds();
     if (D.rail)
         for (int i = 0; i < 2; i++)
             block(vec(i ? 358 : 2, 245, 4), 4, 230, 13, 0x1cf0ff);
+    cpr_bounds();
     int x = M.aim;
     float lean = M.swing ? 7 * cpr_sine(M.arm + 90) : 0;
     for (int i = -1; i <= 1; i += 2) {
@@ -329,6 +331,7 @@ void cpr_mechanism(void) {
         facet(ridge, vec(b.x + i * 3, 25, b.z), b, 0x96a2bc);
         beam(a, b, 1.8f, WHITE);
     }
+    cpr_bounds();
     if (P.mode != ARCADE)
         for (int j = 0; j < CPR_PINS; j++) {
             const Pin *pin = &cpr_pins[j];
@@ -341,6 +344,7 @@ void cpr_mechanism(void) {
                       vec(pin->x + (r-3)*cpr_sine(a-17), 23, pin->z + (r-3)*cpr_sine(a+73)),
                       vec(pin->x + (r-3)*cpr_sine(a+17), 23, pin->z + (r-3)*cpr_sine(a+107)), ICE);
             }
+            cpr_bounds();
         }
     int gate = cpr_gate(&D), r = 28 + (P.mode == ARCADE ? 0 : P.talent[GATE] * 4);
     Color rim = U.flash_gate ? WHITE : 0xffc448;
@@ -349,10 +353,12 @@ void cpr_mechanism(void) {
         beam(vec(gate + i * r, 32, 86), vec(gate, 32, 72), 4, rim);
     }
     block(vec(gate, 30, 106), 2 * r, 9, 5, rim);
+    cpr_bounds();
     for (int i = 0; i < D.count; i++) {
         Coin *a = &D.coins[i];
         if (a->state == STATE_DROPPING) {
             cpr_chute_coin(a);
+            cpr_bounds();
             continue;
         }
         int tilt = a->tilt;
@@ -364,6 +370,7 @@ void cpr_mechanism(void) {
             block(vec(a->x, a->y, a->z), 32, 24, 11, 0xc55328);
             block(vec(a->x, a->y, a->z + 10), 33, 25, 4, AMBER);
             block(vec(a->x, a->y + 10, a->z + 4), 7, 7, 8, WHITE);
+            cpr_bounds();
         } else {
             float z = a->z;
             if (a->state == STATE_DECK && a->y < 65 && tilt && z >= CPR_SHELF)
@@ -371,6 +378,7 @@ void cpr_mechanism(void) {
             cpr_disc(vec(a->x, a->y, z), a, tilt);
         }
     }
+    cpr_bounds();
     if (U.clang)
         for (int i = 0; i < 7; i++) {
             int k = 18 - U.clang;
@@ -846,6 +854,7 @@ unsigned cpr_actors(void) {
             strike(p, id, 32 - attack[id]);
         if (P.hero[id].shield)
             shields |= 1u << i;
+        cpr_bounds();
     }
     for (int i = 0; i < MONSTERS; i++) {
         Vec p = enemy(i, boss);
@@ -876,6 +885,7 @@ unsigned cpr_actors(void) {
             beam(offset(point, 8, 0, 69), q, 2, ICE);
             beam(q, point, 2, WHITE);
         }
+        cpr_bounds();
     }
     return shields;
 }

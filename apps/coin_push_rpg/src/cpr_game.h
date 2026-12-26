@@ -36,14 +36,12 @@ enum {
     CARD_H = 54,
     TICKET_Y = 382
 };
-/* A 16-pixel tile intersects at most two floating cards. The
- * last card also owns the gap down to the ticket dispenser. */
-static inline unsigned cpr_card_at(int y) {
-    if (y < PARTY_Y || y >= TICKET_Y)
-        return 0;
-    int i = (y - PARTY_Y) / CARD_H;
-    return HUD_CARD0 << (i < PARTY ? i : PARTY - 1);
-}
+#ifdef CPR_BOARD_G32S107
+/* One bit per landscape tile, including the six-column tail. */
+enum { CPR_TILE = 16, CPR_BANDS = CPR_H / CPR_TILE };
+typedef struct { uint64_t row[CPR_BANDS]; } CprTiles;
+extern CprTiles cpr_tiles;
+#endif
 enum { REELS, CHASE, MULTIPLIER };
 enum { PAY_COINS, PAY_TOWER, PAY_JP1, PAY_JP2, PAY_JP3, PAY_ALL, PAY_CHASE, PAY_MULTI };
 enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };

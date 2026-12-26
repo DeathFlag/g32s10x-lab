@@ -1,4 +1,5 @@
 #include "cpr_pusher.h"
+#include <stddef.h>
 
 int cpr_add(Pusher *p, int kind, int tier, float x, float y, float z) {
     if (p->count >= CPR_MAX || (unsigned)kind >= KINDS || tier < 1 || tier > 127)
@@ -37,7 +38,7 @@ void cpr_shake(Pusher *p) {
 
 // A one-cell sentinel border allows all nine buckets to be walked in
 // fixed order, including near the rails. Cell side exceeds two giant radii.
-enum { GRID = 10, PITCH = GRID + 2 };
+enum { GRID = 10, PITCH = 16 };
 static inline int cell(float v) {
     int n = (int)v;
     if ((unsigned)n >= 41u * (GRID - 1))
@@ -49,8 +50,6 @@ static inline int cell(float v) {
 static inline int bucket(const Coin *c) { return (cell(c->y) + 1) * PITCH + cell(c->x) + 1; }
 static inline float clamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 static void walls(Coin *a, int rail, float face) {
-    if (a->state != STATE_DECK)
-        return;
     float r = a->radius, stop = r + (a->z < CPR_SHELF - .01f ? face : 0);
     // The inlet is a short fixed ramp. Once seated, a disc cannot
     // follow the retracting plate behind the scraper.
@@ -77,20 +76,47 @@ static void walls(Coin *a, int rail, float face) {
     }
 }
 
+typedef struct {
+    Coin *support;
+    float support_d2, load_x, load_y;
+} Load;
+
+/* 'awake' covers the previous AND current pass. A vertical velocity
+ * transfer also wakes a disc, even when it needs no wall correction. */
+enum { AWAKE = 1, VELOCITY = 2, MOVED = 4, SLIDE = 8 };
 typedef struct Link {
     Coin *coin;
     struct Link *next;
-    unsigned moved;
-    Coin *support;
-    float support_d2, load_x, load_y;
+    float x, y;
+    uint16_t first, end;
+    uint8_t flags, cell, query, slot;
 } Link;
 
-static inline int contact(Link *restrict current, Link *restrict prior, int pass) {
-    Coin *restrict first = current->coin, *restrict second = prior->coin;
-    Coin *a = first, *b = second;
-    float dx = a->x - b->x, dy = a->y - b->y, d2 = dx * dx + dy * dy, r = a->radius + b->radius;
-    if (d2 >= r * r)
-        return 0;
+/* Pass zero records nearby pairs in the exact order of the grid walk.
+ * Each later pass rebuilds only the links. A query may reuse its list
+ * while it visits the same buckets in the same order, and every centre
+ * stays within two units of its anchor. Between two visits either centre
+ * can travel at most four units, hence a nine-unit skin (one for rounding).
+ * On overflow or invalidation we walk the original ordered buckets. */
+enum { NEIGHBORS = CPR_MAX * 6 };
+static inline int escaped(const Link *l) {
+    float x = l->coin->x - l->x, y = l->coin->y - l->y;
+    return x * x + y * y > 4.f;
+}
+
+static inline void invalidate(uint16_t *dirty, int slot) {
+    /* The one-cell border makes these three rows and columns valid. */
+    int y = slot / PITCH;
+    unsigned mask = 7u << ((slot % PITCH) - 1);
+    dirty[y-1] |= mask;
+    dirty[y] |= mask;
+    dirty[y+1] |= mask;
+}
+
+static int resolve(Link *current, Link *prior, Link *base, Load *loads,
+                   float dx, float dy, float d2, float r, uint16_t *dirty) {
+    Coin *first = current->coin;
+    Coin *a = first, *b = prior->coin;
     if (a->z < b->z) {
         Coin *t = a;
         a = b;
@@ -109,19 +135,24 @@ static inline int contact(Link *restrict current, Link *restrict prior, int pass
         Link *link = a == first ? current : prior;
         if (penetration > 0) {
             a->z += penetration;
-            link->moved = 1;
+            link->flags |= MOVED;
         }
-        if (a->vz < b->vz)
+        if (a->vz < b->vz) {
             a->vz = b->vz;
-        if (!pass) {
+            link->flags |= VELOCITY;
+        }
+        if (loads) {
+            Load *load = loads + (link - base);
             // Multiple contacts can bridge a gap. Sum the support normals
             // before deciding whether the centre of mass is unsupported.
-            if (!link->support || d2 < link->support_d2) {
-                link->support = b;
-                link->support_d2 = d2;
+            if (!load->support)
+                load->load_x = load->load_y = 0;
+            if (!load->support || d2 < load->support_d2) {
+                load->support = b;
+                load->support_d2 = d2;
             }
-            link->load_x += dx;
-            link->load_y += dy;
+            load->load_x += dx;
+            load->load_y += dy;
         }
         return changed;
     }
@@ -147,11 +178,17 @@ static inline int contact(Link *restrict current, Link *restrict prior, int pass
     dy /= d;
 #endif
     float sep = r - d;
-    current->moved = prior->moved = 1;
+    current->flags = prior->flags = SLIDE;
     a->x += dx * sep * wa;
     a->y += dy * sep * wa;
     b->x -= dx * sep * wb;
     b->y -= dy * sep * wb;
+    if (current->query && escaped(current))
+        current->query = 0;
+    if (prior->query && escaped(prior)) {
+        prior->query = 0;
+        invalidate(dirty, prior->slot);
+    }
     float closing = (b->vx - a->vx) * dx + (b->vy - a->vy) * dy;
     if (closing > 0) {
         float impulse = closing * 1.12f;
@@ -162,53 +199,123 @@ static inline int contact(Link *restrict current, Link *restrict prior, int pass
     }
     return 1;
 }
-static int solve(Pusher *p, float face, int pass) {
-    int changed = 0;
-    /* Direct links avoid multiplying an index by sizeof(Coin) per candidate.
-     * The sentinel border keeps the original row-major collision order. */
-    Link *head[PITCH * PITCH] = {0}, links[CPR_MAX];
+static void solve(Pusher *p, float face) {
     static const int8_t offsets[] = {-PITCH-1, -PITCH, -PITCH+1, -1, 0, 1,
                                      PITCH-1, PITCH, PITCH+1};
+    Link links[CPR_MAX];
+    Load loads[CPR_MAX];
+    uint16_t nearby[NEIGHBORS], dirty[PITCH] = {0};
+    int n = 0, used = 0;
     for (int i = 0; i < p->count; ++i) {
-        Coin *a = &p->coins[i];
-        Link *current = &links[i];
-        *current = (Link){0};
+        Coin *a = p->coins + i;
         if (a->state != STATE_DECK)
             continue;
-        current->coin = a;
-        int k = bucket(a);
-        float x = a->x, y = a->y;
-        for (unsigned u = 0; u < sizeof offsets / sizeof offsets[0]; ++u)
-            for (Link *l = head[k + offsets[u]]; l; l = l->next)
-                changed |= contact(current, l, pass);
-        if (x != a->x || y != a->y)
-            k = bucket(a);
-        current->next = head[k];
-        head[k] = current;
+        Link *l = links + n;
+        l->coin = a;
+        l->x = a->x;
+        l->y = a->y;
+        l->cell = l->query = bucket(a);
+        l->flags = AWAKE;
+        loads[n++].support = NULL;
     }
-    /* Walls were resolved during integration. Check both participants
-     * after all contacts, including a last tiny correction at shelf height. */
-    for (int i = 0; i < p->count; ++i) {
-        Link *l = links + i;
-        Coin *a = &p->coins[i], *b = l->support;
-        if (b) {
-            float sx = l->load_x, sy = l->load_y;
-            float balance = a->z > 36 ? b->radius * .45f : b->radius;
-            if (l->support_d2 > balance * balance && sx*sx + sy*sy > balance * balance) {
-                a->vx += clamp(sx * .018f, -.4f, .4f);
-                a->vy += clamp(sy * .018f, -.4f, .4f);
-            } else {
-                float grip = a->z > 36 ? .12f : .32f;
-                a->vx += grip * (b->vx - a->vx);
-                a->vy += grip * (b->vy - a->vy);
-                if (b->vx == 0 && b->vy == 0 && a->vx*a->vx + a->vy*a->vy < .004f)
-                    a->vx = a->vy = 0;
+    for (int pass = 0; pass < 4; ++pass) {
+        Link *head[PITCH * PITCH] = {0};
+        int changed = 0;
+        for (Link *cur = links; cur < links + n; ++cur) {
+            int k = cur->cell;
+            Link *resume = NULL;
+            if (!pass) {
+                cur->first = used;
+            } else if (k == cur->query && !(dirty[k / PITCH] & (1u << (k % PITCH)))) {
+                for (int j = cur->first; j < cur->end; ++j) {
+                    Link *l = links + nearby[j];
+                    if (!(cur->flags | l->flags))
+                        continue;
+                    Coin *a = cur->coin, *b = l->coin;
+                    float dx = a->x - b->x, dy = a->y - b->y;
+                    float d2 = dx * dx + dy * dy, r = a->radius + b->radius;
+                    if (d2 >= r * r)
+                        continue;
+                    changed |= resolve(cur, l, links, NULL, dx, dy, d2, r, dirty);
+                    if (cur->query == 0) {
+                        /* Continue after this pair, never repeat the prefix. */
+                        resume = l;
+                        break;
+                    }
+                }
+                if (!resume)
+                    goto insert;
             }
+            for (unsigned u = 0; u < sizeof offsets / sizeof offsets[0]; ++u) {
+                int slot = k + offsets[u];
+                if (resume && slot < resume->slot)
+                    continue;
+                Link *l = resume ? resume->next : head[slot];
+                resume = NULL;
+                for (; l; l = l->next) {
+                    Coin *a = cur->coin, *b = l->coin;
+                    float dx = a->x - b->x, dy = a->y - b->y;
+                    float d2 = dx * dx + dy * dy, r = a->radius + b->radius;
+                    if (!pass && d2 < (r + 9) * (r + 9)) {
+                        if (used < NEIGHBORS)
+                            nearby[used++] = (uint16_t)(l - links);
+                        else
+                            cur->query = 0;
+                    }
+                    if (d2 < r * r)
+                        changed |= resolve(cur, l, links, pass ? NULL : loads, dx, dy, d2, r, dirty);
+                }
+            }
+insert:
+            if (cur->flags & SLIDE)
+                k = bucket(cur->coin);
+            if (!pass) {
+                cur->end = used;
+            } else if (k != cur->slot) {
+                invalidate(dirty, cur->slot);
+                invalidate(dirty, k);
+            }
+            if (!cur->query)
+                invalidate(dirty, k);
+            cur->slot = k;
+            cur->next = head[k];
+            head[k] = cur;
         }
-        if (l->moved)
-            walls(a, p->rail, face);
+        for (int i = 0; i < n; ++i) {
+            Link *l = links + i;
+            Coin *a = l->coin;
+            Load *load = loads + i;
+            Coin *b = !pass ? load->support : NULL;
+            if (b) {
+                float sx = load->load_x, sy = load->load_y;
+                float balance = a->z > 36 ? b->radius * .45f : b->radius;
+                if (load->support_d2 > balance * balance && sx*sx + sy*sy > balance * balance) {
+                    a->vx += clamp(sx * .018f, -.4f, .4f);
+                    a->vy += clamp(sy * .018f, -.4f, .4f);
+                } else {
+                    float grip = a->z > 36 ? .12f : .32f;
+                    a->vx += grip * (b->vx - a->vx);
+                    a->vy += grip * (b->vy - a->vy);
+                    if (b->vx == 0 && b->vy == 0 && a->vx*a->vx + a->vy*a->vy < .004f)
+                        a->vx = a->vy = 0;
+                }
+            }
+            if (l->flags & (SLIDE | MOVED)) {
+                float x = a->x, y = a->y;
+                walls(a, p->rail, face);
+                int displaced = x != a->x || y != a->y;
+                if (displaced || (l->flags & SLIDE))
+                    l->cell = bucket(a);
+                if (displaced && l->query && escaped(l)) {
+                    l->query = 0;
+                    invalidate(dirty, l->slot);
+                }
+            }
+            l->flags = (l->flags & (SLIDE | MOVED | VELOCITY)) ? AWAKE : 0;
+        }
+        if (!changed)
+            break;
     }
-    return changed;
 }
 
 // Shared by the collision solver and the cabinet mesh.
@@ -420,9 +527,7 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
             a->spin = (uint8_t)(a->spin + (int)(a->vx * 2 + a->vy));
             walls(a, p->rail, face);
         }
-        for (int pass = 0; pass < 4; pass++)
-            if (!solve(p, face, pass))
-                break;
+        solve(p, face);
         for (int i = p->count - 1; i >= 0; i--) {
             Coin *a = p->coins + i;
             if (a->state == STATE_DROPPING) {

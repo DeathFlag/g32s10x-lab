@@ -23,5 +23,12 @@ void cpr_chute_coin(const Coin *a);
 void cpr_terrain(int scene);
 unsigned cpr_actors(void);
 void cpr_mechanism(void);
+#ifdef CPR_BOARD_G32S107
+void cpr_bounds(void);
+void cpr_portrait_base(int x, int y);
+#else
+#define cpr_bounds() ((void)0)
+#define cpr_portrait_base(x,y) ((void)0)
+#endif
 Vec cpr_shield_center(int slot);
 #endif
