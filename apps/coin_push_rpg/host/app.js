@@ -6,7 +6,7 @@
   const {instance} = await WebAssembly.instantiate(bytes);
   const e = instance.exports;
   const save = new Uint8Array(e.memory.buffer, e.data_ptr(), 4096);
-  const key = 'cpr.starfall.v2';
+  const key = 'cpr.starfall.v3';
   e.cpr_game_init(Date.now() >>> 0);
   function persist() {
     try {
@@ -148,7 +148,7 @@
   },{passive:false});
   addEventListener('keydown',ev=>{
     const k=ev.key.toLowerCase();
-    if(ev.metaKey||ev.ctrlKey||ev.altKey||k.length!==1||!' abfsw12345mpx'.includes(k))return;
+    if(ev.metaKey||ev.ctrlKey||ev.altKey||k.length!==1||!' abfsw12345mpxv'.includes(k))return;
     ev.preventDefault();
     if(ev.repeat&&k!==' ')return;
     unlock();e.cpr_game_key(k.charCodeAt(0));

@@ -55,88 +55,61 @@ static void terrace(int side, int pos, int scene) {
         crystal(q, 6, 6, 4 + k % 3 * 4, .3f, 6, k % 2 ? t.trim : mix(t.grass, INK, 81));
     }
 }
+static void pin_mesh(const Pin *pin) {
+    int x = pin->x, z = pin->z, r = pin->radius;
+    if (pin->type == WEDGE) {
+        Vec a = vec(x-r, 23, z), b = vec(x+r, 23, z), tip = vec(x, 23, z+r);
+        facet(a, b, tip, 0xfdad67);
+        facet(a, vec(x, 32, z+4), tip, 0xffdd94);
+        facet(b, vec(x, 32, z+4), tip, 0xa64934);
+        block(vec(x, 16, z-4), 2*r, 19, 5, 0x793641);
+    } else {
+        medallion(vec(x, 9, z), r, 12, 90, pin->type == GEAR ? SILVER : COPPER, 0);
+        if (r > 7)
+            medallion(vec(x, 21, z), r * .55f, 3, 90, GOLD, 0);
+    }
+}
 static void cabinet(Palette t, int arcade) {
-    Color body = arcade ? 0x116690 : 0x443585;
-    block(vec(180, -12, 0), 394, 22, 310, 0x181735);
-    for (int j = 0; j < 12; j++)
-        for (int i = 0; i < 9; i++) {
-            int x = 3 + i * 44 - (j % 2) * 22;
-            if (x < 0)
-                continue;
-            block(vec(x + 18, 0, j * 25 + 1), 43, 7, 24,
-                  mix(0x20284a, body, (i * 71 + j * 37) % 78));
-            block(vec(x + 7, 4, j * 25 + 7), 2, 2, 2, 0x545881);
+    Color body = arcade ? 0x394266 : 0x793f3d;
+    block(vec(180, -12, 0), 394, 22, 390, body);
+    for (int j = 0; j < 7; j++)
+        for (int i = 0; i < 5; i++) {
+            int x = 36 + i * 72;
+            block(vec(x, 0, j * 56), 71, 7, 55, mix(body, INK, (i * 71 + j * 37) % 56));
         }
-    for (int i = 0; i < 2; i++) {
-        int dir = i ? 1 : -1, x = 180 + dir * 192;
-        block(vec(x, 2, 0), 26, 44, 300, body);
-        for (int k = 0; k < 6; k++) {
+    for (int dir = -1; dir <= 1; dir += 2) {
+        int x = 180 + dir * (arcade ? 202 : 192);
+        block(vec(x, 2, 0), 26, 44, 383, body);
+        for (int k = 0; k < 8; k++) {
             block(vec(x, 20, k * 50 + 4), 26, 19, 46, mix(body, WHITE, 46));
             block(vec(x, 31, k * 50 + 12), 5, 4, 26, t.trim);
         }
-        block(vec(x - dir * 13, 19, 12), 4, 18, 282, AMBER);
-        block(vec(x, 179, -50), 22, 364, 72, body);
-        block(vec(x, 180, 21), 20, 365, 6, mix(body, WHITE, 67));
-        block(vec(x - dir * 8, 180, 26), 3, 364, 4, AMBER);
-        for (int j = 0; j < 13; j++)
-            block(vec(x + dir * 3, 12 + 28 * j, 27), 6, 13, 2, t.trim);
-        // Braziers on the front pylons.
-        crystal(vec(x, 346, 22), 15, 15, 21, .7f, 6, 0x45245c);
-        crystal(vec(x, 346, 43), 11, 11, 8, 1.45f, 6, AMBER);
-        crystal(vec(x, 346, 51), 10, 10, 28, 0, 6, arcade ? 0x00eeff : 0xff5823);
-        crystal(vec(x, 353, 51), 6, 6, 17, 0, 6, 0xfff7a3);
+        block(vec(x - dir * 13, 19, 12), 4, 18, 359, AMBER);
+        // Recess the side drains below the playing surface.
+        block(vec(x, 179, -106), 24, 364, 70, 0x17142f);
+        block(vec(x + dir * 15, 180, -95), 7, 365, 102, body);
+        block(vec(x, 75, -4), 22, 150, 29, body);
     }
     block(vec(180, 180, -26), 360, 360, 26, 0x3b364e);
     for (int i = 0; i < 12; i++)
         block(vec(15 + 30 * i, 182, -2), 29, 355, 2.3f, i % 2 ? 0x495776 : 0x485070);
-    block(vec(180, 361, -18), 367, 5, 18, 0x16142d);
-    block(vec(180, 362, -5), 365, 5, 6, AMBER);
-    if (!arcade) {
-        // Brass inlay around the astral dial, behind the pin plane.
-        for (int i = 0; i < 24; i++) {
-            int a = i * 15;
-            Vec p = vec(180 + 69 * cpr_sine(a), 8, 181 + 69 * cpr_sine(a + 90));
-            Vec q = vec(180 + 69 * cpr_sine(a + 14), 8, 181 + 69 * cpr_sine(a + 104));
-            beam(p, q, 1.2f, 0x635181);
-            if (!(i % 3))
-                medallion(p, 3, 3, 90, GOLD, 0);
-        }
-        for (int i = -1; i <= 1; i += 2) {
-            for (int j = -1; j <= 1; j += 2) {
-                facet(vec(180, 9, 181 + 37 * i), vec(180 + 10 * j, 9, 181 + 8 * i),
-                      vec(180, 9, 181), 0x665482);
-                facet(vec(180 + 35 * j, 9, 181), vec(180 + 9 * j, 9, 181 + 8 * i), vec(180, 9, 181),
-                      0x443e70);
-            }
-            block(vec(180 + 148 * i, 9, 90), 4, 4, 128, 0x675f88);
-            for (int j = 0; j < 5; j++)
-                medallion(vec(180 + 148 * i, 12, 90 + 32 * j), 4, 2, 90, j % 2 ? ORB : GOLD, 0);
-        }
-        for (int i = 0; i < 4; i++) {
-            int x = cpr_pins[i].x, z = cpr_pins[i].z;
-            if (i < 2) {
-                for (int j = 0; j < 2; j++) {
-                    float r = j ? 12 : 19;
-                    float y = j ? 33 : 31;
-                    facet(vec(x - r, y, z), vec(x + r, y, z), vec(x, y, z + r),
-                          j ? 0xe94149 : AMBER);
-                }
-                beam(vec(x - 18, 17, z), vec(x, 17, z + 18), 6, 0xfe6928);
-                beam(vec(x + 18, 17, z), vec(x, 17, z + 18), 6, 0xfe6928);
-                block(vec(x, 17, z - 7), 36, 28, 8, 0xd14435);
-            } else {
-                medallion(vec(x, 15, z), 12, 12, 90, GOLD, 0);
-                medallion(vec(x, 27, z), 8, 5, 90, ORB, 0);
-            }
-        }
-    } else {
-        for (int i = 1; i < 8; i++)
-            medallion(vec(i * 45, 19, CPR_LANE_Z), 4, 11, 90, SILVER, 0);
-        block(vec(180, 7, 108), 134, 9, 129, AMBER);
-        block(vec(180, 12, 112), 126, 4, 121, 0x122048);
+    block(vec(180, 360, -55), 360, 3, 54, 0x16142d);
+    block(vec(180, 360, -4), 360, 4, 4, AMBER);
+    block(vec(180, 32, 0), 331, 52, 19, 0x354769);
+    for (int i = 0; i < (arcade ? CPR_GUIDES : CPR_PINS); i++)
+        pin_mesh(arcade ? &cpr_guides[i] : &cpr_pins[i]);
+    if (arcade) {
+        block(vec(180, 7, 148), 246, 9, 146, AMBER);
+        block(vec(180, 12, 152), 238, 4, 138, 0x201d41);
         for (int i = 0; i < 8; i++)
             for (int j = 0; j < 2; j++)
-                medallion(vec(j ? 243 : 117, 15, 115 + i * 16), 3, 3, 90, SILVER, 0);
+                medallion(vec(j ? 296 : 64, 15, 159 + i * 18), 3, 3, 90, SILVER, 0);
+        for (int i = 0; i <= 8; i++) {
+            int x = 45 * i;
+            block(vec(x, 26, CPR_LANE_Z-12), 7, 31, 24, 0xbcd4ed);
+            block(vec(x-1, 42, CPR_LANE_Z-12), 2, 1, 24, WHITE);
+            medallion(vec(x, 39, CPR_LANE_Z+11), 4, 6, 90, SILVER, 0);
+        }
     }
 }
 void cpr_terrain(int scene) {
@@ -158,8 +131,10 @@ void cpr_terrain(int scene) {
             terrace(side, i, scene);
         if (scene == 5) {
             for (int col = 0; col < 3; col++) {
-                Vec p = anchor(side ? 854 - (168 + col * 37) : 168 + col * 37, 331 + 23 * col,
-                               226 + 43 * col);
+                // Keep the decorative columns outside the real gutters
+                // as the lens moves in for a close-up.
+                int x = 156 + col * 29 - M.view * (3 + col);
+                Vec p = anchor(side ? 854 - x : x, 331 + 23 * col, 226 + 43 * col);
                 crystal(vec(p.x, p.y, p.z - 89), 37, 44, 89, 1, 6, 0x1f88a4);
                 int layers = col == 1 ? 36 : col ? 20 : 28;
                 for (int j = 0; j < layers; j++)
@@ -187,16 +162,29 @@ void cpr_mechanism(void) {
         for (int i = 0; i < 2; i++)
             block(vec(i ? 358 : 2, 245, 4), 4, 230, 13, 0x1cf0ff);
     int x = M.aim;
+    float lean = M.swing ? 7 * cpr_sine(M.arm + 90) : 0;
     for (int i = -1; i <= 1; i += 2) {
-        Vec a = vec(180 + (x - 180) * .76f + i * 49, 30, 285),
-            b = vec(x + i * 9, 30, CPR_RELEASE + 9);
-        beam(a, b, 8, 0xeafaff);
-        beam(vec(a.x, 38, a.z), vec(b.x, 38, b.z), 2, 0x729bff);
-        medallion(a, 12, 11, 90, GOLD, 0);
+        Vec a = vec(x + i * 37 - lean, 28, CPR_RELEASE + 8);
+        Vec b = vec(x + i * 14, 28, CPR_RELEASE - 31);
+        Vec ridge = vec(a.x + i * 12, 31, a.z);
+        facet(a, ridge, b, 0xe4edf8);
+        facet(ridge, vec(b.x + i * 3, 25, b.z), b, 0x96a2bc);
+        beam(a, b, 1.8f, WHITE);
     }
-    block(vec(x, 29, CPR_RELEASE + 3), 31, 18, 12, 0xb4dcff);
-    block(vec(x, 39, CPR_RELEASE + 5), 21, 3, 6, INK);
-    int gate = cpr_gate(&D), r = 36 + P.talent[GATE] * 4;
+    if (P.mode != ARCADE)
+        for (int j = 0; j < CPR_PINS; j++) {
+            const Pin *pin = &cpr_pins[j];
+            if (pin->type != GEAR)
+                continue;
+            for (int i = 0; i < 8; i++) {
+                int a = (pin->x < 180 ? 1 : -1) * (int)(G.frame % 90) * 4 + 45 * i;
+                float r = pin->radius;
+                facet(vec(pin->x + (r+4)*cpr_sine(a), 23, pin->z + (r+4)*cpr_sine(a+90)),
+                      vec(pin->x + (r-3)*cpr_sine(a-17), 23, pin->z + (r-3)*cpr_sine(a+73)),
+                      vec(pin->x + (r-3)*cpr_sine(a+17), 23, pin->z + (r-3)*cpr_sine(a+107)), ICE);
+            }
+        }
+    int gate = cpr_gate(&D), r = 28 + (P.mode == ARCADE ? 0 : P.talent[GATE] * 4);
     Color rim = U.flash_gate ? WHITE : 0xffc448;
     for (int i = -1; i <= 1; i += 2) {
         beam(vec(gate + i * r, 32, 108), vec(gate + i * r, 32, 86), 4, rim);
@@ -205,6 +193,10 @@ void cpr_mechanism(void) {
     block(vec(gate, 30, 106), 2 * r, 9, 5, rim);
     for (int i = 0; i < D.count; i++) {
         Coin *a = &D.coins[i];
+        if (a->state == STATE_DROPPING) {
+            cpr_chute_coin(a);
+            continue;
+        }
         int tilt = a->tilt;
         if (a->state == STATE_DECK && tilt > 45)
             tilt = 45;

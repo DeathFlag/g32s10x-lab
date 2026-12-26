@@ -1,30 +1,36 @@
 #include "cpr_pusher.h"
 
 int cpr_add(Pusher *p, int kind, int tier, float x, float y, float z) {
-    if (p->count >= CPR_MAX || (unsigned)kind >= KINDS)
+    if (p->count >= CPR_MAX || (unsigned)kind >= KINDS || tier < 1 || tier > 127)
         return 0;
     int big = kind == GIANT || kind == CHEST;
     Coin *a = &p->coins[p->count++];
     *a = (Coin){.x = x,
                 .y = y,
                 .z = z,
-                .radius = big ? 20 : 14,
-                .thickness = big ? 9 : 6,
+                .radius = big ? 16.5f : CPR_RADIUS,
+                .thickness = big ? 8 : 6,
                 .mass = big ? 3.4f : 1.f,
                 .kind = kind,
                 .tier = tier,
                 .spin = p->count * 73};
     return 1;
 }
-float cpr_front(const Pusher *p) { return 121 + 38 * cpr_sine(p->phase / 2 - 90); }
+float cpr_front(const Pusher *p) {
+    int angle = p->phase / 2 - 90;
+    float phase = cpr_sine(angle);
+    if (p->phase & 1)
+        phase = (phase + cpr_sine(angle + 1)) * .5f;
+    return 83 + (38 + p->extension) * (1 + phase);
+}
 int cpr_gate(const Pusher *p) { return 180 + (int)(124 * cpr_sine(p->gate_phase)); }
 void cpr_shake(Pusher *p) {
     for (int i = 0; i < p->count; i++) {
         Coin *a = p->coins + i;
-        if (a->state == STATE_FALLING)
+        if (a->state != STATE_DECK)
             continue;
         a->vx += (i % 2 ? 1 : -1) * (1.6f + i % 4 * .32f);
-        a->vy += 2.3f + a->z * .015f;
+        a->vy += 4.6f + a->z * .02f;
         a->vz += 1.5f + (i % 5) * .38f;
     }
 }
@@ -43,9 +49,13 @@ static inline int cell(float v) {
 static inline int bucket(const Coin *c) { return (cell(c->y) + 1) * PITCH + cell(c->x) + 1; }
 static inline float clamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 static void walls(Coin *a, int rail, float face) {
-    if (a->state == STATE_FALLING)
+    if (a->state != STATE_DECK)
         return;
     float r = a->radius, stop = r + (a->z < CPR_SHELF - .01f ? face : 0);
+    // The inlet is a short fixed ramp. Once seated, a disc cannot
+    // follow the retracting plate behind the scraper.
+    if (a->z >= CPR_SHELF && a->z < CPR_SHELF + .1f)
+        stop = 58 + r;
     if (a->y < stop) {
         a->y = stop;
         if (a->vy < 0)
@@ -71,6 +81,8 @@ typedef struct Link {
     Coin *coin;
     struct Link *next;
     unsigned moved;
+    Coin *support;
+    float support_d2, load_x, load_y;
 } Link;
 
 static inline int contact(Link *restrict current, Link *restrict prior, int pass) {
@@ -93,23 +105,23 @@ static inline int contact(Link *restrict current, Link *restrict prior, int pass
             return 0;
         /* Still seat the upper disc exactly. Sub-pixel settling alone
          * doesn't warrant rebuilding the grid for another solver pass. */
-        int changed = penetration > .05f || a->vz < b->vz;
+        int changed = penetration > .4f || a->vz < b->vz - .4f;
+        Link *link = a == first ? current : prior;
         if (penetration > 0) {
             a->z += penetration;
-            (a == first ? current : prior)->moved = 1;
+            link->moved = 1;
         }
         if (a->vz < b->vz)
             a->vz = b->vz;
-        if (pass == 0) {
-            float height = clamp((a->z - 6) * .004f, 0, .19f);
-            if (d2 > r * r * .16f) {
-                a->vx += dx * .014f;
-                a->vy += dy * .014f + .06f + height;
-            } else {
-                a->vx += (b->vx - a->vx) * .22f;
-                a->vy += (b->vy - a->vy) * .22f;
-                a->vy += height * clamp(b->vy, 0, 3);
+        if (!pass) {
+            // Multiple contacts can bridge a gap. Sum the support normals
+            // before deciding whether the centre of mass is unsupported.
+            if (!link->support || d2 < link->support_d2) {
+                link->support = b;
+                link->support_d2 = d2;
             }
+            link->load_x += dx;
+            link->load_y += dy;
         }
         return changed;
     }
@@ -160,8 +172,8 @@ static int solve(Pusher *p, float face, int pass) {
     for (int i = 0; i < p->count; ++i) {
         Coin *a = &p->coins[i];
         Link *current = &links[i];
-        current->moved = 0;
-        if (a->state == STATE_FALLING)
+        *current = (Link){0};
+        if (a->state != STATE_DECK)
             continue;
         current->coin = a;
         int k = bucket(a);
@@ -176,13 +188,42 @@ static int solve(Pusher *p, float face, int pass) {
     }
     /* Walls were resolved during integration. Check both participants
      * after all contacts, including a last tiny correction at shelf height. */
-    for (int i = 0; i < p->count; ++i)
-        if (links[i].moved)
-            walls(&p->coins[i], p->rail, face);
+    for (int i = 0; i < p->count; ++i) {
+        Link *l = links + i;
+        Coin *a = &p->coins[i], *b = l->support;
+        if (b) {
+            float sx = l->load_x, sy = l->load_y;
+            float balance = a->z > 36 ? b->radius * .45f : b->radius;
+            if (l->support_d2 > balance * balance && sx*sx + sy*sy > balance * balance) {
+                a->vx += clamp(sx * .018f, -.4f, .4f);
+                a->vy += clamp(sy * .018f, -.4f, .4f);
+            } else {
+                float grip = a->z > 36 ? .12f : .32f;
+                a->vx += grip * (b->vx - a->vx);
+                a->vy += grip * (b->vy - a->vy);
+                if (b->vx == 0 && b->vy == 0 && a->vx*a->vx + a->vy*a->vy < .004f)
+                    a->vx = a->vy = 0;
+            }
+        }
+        if (l->moved)
+            walls(a, p->rail, face);
+    }
     return changed;
 }
 
-const Pin cpr_pins[4] = {{94, 181, 1}, {266, 181, 1}, {143, 135, 0}, {217, 135, 0}};
+// Shared by the collision solver and the cabinet mesh.
+const Pin cpr_pins[CPR_PINS] = {
+    {60, 279, WEDGE, 30}, {180, 279, WEDGE, 30}, {300, 279, WEDGE, 30},
+    {45, 234, STUD, 12}, {122, 234, GEAR, 12}, {238, 234, GEAR, 12}, {315, 234, STUD, 12},
+    {77, 175, WEDGE, 21}, {180, 175, WEDGE, 21}, {283, 175, WEDGE, 21},
+    {9, 133, GEAR, 11}, {123, 133, STUD, 11}, {237, 133, STUD, 11}, {351, 133, GEAR, 11}
+};
+const Pin cpr_guides[CPR_GUIDES] = {
+    {120, 301, WEDGE, 16}, {240, 301, WEDGE, 16},
+    {43, 273, WEDGE, 18}, {317, 273, WEDGE, 18}, {42, 196, STUD, 7}, {318, 196, STUD, 7},
+    {31, 133, STUD, 4}, {67, 127, STUD, 4}, {112, 133, STUD, 4}, {157, 127, STUD, 4},
+    {202, 133, STUD, 4}, {247, 127, STUD, 4}, {292, 133, STUD, 4}, {329, 127, STUD, 4}
+};
 
 int cpr_release(Pusher *p, int kind, int tier, int x) {
     if (!cpr_add(p, kind, tier, x, CPR_WALL_Y, CPR_RELEASE))
@@ -191,16 +232,17 @@ int cpr_release(Pusher *p, int kind, int tier, int x) {
     a->state = STATE_FALLING;
     a->tilt = 90;
     a->vz = -1.3f;
+    a->vx = .24f * cpr_sine(p->phase + 73 * x);
     return 1;
 }
 
 // The vertical disc is guided by the rear glass. Resolve the two sloping
 // segments of a triangular bumper or the radial normal of a round stud.
-static void bumper(Pusher *p, Coin *a, int x, int z, int triangle, float radius) {
+static void bumper(Pusher *p, Coin *a, int x, float z, int type, float radius) {
     float dx = a->x - x, dz = a->z - z, reach = a->radius + radius;
     if (dx < -reach || dx > reach || dz < -reach || dz > reach)
         return;
-    if (triangle) {
+    if (type == WEDGE) {
         float side = dx < 0 ? -1 : 1;
         float along = clamp((side * dx + radius - dz) * .5f, 0, radius);
         dx -= side * along;
@@ -211,36 +253,42 @@ static void bumper(Pusher *p, Coin *a, int x, int z, int triangle, float radius)
     if (d2 >= reach * reach || d2 < .00001f)
         return;
     float d = cpr_root(d2), nx = dx / d, nz = dz / d;
-    if (nx > -.07f && nx < .07f && nz > 0)
-        nx = dx >= 0 ? .13f : -.13f;
+    if (nx > -.16f && nx < .16f && nz > 0)
+        nx = dx >= 0 ? .24f : -.24f;
     a->x += nx * (reach - d);
     a->z += nz * (reach - d);
     float v = a->vx * nx + a->vz * nz;
     if (v >= 0)
         return;
-    a->vx = clamp(a->vx - 1.52f * v * nx, -6, 6);
-    a->vz = clamp(a->vz - 1.52f * v * nz, -8, 5);
+    float rebound = p->arcade ? 1.27f : 1.41f;
+    a->vx = clamp(a->vx - rebound * v * nx, -6, 6);
+    a->vz = clamp(a->vz - rebound * v * nz, -8, 5);
     if (v < -1) {
-        p->clang |= triangle ? 1 : 2;
+        p->clang |= 1 << type;
+        p->impacts++;
+        if (type == GEAR)
+            a->vx = clamp(a->vx + (x < 180 ? 1.3f : -1.3f) * nz, -6, 6);
         p->impact_x = (int)(a->x - nx * a->radius);
         p->impact_z = (int)(a->z - nz * a->radius);
     }
 }
 
 static void fall(Pusher *p, Coin *a, int gate_radius) {
-    float prior = a->z;
+    float prior = a->z, old_x = a->x;
     a->vz = clamp(a->vz - .19f, -8, 5);
     a->z += a->vz * .5f;
     a->x += a->vx * .5f;
     a->spin += 5;
-    if (p->arcade) {
-        for (int i = 1; i < 8; i++)
-            bumper(p, a, i * 45, CPR_LANE_Z, 0, 2);
-    } else {
-        for (int i = 0; i < 4; i++) {
-            const Pin *pin = cpr_pins + i;
-            bumper(p, a, pin->x, pin->z, pin->triangle, pin->triangle ? 18 : 10);
-        }
+    const Pin *pins = p->arcade ? cpr_guides : cpr_pins;
+    for (int i = 0; i < (p->arcade ? CPR_GUIDES : CPR_PINS); i++) {
+        const Pin *pin = pins + i;
+        bumper(p, a, pin->x, pin->z, pin->type, pin->radius);
+    }
+    if (p->arcade && a->z < CPR_GATE_Z) {
+        // Project onto the vertical segment of each silver divider.
+        float nearest = clamp(a->z, CPR_LANE_Z - 10, CPR_LANE_Z + 10);
+        for (int i = 0; i <= 8; i++)
+            bumper(p, a, i * 45, nearest, STUD, 4);
     }
     if (a->x < a->radius || a->x > CPR_WIDTH - a->radius) {
         a->x = clamp(a->x, a->radius, CPR_WIDTH - a->radius);
@@ -249,7 +297,8 @@ static void fall(Pusher *p, Coin *a, int gate_radius) {
     // A bounce on a lane divider can carry the coin back above the gate.
     if (!a->crossed && prior > CPR_GATE_Z && a->z <= CPR_GATE_Z) {
         a->crossed = 1;
-        int delta = (int)a->x - cpr_gate(p);
+        float t = (prior - CPR_GATE_Z) / (prior - a->z);
+        float delta = old_x + t * (a->x - old_x) - cpr_gate(p);
         if (delta >= -gate_radius && delta <= gate_radius)
             p->gates++;
     }
@@ -261,10 +310,43 @@ static void fall(Pusher *p, Coin *a, int gate_radius) {
         a->state = STATE_DECK;
         a->crossed = 0;
         a->vx *= .32f;
-        a->vy = 1.6f - a->vz * .23f;
+        a->vy = 4.3f - a->vz * .23f;
         a->vz *= .48f;
         a->tilt = 68;
         p->landed++;
+    }
+}
+
+// Detached coins are excluded from every contact and sensor. The capture
+// pulse occurs once, while the slot remains occupied until it clears the chute.
+static void drop(Coin *a) {
+    float arm = a->chute == FRONT ? a->y - CPR_EDGE
+                : a->chute == LEFT_CHUTE ? -a->x : a->x - CPR_WIDTH;
+    int turn = 2 + (int)clamp(arm * 5 / a->radius, 0, 6);
+    a->tilt = cpr_limit(a->tilt + turn, 0, 85);
+    a->vz -= .39f;
+    a->z += a->vz * .5f;
+    a->x += a->vx * .5f;
+    a->y += a->vy * .5f;
+}
+static void detach(Pusher *p, Coin *a) {
+    a->state = STATE_DROPPING;
+    a->tilt = 0;
+    a->vz = 0;
+    if (a->x < 0 || a->x > CPR_WIDTH) {
+        a->chute = a->x < 0 ? LEFT_CHUTE : RIGHT_CHUTE;
+        a->vx = (a->x < 0 ? -1 : 1) * clamp(a->x < 0 ? -a->vx : a->vx, 1, 3);
+        a->vy *= .3f;
+        p->leaked++;
+    } else {
+        a->chute = FRONT;
+        a->vy = clamp(a->vy, 1, 3);
+        a->vx *= .3f;
+        int n = p->fallen++;
+        p->hits[n].x = (int)a->x;
+        p->hits[n].kind = a->kind;
+        p->hits[n].tier = a->tier;
+        p->hits[n].bonus = a->bonus;
     }
 }
 
@@ -273,9 +355,15 @@ static void fall(Pusher *p, Coin *a, int gate_radius) {
 void cpr_step(Pusher *p, int speed, int gate_radius) {
     float old = cpr_front(p);
     p->phase = (p->phase + speed) % 720;
+    // Engage the longer stroke only at rear dead centre. A backed-up
+    // feeder moves the real plate, never the free discs directly.
+    if (p->phase < speed) {
+        p->extension = p->blocked ? cpr_limit(p->extension + 18, 0, 42) : 0;
+        p->blocked = 0;
+    }
     p->gate_phase = (p->gate_phase + 2) % 360;
     float delta = cpr_front(p) - old;
-    p->fallen = p->leaked = p->gates = p->clang = p->landed = 0;
+    p->retired = p->impacts = p->fallen = p->leaked = p->gates = p->clang = p->landed = 0;
     for (int i = 0; i < 8; i++)
         p->lanes[i] = 0;
     for (int sub = 1; sub <= 2; sub++) {
@@ -286,23 +374,31 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
                 fall(p, a, gate_radius);
                 continue;
             }
+            if (a->state == STATE_DROPPING) {
+                drop(a);
+                continue;
+            }
             if (a->tilt)
                 a->tilt = a->tilt > 5 ? a->tilt - 5 : 0;
             int upper = a->y <= face && a->z >= CPR_SHELF - .01f;
             float floor = upper ? CPR_SHELF : 0;
-            // A moving base unseats tall prize columns. Higher pieces carry
-            // more lateral momentum, then resolve against the bed normally.
-            if (sub == 1 && a->bonus && a->kind == GOLD && a->z > 36 && a->z < 150 && a->y > face &&
-                a->y < face + 95 && delta > 1 && a->vz > -.5f) {
-                float lever = (a->z - 36) * .012f;
-                a->vx += lever * (a->spin & 1 ? -.75f : .75f);
-                a->vy += lever * delta;
-                a->tilt = 21;
+            if (upper && a->y < 58 + a->radius && a->z > CPR_SHELF + .1f) {
+                floor += (58 + a->radius - a->y) * .19f;
+                if (a->z <= floor + 1 && a->vy < 5)
+                    a->vy += .32f;
             }
             if (a->z <= floor + .01f) {
-                a->vx *= .88f;
-                a->vy = upper ? .78f * a->vy + .22f * (delta > 0 ? delta * 1.18f : delta * .18f)
-                              : .89f * a->vy + .012f;
+                // Coulomb-style sticking in the rest frame of the support.
+                float belt = upper ? delta : 0;
+                float dv = a->vy - belt;
+                if (dv * dv + a->vx * a->vx < (upper ? .36f : .0036f)) {
+                    a->vx = 0;
+                    a->vy = belt;
+                } else {
+                    float drag = upper ? .95f : .90f;
+                    a->vx *= drag;
+                    a->vy = belt + drag * dv;
+                }
             } else {
                 a->vx *= .982f;
                 a->vy *= .982f;
@@ -329,17 +425,14 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
                 break;
         for (int i = p->count - 1; i >= 0; i--) {
             Coin *a = p->coins + i;
-            if (a->x < 0 || a->x > CPR_WIDTH)
-                p->leaked++;
-            else if (a->y >= CPR_EDGE) {
-                int n = p->fallen++;
-                p->hits[n].x = (int)a->x;
-                p->hits[n].kind = a->kind;
-                p->hits[n].tier = a->tier;
-                p->hits[n].bonus = a->bonus;
-            } else
-                continue;
-            *a = p->coins[--p->count];
+            if (a->state == STATE_DROPPING) {
+                if (a->z <= CPR_ABYSS) {
+                    *a = p->coins[--p->count];
+                    p->retired++;
+                }
+            } else if (a->state == STATE_DECK &&
+                       (a->x < 0 || a->x > CPR_WIDTH || a->y > CPR_EDGE))
+                detach(p, a);
         }
     }
     if (p->rail)

@@ -1,7 +1,7 @@
 #ifndef CPR_SCENE_H
 #define CPR_SCENE_H
 #include "cpr_draw.h"
-// World units match the physical table. The camera is pitched down by 24.5 degrees.
+// World units match the physical table. Projection and inverse use the same interpolated lens.
 typedef struct {
     float x, y, z;
 } Vec;
@@ -16,6 +16,7 @@ void crystal(Vec base, float r, float d, float h, float taper, int sides, Color 
 void beam(Vec a, Vec b, float r, Color color);
 void facet(Vec a, Vec b, Vec c, Color color);
 void medallion(Vec base, float r, float thick, int tilt, int kind, int spin);
+void cpr_chute_coin(const Coin *a);
 void cpr_terrain(int scene);
 void cpr_actors(void);
 void cpr_mechanism(void);

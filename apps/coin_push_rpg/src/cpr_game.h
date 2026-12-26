@@ -2,7 +2,8 @@
 #define CPR_GAME_H
 #include "cpr_pusher.h"
 #include <stddef.h>
-#define CPR_SAVE_VERSION 2U
+#define CPR_SAVE_VERSION 3U
+#define CPR_SAVE_BYTES 4064U
 /* Physical padding only. Six visible pixels occupy the final 16-pixel tile. */
 #define CPR_LAND_STRIDE ((CPR_W + 15) & ~15)
 /* Tile-aligned, half-open active band of the arcade machine. */
@@ -33,6 +34,8 @@ static inline unsigned cpr_card_at(int y) {
     int i = (y - PARTY_Y) / CARD_H;
     return HUD_CARD0 << (i < PARTY ? i : PARTY - 1);
 }
+enum { REELS, CHASE, MULTIPLIER };
+enum { PAY_COINS, PAY_TOWER, PAY_JP1, PAY_JP2, PAY_JP3, PAY_ALL, PAY_CHASE, PAY_MULTI };
 enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
 enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
 enum { ATK, DISCOUNT, CRIT, POWER, VENOM, LUCK, BARRIER, VALUE, HUNT, AFFIXES };
@@ -100,13 +103,16 @@ typedef struct {
     int quake, cooldown, aim, multi, automatic, muted;
     int paid, record;
     int ammo[MAG], loaded, reload, swing, arm, fast, ticket, issued;
-    int lanes[8], lines, lamp, spin_index, stack, chain, combo, combo_time;
+    int lanes[8], lines, lamp, spin_index, stack, combo, combo_time;
+    int bank, pools[4], payout_queue, award_total, award, outlet, display_time;
+    int camera, view, game, round, arcade_spins, collection, trigger_lock, rescue;
+    int line_time, chase_prize, ball_lane, ball_y, ball_v, balls, get;
 } Machine;
 typedef struct {
     int id, target, amount, life, critical, ultimate, cell;
 } Effect;
 typedef struct {
-    int paused, held, drag, repeat, shake, tab, slide, page, selected, position, item, branch,
+    int paused, held, drag, shake, tab, slide, page, selected, position, item, branch,
         target;
     int clang, cx, cz, flash_gate, paper, prize_time, lightning;
     int banner, sound, shock, flashing;
@@ -154,11 +160,14 @@ int cpr_build(int town);
 int cpr_boss(void);
 int cpr_enemy_count(void);
 void cpr_encounter(void);
+void cpr_setup_table(int arcade);
 void cpr_mode(int mode, int index);
 void cpr_pay(int amount, int x);
+void cpr_pay_material(int kind, int tier, int x);
 void cpr_battle(void);
 void cpr_clear_wave(void);
 void cpr_reward(int prize);
+void cpr_giant_prize(void);
 void cpr_collect(int kind, int tier, int x, int gate);
 int cpr_shoot(void);
 void cpr_game_init(uint32_t seed);

@@ -66,6 +66,12 @@ int state(int key) {
         return CPR_W;
     case 17:
         return CPR_H;
+    case 18:
+        return cpr.m.camera;
+    case 19:
+        return cpr.m.view;
+    case 20:
+        return cpr.m.bank;
     default:
         return -1;
     }

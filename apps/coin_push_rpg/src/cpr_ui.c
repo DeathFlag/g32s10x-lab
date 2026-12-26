@@ -54,8 +54,14 @@ void cpr_game_key(int key) {
     case ' ':
         cpr_shoot();
         break;
+    case 'v':
+    case 'V':
+        if (P.mode == ARCADE)
+            M.camera ^= 1;
+        break;
     case 'x':
-        M.multi = (M.multi + 1) % 4;
+        if (P.mode != ARCADE)
+            M.multi = (M.multi + 1) % 4;
         break;
     }
 }
@@ -152,7 +158,8 @@ static void panel_touch(int x, int y) {
 }
 int cpr_drop_zone(int x, int y) {
     return !U.paused && !U.tab &&
-           ((x >= 250 && x < 604 && y >= 37 && y < 430) || (x >= 136 && x < 195 && y >= 430));
+           (P.mode == ARCADE ? (x >= 132 && x < 722 && y >= 37) :
+            ((x >= 250 && x < 604 && y >= 37 && y < 430) || (x >= 136 && x < 195 && y >= 430)));
 }
 void cpr_game_touch(int event, int x, int y) {
     if (event == UP) {
@@ -181,13 +188,19 @@ void cpr_game_touch(int event, int x, int y) {
         panel_touch(x, y);
     else if (cpr_drop_zone(x, y)) {
         U.held = 1;
-        U.drag = y < 430;
+        U.drag = P.mode == ARCADE || y < 430;
         if (U.drag && !M.swing)
             M.aim = cpr_limit(180 + (x - 427) * 8 / 7, 25, 335);
         cpr_shoot();
-        U.repeat = 14;
     } else if (x >= 722) {
-        if (y >= 393) {
+        if (P.mode == ARCADE) {
+            if (y >= 9 && y < 95 && x >= 734 && x < 843)
+                cpr_game_key('v');
+            else if (y >= 398 && y < 454)
+                cpr_game_key('w');
+            else if (y >= 356 && y < 386)
+                M.muted = !M.muted;
+        } else if (y >= 393) {
             if (x < 790) {
                 if (P.tickets > 0) {
                     P.tickets--;
@@ -369,7 +382,7 @@ static void bottom_controls(void) {
 void cpr_controls(void) {
     if (cpr_hud & HUD_TOP)
         top_controls();
-    if (cpr_hud & HUD_BOTTOM)
+    if ((cpr_hud & HUD_BOTTOM) && P.mode != ARCADE)
         bottom_controls();
     if (U.tab) {
         shade(37, 393);

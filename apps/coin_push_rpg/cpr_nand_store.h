@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CPR_SAVE_BYTES 3228U
+#include "cpr_game.h"
 
 typedef struct {
     bool ready, busy;

@@ -56,8 +56,8 @@ static uint32_t header_crc(const Header *h)
 }
 
 /* The outer NAND journal is still CPR1/version 1. Its payload has its own
- * little-endian version and CRC. Reject portrait saves before ranking seq:
- * v1 and v2 use the same 3228 bytes and can both have valid outer CRCs.
+ * little-endian version and CRC. Reject older layouts before ranking seq.
+ * A legacy v1/v2 slot can still have a valid outer CRC.
  * Zero-length journal entries remain authoritative reset markers. */
 static bool valid(const Record *r)
 {

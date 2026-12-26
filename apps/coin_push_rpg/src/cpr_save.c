@@ -1,6 +1,6 @@
 #include "cpr_game.h"
 // Explicit little-endian wire layout. No ABI padding, pointers or native floats.
-// Header: CPR1, version, length, CRC32. Body includes 220 fixed 12-byte slots.
+// Header: CPR1, version, length, CRC32. Body includes 288 fixed 12-byte slots.
 enum { HEADER = 12, SAVE_CAP = 4095 };
 typedef struct {
     uint8_t *out;
@@ -96,7 +96,7 @@ static void body(Stream *s) {
     int slots[HEROES] = {0};
     for (int i = 0; i < BAG; i++) {
         Gear *g = p->bag + i;
-        // Two nibbles per byte leave 144 bytes for v2 machine state.
+        // Two nibbles per byte leave 144 bytes for the machine state.
         uint8_t *a = &g->affix[0];
         int desc = g->slot | (g->grade << 4), lv = g->level | (g->owner << 4);
         int mods = a[0] | (a[1] << 4);
@@ -150,16 +150,44 @@ static void body(Stream *s) {
     BYTE(m->ticket, 9);
     TOTAL(m->issued);
     BYTE(m->lines, 255);
-    BYTE(m->lamp, 2);
+    BYTE(m->lamp, 3);
     BYTE(m->spin_index, 4);
-    BYTE(m->stack, 1);
-    BYTE(m->chain, 90);
+    BYTE(m->stack, 2);
+    TOTAL(m->bank);
+    for (int i = 0; i < 4; i++)
+        TOTAL(m->pools[i]);
+    TOTAL(m->payout_queue);
+    TOTAL(m->award_total);
+    if (m->payout_queue < 16 * m->stack || m->payout_queue > m->award_total)
+        s->bad = 1;
+    BYTE(m->award, PAY_MULTI);
+    BYTE(m->outlet, 7);
+    BYTE(m->display_time, 40);
+    BYTE(m->camera, 1);
+    BYTE(m->view, 24);
+    BYTE(m->game, MULTIPLIER);
+    BYTE(m->round, 4);
+    TOTAL(m->arcade_spins);
+    BYTE(m->collection, 255);
+    BYTE(m->trigger_lock, 14);
+    BYTE(m->rescue, 240);
+    BYTE(m->line_time, 24);
+    BYTE(m->chase_prize, 7);
+    BYTE(m->ball_lane, 2);
+    WORD(m->ball_y, 384);
+    int speed = m->ball_v + 8;
+    BYTE(speed, 64);
+    if (s->in)
+        m->ball_v = speed - 8;
+    BYTE(m->balls, 5);
+    BYTE(m->get, 150);
+
     BYTE(cpr.ui.shock, 90);
     BYTE(cpr.ui.prize_time, 55);
     TOTAL(m->combo);
     BYTE(m->combo_time, 90);
-    BYTE(m->spinning, 42);
-    BYTE(m->spins, 50);
+    BYTE(m->spinning, p->mode == ARCADE ? 150 : 42);
+    BYTE(m->spins, 99);
     BYTE(m->wheel, 140);
     BYTE(m->wheels, 32);
     BYTE(m->prize, 7);
@@ -175,11 +203,13 @@ static void body(Stream *s) {
     BYTE(m->muted, 1);
     TOTAL(m->paid);
     TOTAL(m->record);
+    BYTE(d->extension, 42);
+    BYTE(d->blocked, 1);
     WORD(d->phase, 719);
     WORD(d->gate_phase, 359);
     WORD(d->rail, 1000);
     // Reserve the rest of the fixed NAND envelope, covered by CRC.
-    enum { COIN_OFFSET = 3228 - 12 * CPR_MAX - 1 };
+    enum { COIN_OFFSET = CPR_SAVE_BYTES - 12 * CPR_MAX - 2 };
     if (s->pos > COIN_OFFSET || s->end < COIN_OFFSET) {
         s->bad = 1;
         return;
@@ -187,45 +217,59 @@ static void body(Stream *s) {
     while (s->pos < COIN_OFFSET)
         field(s, 0, 1, 0);
     int count = d->count;
-    BYTE(count, CPR_MAX);
-    if (s->in)
+    WORD(count, CPR_MAX);
+    if (s->in) {
         d->count = 0;
+        d->arcade = p->mode == ARCADE;
+    }
     for (int i = 0; i < CPR_MAX; i++) {
         Coin empty = {0};
         Coin *a = i < count ? &d->coins[i] : &empty;
-        int k = a->kind + a->bonus * KINDS, t = a->tier, spin = a->spin;
-        // Codes 90..92 preserve the one-shot wall sensors across a midair save.
-        int pose = a->state == STATE_FALLING ? 90 + a->crossed : a->tilt;
-        k |= (pose & 7) << 5;
-        t |= (pose >> 3) << 4;
-        BYTE(k, 255);
-        BYTE(t, 255);
-        int tilt = (k >> 5) | ((t >> 4) << 3);
-        k &= 31;
-        t &= 15;
-        if (k >= 2 * KINDS || t > 10 || tilt > 92)
-            s->bad = 1;
+        // Low 24 bits: kind+bonus (5), tier (7), tilt (7), state (2),
+        // one-shot sensor or chute (2). The spare bit must remain clear.
+        int sensor = a->state == STATE_DROPPING ? a->chute : a->crossed;
+        int k = a->kind + a->bonus * KINDS;
+        int code = k | (a->tier << 5) | (a->tilt << 12) | (a->state << 19) | (sensor << 21);
+        FIELD(code, 3, 0x7fffff);
+        int spin = a->spin;
         BYTE(spin, 255);
-        float x = field(s, (uint32_t)(a->x * 32 + .5f), 2, 11520) / 32.f;
-        float y = field(s, (uint32_t)(a->y * 32 + .5f), 2, 11520) / 32.f;
-        float z = field(s, (uint32_t)(a->z * 32 + .5f), 2, 65535) / 32.f;
+        // Two 13-bit positions and one 14-bit elevation, signed via bias.
+        // Covers both side gutters and the full descent below the lip.
+        int x = (int)(a->x * 16 + 1024.5f);
+        int y = (int)(a->y * 16 + 512.5f);
+        int z = (int)(a->z * 16 + 2048.5f);
+        if (!s->in && ((unsigned)x > 8191 || (unsigned)y > 8191 || (unsigned)z > 16383))
+            s->bad = 1;
+        uint32_t xy = transfer(s, (unsigned)x | ((unsigned)y << 13) | ((unsigned)z << 26), 4);
+        z = (int)((xy >> 26) | (transfer(s, (unsigned)z >> 6, 1) << 6));
+        x = (int)(xy & 8191) - 1024;
+        y = (int)((xy >> 13) & 8191) - 512;
         float vx = (int)transfer(s, (uint32_t)cpr_clip(a->vx * 12 + 128.5f, 0, 255), 1) - 128;
         float vy = (int)transfer(s, (uint32_t)cpr_clip(a->vy * 12 + 128.5f, 0, 255), 1) - 128;
-        float vz = (int)transfer(s, (uint32_t)cpr_clip(a->vz * 12 + 128.5f, 0, 255), 1) - 128;
+        float vz = (int)transfer(s, (uint32_t)cpr_clip(a->vz * 6 + 128.5f, 0, 255), 1) - 128;
         if (s->in && i < count) {
-            if (!t || k >= 2 * KINDS) {
+            k = code & 31;
+            int tier = (code >> 5) & 127, state = (code >> 19) & 3;
+            int tilt = (code >> 12) & 127;
+            sensor = code >> 21;
+            if (!tier || k >= 2 * KINDS || state > STATE_DROPPING || tilt > 90 || sensor > 2 ||
+                (state != STATE_DROPPING && (x < 0 || x > 5760 || y < 0 || y > 5760 || z < 2048)) ||
+                (state == STATE_DECK && sensor) || (state == STATE_DROPPING && tilt > 85)) {
                 s->bad = 1;
                 return;
             }
-            cpr_add(d, k % KINDS, t, x, y, z);
+            cpr_add(d, k % KINDS, tier, x / 16.f, y / 16.f, (z - 2048) / 16.f);
             a->bonus = k / KINDS;
             a->spin = spin;
-            a->state = tilt >= 90 ? STATE_FALLING : STATE_DECK;
-            a->crossed = tilt >= 90 ? tilt - 90 : 0;
-            a->tilt = tilt >= 90 ? 90 : tilt;
+            a->state = state;
+            a->tilt = tilt;
+            if (state == STATE_DROPPING)
+                a->chute = sensor;
+            else
+                a->crossed = sensor;
             a->vx = vx / 12;
             a->vy = vy / 12;
-            a->vz = vz / 12;
+            a->vz = vz / 6;
         }
     }
 }
@@ -245,7 +289,7 @@ size_t cpr_game_save_encode(uint8_t *buf, size_t cap) {
     return length;
 }
 int cpr_game_save_decode(const uint8_t *buf, size_t len) {
-    if (buf && len >= HEADER && len <= SAVE_CAP) {
+    if (buf && len == CPR_SAVE_BYTES) {
         Stream s = {0, buf, 0, len, 0};
         if (transfer(&s, 0, 4) == 0x31525043 && transfer(&s, 0, 2) == CPR_SAVE_VERSION &&
             transfer(&s, 0, 2) == len && transfer(&s, 0, 4) == crc32(buf + HEADER, len - HEADER)) {

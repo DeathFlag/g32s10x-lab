@@ -16,7 +16,7 @@ typedef struct {
 } Terrain;
 static Terrain terrain[TERRAIN_COUNT];
 _Alignas(ALIGN) static uint16_t depth[DEPTH_PIXELS];
-static const graphics3d_rect_t viewport = {132 - VIEW_X, 0, 590, VIEW_H};
+static graphics3d_rect_t viewport = {132 - VIEW_X, 0, 590, VIEW_H};
 static graphics3d_target_t target;
 static uint8_t coarse[CAP];
 static graphics3d_vertex_t verts[CAP];
@@ -55,20 +55,33 @@ static inline void reserve(void) {
     if (nv > CAP - 48 || nf > CAP - 48)
         flush();
 }
+typedef struct {
+    float distance, focal, up, forward, offset;
+} Lens;
+static Lens lens;
+static void set_view(int arcade, int step) {
+    float t = step / 24.f;
+    t = t * t * (3 - 2 * t);
+    float up = arcade ? .30f + t * .27f : .245f;
+    lens = (Lens){1200 - 100 * t, arcade ? 880 + 310 * t : 850,
+                  up, cpr_root(1 - up * up), 87 - 157 * t};
+}
 static inline float zoom(Vec p) {
-    float d = 1200.f - .91f * p.y - .414f * p.z;
-    return 950.f / (d < 460.f ? 460.f : d > 2600.f ? 2600.f : d);
+    float d = lens.distance - lens.forward * p.y - lens.up * p.z;
+    return lens.focal / cpr_clip(d, lens.focal * .47f, 2600);
+}
+static inline float projected_y(Vec p) {
+    return lens.offset + lens.up * p.y - lens.forward * p.z;
 }
 Screen screen_at(Vec p) {
     float k = zoom(p);
-    return (Screen){(int)(427.5f + (p.x - 180) * k),
-                    (int)(240.5f + (28 + .414f * p.y - .91f * p.z) * k)};
+    return (Screen){(int)(427.5f + (p.x - 180) * k), (int)(240.5f + projected_y(p) * k)};
 }
-// Inverse projection on a vertical plane for set dressing and actor anchors.
 Vec anchor(float x, float y, float depth_y) {
-    float t = (y - 240) / 950.f;
-    float z = (28 + .414f * depth_y - t * (1200 - .91f * depth_y)) / (.91f - .414f * t);
-    return vec(180 + (x - 427) * (1200 - .91f * depth_y - .414f * z) / 950.f, depth_y, z);
+    float t = (y - 240) / lens.focal;
+    float d = lens.distance - lens.forward * depth_y;
+    float z = (lens.offset + lens.up * depth_y - t * d) / (lens.forward - lens.up * t);
+    return vec(180 + (x - 427) * (d - lens.up * z) / lens.focal, depth_y, z);
 }
 static inline int project_x(float x, float k) {
     return (int)(6832 + (x - 180) * 16 * k) - 16 * VIEW_X;
@@ -77,7 +90,7 @@ static inline float project(int index, Vec p, int light) {
     float k = zoom(p);
     graphics3d_vertex_t *v = &verts[index];
     v->x = project_x(p.x, k);
-    v->y = (int)(3840 + (28 + .414f * p.y - .91f * p.z) * 16 * k) - 16 * VIEW_Y;
+    v->y = (int)(3840 + projected_y(p) * 16 * k) - 16 * VIEW_Y;
     // Reciprocal camera depth is linear in screen space.
     v->z = (uint16_t)(65520 - 30000 * k);
     v->light = (uint8_t)light;
@@ -204,6 +217,23 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
     float sn = tilt ? cpr_sine(tilt) : 0, cs = tilt ? cpr_sine(90 - tilt) : 1;
     int start = nv;
     Color col = metal[kind];
+    // The far bed projects to only a few pixels in height. At capacity
+    // reserve octagons for the foreground, tumbling discs and large prizes.
+    if (!tilt && r == CPR_RADIUS && p.y < 282 && D.count > 232 && kind <= GOLD &&
+        (P.mode != ARCADE || M.view < 12)) {
+        for (int j = 0; j < 6; j++) {
+            float x = p.x + cx[2*j] * r, y = p.y + cy[2*j] * r;
+            vertex(vec(x, y, p.z), 210);
+            vertex(vec(x, y, p.z + thick), 255);
+        }
+        for (int j = 0; j < 6; j++) {
+            int a = start + 2*j, b = j == 5 ? start : a + 2;
+            quad(a, b, b+1, a+1, mix(col, INK, j == 1 ? 67 : 125));
+            if (j && j < 5)
+                tri(start+1, a+1, b+1, j == 4 ? mix(col, WHITE, 112) : col);
+        }
+        return;
+    }
     // Tilt around x, keeping the lower rim on its support. Octagonal cap
     // and a bevelled skirt with culling in projected space.
     if (tilt != 90)
@@ -212,7 +242,7 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
     int glint = 1 + ((spin & 255) * 6 >> 8);
     // On crowded beds, terminate the shallow end facets in a single
     // chamfer. Preserve the octagonal silhouette and full upper cap.
-    int narrow = tilt == 0 && r == 14 && D.count >= 100;
+    int narrow = tilt == 0 && r == CPR_RADIUS && D.count >= 100;
     static const int shade[8] = {169, 126, 61, 97, 134, 181, 178, 175};
     static const float ring[] = {1, .70710678f, 0, -.70710678f, -1, -.70710678f, 0, .70710678f};
     for (int row = 0; row < 5; ++row) {
@@ -246,7 +276,7 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
     }
     /* Keep the existing cap engraving independent of the skirt threshold. */
     if (kind >= GIANT || tilt == 90 ||
-        (p.y > 245 && r == 14 && (spin & 3) == 1 && (tilt || D.count < 175))) {
+        (p.y > 245 && r == CPR_RADIUS && (spin & 3) == 1 && (tilt || D.count < 175))) {
         Vec t = vec(p.x, p.y + (thick + .45f) * sn, p.z + (thick + .45f) * cs);
         int a = nv;
         coin_pair(a, a + 2, t, -r * .43f, 255);
@@ -255,6 +285,34 @@ void medallion(Vec p, float r, float thick, int tilt, int kind, int spin) {
         nv += 4;
         tri(a, a + 1, a + 3, WHITE);
         tri(a + 1, a + 2, a + 3, mix(col, INK, 125));
+    }
+}
+
+// Free rotation about the lip, with the side gutters rotating about Y.
+// The coin centre follows the ballistic trajectory (no support offset).
+void cpr_chute_coin(const Coin *a) {
+    reserve();
+    float sn = cpr_sine(a->tilt), cs = cpr_sine(90 - a->tilt);
+    float dir = a->chute == LEFT_CHUTE ? -1.f : 1.f;
+    int start = nv;
+    Color c = metal[a->kind];
+    for (int j = 0; j < 8; j++) {
+        float u = a->radius * cpr_sine(j * 45 + 90), v = a->radius * cpr_sine(j * 45);
+        for (int k = 0; k < 2; k++) {
+            float h = k * a->thickness;
+            Vec p = a->chute == FRONT
+                ? vec(a->x + u, a->y + v * cs + h * sn, a->z - v * sn + h * cs)
+                : vec(a->x + u * cs + dir * h * sn, a->y + v, a->z - dir * u * sn + h * cs);
+            vertex(p, k ? 255 : 190);
+        }
+    }
+    for (int j = 0; j < 8; j++) {
+        int u = start + 2 * j, v = start + 2 * ((j + 1) & 7);
+        quad(u, v, v + 1, u + 1, mix(c, INK, j & 1 ? 90 : 130));
+        if (j && j < 7) {
+            tri(start + 1, u + 1, v + 1, j == 2 ? mix(c, WHITE, 135) : c);
+            tri(start, v, u, mix(c, INK, 92));
+        }
     }
 }
 
@@ -372,19 +430,22 @@ static void bind_view(uint16_t *pixels, int stride, uint16_t *z) {
 static void bake(int scene, Terrain *t, uint16_t *scratch, int stride) {
     if (!cpr_bakes) {
         __builtin_memset(coarse, 1, sizeof coarse);
+        set_view(0, 0);
         bake_shields();
     }
 #ifdef CPR_BOARD_G32S107
     clean_sides = 0;
     cpr_hud = HUD_ALL;
 #endif
+    set_view(scene == 5, scene == 5 ? M.view : 0);
+    viewport.height = VIEW_H;
     bind_view(scratch, stride, t->z);
     if (graphics3d_clear_depth(&target, NULL, GRAPHICS3D_DEPTH_FAR) != GRAPHICS3D_OK)
         ++cpr_errors;
     cpr_terrain(scene);
     flush();
     cpr_capture_terrain(t->color, scratch, stride);
-    t->key = scene + 1;
+    t->key = scene + 1 + (scene == 5 ? M.view : 0);
     ++cpr_bakes;
 }
 
@@ -402,8 +463,11 @@ void cpr_scene(uint16_t *pixels, int stride) {
                 : P.mode == CHALLENGE ? P.challenge + 1
                                       : P.stage / 5;
     Terrain *t = &terrain[TERRAIN_COUNT == 1 ? 0 : scene];
-    if (t->key != scene + 1)
+    int view = scene == 5 ? M.view : 0;
+    if (t->key != scene + 1 + view)
         bake(scene, t, pixels, stride);
+    set_view(scene == 5, view);
+    viewport.height = scene == 5 ? VIEW_H : 430 - VIEW_Y;
     int narrow = 0;
 #ifdef CPR_BOARD_G32S107
     narrow = clean_sides && P.mode == ARCADE && !(cpr_hud & HUD_SIDES);

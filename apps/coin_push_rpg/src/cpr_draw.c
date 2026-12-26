@@ -324,7 +324,7 @@ void cpr_capture_terrain(uint16_t *out, const uint16_t *in, int stride) {
 void cpr_restore(uint16_t *out, const uint16_t *in, int stride, int narrow) {
     int x = narrow ? MACHINE_LEFT : 132;
     int width = narrow ? MACHINE_RIGHT - MACHINE_LEFT : 590;
-    for (int y = 0; y < VIEW_H; ++y)
+    for (int y = 0; y < (P.mode == ARCADE ? VIEW_H : 430 - VIEW_Y); ++y)
         copy_pixels(out + (VIEW_Y + y) * stride + x, in + y * VIEW_W + (x - VIEW_X), width);
 }
 void cpr_restore_depth(uint16_t *out, const uint16_t *in, int narrow) {
@@ -349,20 +349,25 @@ static int control_pixels(int value, int total) {
 
 /* Compare exact display inputs, keeping independently animated regions separate. */
 static unsigned hud_changes(void) {
-    static int old_mag[8 + MAG], old_cards[PARTY][8], old_status[14], old_funds[4];
-    static int old_lamps[4], old_ticket[3];
-    static int old_bag[3], old_top[5], old_bottom[6], old_rewards[3];
-    int mag[8 + MAG] = {P.mode, P.stage, P.floor, cpr_boss(), P.mode == ARCADE ? P.gold : 0,
+    static int old_mag[8 + MAG], old_cards[PARTY][8], old_status[14], old_funds[6];
+    static int old_lamps[8], old_ticket[5];
+    static int old_bag[6], old_top[5], old_bottom[6], old_rewards[3];
+    int mag[8 + MAG] = {P.mode, P.stage, P.floor, cpr_boss(), P.mode == ARCADE ? M.bank : 0,
                         M.loaded, M.reload, 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE]};
     for (int i = 0; i < M.loaded; ++i)
         mag[8+i] = M.ammo[i];
     unsigned dirty = U.clang && P.mode != ARCADE ? HUD_TOP : 0;
-    int ticket[3] = {M.issued, M.ticket, U.paper < 14 ? U.paper : 14};
-    int lamps[4] = {P.mode == ARCADE};
+    // Switching cabinets changes ownership of the entire bottom band.
+    if ((old_mag[0] == ARCADE) != (P.mode == ARCADE))
+        dirty = HUD_ALL;
+    int ticket[5] = {M.issued, M.ticket, U.paper, P.mode, M.arcade_spins};
+    int lamps[8] = {P.mode == ARCADE};
     if (P.mode == ARCADE) {
         lamps[1] = G.frame / 6 % 5;
         lamps[2] = U.prize_time ? M.lamp + 1 : 0;
         lamps[3] = !!U.shock;
+        for (int i = 0; i < 4; i++)
+            lamps[4+i] = M.pools[i];
     } else {
         int limit = cpr_limit_party();
         for (int i = 0; i < PARTY; ++i) {
@@ -384,30 +389,30 @@ static unsigned hud_changes(void) {
             }
         }
     }
-    int funds[4] = {P.gold, P.gems, P.tickets, P.dust};
+    int funds[6] = {P.gold, P.gems, P.tickets, P.dust, P.mode, M.camera};
     int status[14] = {P.mode};
     if (P.mode == ARCADE) {
-        if (M.wheel)
-            status[1] = 1 + wheel_angle();
-        else
-            for (int i = 0; i < 8; ++i)
-                status[2+i] = M.lanes[i];
+        status[1] = M.collection;
+        for (int i = 0; i < 8; ++i)
+            status[2+i] = M.lanes[i];
+        dirty |= HUD_BOTTOM | HUD_REWARDS;
+        if (M.view)
+            dirty |= HUD_TOP;
     } else {
         int battle[] = {cpr_boss(), B.hp[0], B.hp[1], B.hp[2], B.max, B.angry,
                         !!B.frost, !!B.poison, !!B.burn, !!B.rest, B.charge * 108 / 300,
                         !!M.combo_time, M.combo};
         __builtin_memcpy(status + 1, battle, sizeof battle);
     }
-    int bag[3] = {M.jp, M.muted, P.tickets};
+    int bag[6] = {M.jp, M.muted, P.tickets, P.mode, P.mode == ARCADE && D.rail,
+                  P.mode == ARCADE ? M.cooldown : 0};
     int top[5] = {M.automatic, M.swing, M.fast, (int)cpr_hints(), U.new_gear};
     int quake = 540 - 90 * P.talent[QUAKE];
     int rail = U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL];
     int bottom[6] = {M.multi, !!U.shake, !!D.rail, control_pixels(quake - M.quake, quake),
                      control_pixels(1200 - M.cooldown, 1200), control_pixels(D.rail, rail)};
     int rewards[3] = {P.mode};
-    if (P.mode == ARCADE) {
-        rewards[1] = wheel_slot();
-    } else {
+    if (P.mode != ARCADE) {
         rewards[1] = M.spins + !!M.spinning;
         rewards[2] = M.spinning || U.flash_gate ? M.spin_index + 1 : 0;
     }

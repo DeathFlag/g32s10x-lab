@@ -27,9 +27,9 @@ static inline int wheel_angle(void) {
 }
 static inline int wheel_slot(void) { return wheel_angle() / 45; }
 extern const Color quality[5], classes[HEROES];
-/* Opaque HUD covers x<132, x>=722, y<37 and y>=430. Round out to eight
+/* Opaque HUD covers x<132, x>=722, y<37 and (adventure only) y>=430. Round out to eight
  * lanes for masked rasterization, without dropping the visible border. */
-enum { VIEW_X = 128, VIEW_Y = 37, VIEW_W = 600, VIEW_H = 393 };
+enum { VIEW_X = 128, VIEW_Y = 37, VIEW_W = 600, VIEW_H = CPR_H - VIEW_Y };
 #ifdef CPR_BOARD_G32S107
 enum { CPR_SCENE_PITCH = CPR_LAND_STRIDE };
 extern unsigned cpr_hud;

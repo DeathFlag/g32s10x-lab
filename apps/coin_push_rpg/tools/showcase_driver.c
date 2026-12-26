@@ -72,12 +72,13 @@ int main(void) {
     assert(U.clang);
     snap("01_adventure");
     formation(ARCADE, 0, 0);
-    M.stack = 1;
-    advance(13);
+    for (int i = 0; i < 3; i++)
+        M.slots[i] = 4;
+    M.spinning = 1;
+    advance(34);
     snap("02_stack_avalanche");
-    cpr_reward(WHEEL);
     cpr_reward(JACKPOT);
-    advance(44);
+    advance(118);
     snap("03_wheel_jp");
 
     formation(CHALLENGE, 1, 0);
@@ -122,8 +123,8 @@ int main(void) {
     M.swing = 0;
     M.aim = 180;
     cpr_shoot();
-    D.gate_phase = 310;
-    for (int i = 0; i < 65 && !M.spinning; i++)
+    D.gate_phase = 28;
+    for (int i = 0; i < 165 && !M.spinning; i++)
         advance(1);
     assert(M.spinning);
     M.ticket = 9;
@@ -154,8 +155,32 @@ int main(void) {
     formation(ADVENTURE, 1, 0);
     cpr_reward(GUARD);
     M.spinning = 1;
-    M.spin_index = 1;
+    M.spin_index = 2;
     advance(5);
     snap("25_barrier");
+    formation(ARCADE, 0, 0);
+    M.round = 2;
+    M.arcade_spins = 1;
+    advance(40);
+    snap("26_chase");
+    formation(ARCADE, 0, 0);
+    M.round = 4;
+    M.arcade_spins = 1;
+    advance(70);
+    snap("27_multiplier");
+    formation(ARCADE, 0, 0);
+    cpr_reward(JACKPOT);
+    advance(130);
+    cpr_game_key('v');
+    advance(24);
+    assert(M.view == 24);
+    snap("28_close");
+    for (int t = 0; t < 300 && !D.fallen; ++t)
+        advance(1);
+    assert(D.fallen);
+    advance(7);
+    snap("29_overhang");
+    advance(6);
+    snap("30_abyss");
     return 0;
 }

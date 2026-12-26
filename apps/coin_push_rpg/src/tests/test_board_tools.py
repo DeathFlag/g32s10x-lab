@@ -112,7 +112,7 @@ class SerialReplay:
             r = f"CPR demo ok demo={self.demo}"
         elif cmd == "jp":
             self.peak = True
-            r = f"CPR jp ok mode={self.mode} shock=90 wheel=140"
+            r = f"CPR jp ok mode={self.mode} shock=90 wheel=0 payout=3000"
         elif cmd == "key p":
             r = trace("key ok")
         else:
@@ -123,7 +123,7 @@ class SerialReplay:
 class BoardTools(unittest.TestCase):
     def test_board_gallery(self):
         expected = sorted((flash.APP / "out/showcase").glob("[0-9][0-9]_*.png"))
-        self.assertEqual(len(expected), 25)
+        self.assertEqual(len(expected), 30)
         for png in expected:
             with self.subTest(scene=png.stem), Image.open(png) as reference:
                 pixels = np.fromfile(png.stem, dtype="<u2").reshape(480, 854)

@@ -24,7 +24,7 @@ function Get-CprGalleryHashes {
     & "$temp\board_gallery.exe" | Out-Null
     if ($LASTEXITCODE) { throw 'Board gallery render failed' }
     $frames = Get-ChildItem -File | Where-Object Name -Match '^\d\d_\w+$' | Sort-Object Name
-    if ($frames.Count -ne 25) { throw 'Incomplete board gallery' }
+    if ($frames.Count -ne 30) { throw 'Incomplete board gallery' }
     foreach ($frame in $frames) { (Get-FileHash -LiteralPath $frame.FullName).Hash }
 }
 Assert-CleanProject
@@ -100,7 +100,7 @@ try {
         }
         & python -B "$PSScriptRoot\test_board_tools.py" frames.txt
         if ($LASTEXITCODE) { throw 'Board tooling regression failed' }
-        Write-Host '[PASS] 25 board AIE frames match 854x480 RGB565 reference pixels'
+        Write-Host '[PASS] 30 board AIE frames match 854x480 RGB565 reference pixels'
 
         # Compile the board units separately for RV32. The SDK is simulated.
         @'

@@ -28,22 +28,22 @@ static void disc(void) {
     CHECK(!cpr_add(&p, KINDS, 1, 0, 0, 0));
     p = (Pusher){0};
     for (int i = 0; i < 5; i++)
-        cpr_add(&p, GOLD, 1, 100 + i * 28, 210, 0);
+        cpr_add(&p, GOLD, 1, 100 + i * 22, 210, 0);
     p.coins[0].vx = 5;
     step(1);
     CHECK(p.coins[4].vx > 0);
-    CHECK(p.coins[4].x > 212);
+    CHECK(p.coins[4].x > 188);
     step(30);
     for (int i = 1; i < 5; i++)
-        CHECK(p.coins[i].x - p.coins[i - 1].x > 27.9f);
+        CHECK(p.coins[i].x - p.coins[i - 1].x > 21.9f);
     p = (Pusher){0};
     cpr_add(&p, GIANT, 1, 90, 220, 0);
-    cpr_add(&p, COPPER, 1, 124, 220, 0);
+    cpr_add(&p, COPPER, 1, 117.5f, 220, 0);
     p.coins[0].vx = 6;
     step(1);
     CHECK(p.coins[0].vx > 2);
     CHECK(p.coins[1].vx > p.coins[0].vx);
-    CHECK(p.coins[1].x - p.coins[0].x >= 33.99f);
+    CHECK(p.coins[1].x - p.coins[0].x >= 27.49f);
 }
 static void mechanics(void) {
     p = (Pusher){0};
@@ -55,15 +55,15 @@ static void mechanics(void) {
     CHECK(cpr_gate(&p) != g);
     CHECK(cpr_front(&p) == 83);
     p = (Pusher){0};
-    for (int i = 0; i < 9; i++)
-        cpr_add(&p, GOLD, 1, 180, 100 + 28 * i, 0);
+    for (int i = 0; i < 12; i++)
+        cpr_add(&p, GOLD, 1, 180, 100 + 22 * i, 0);
     int pushed = 0;
     for (int i = 0; i < 60; i++) {
         step(1);
         pushed += p.fallen;
     }
     CHECK(pushed >= 2);
-    CHECK(p.coins[0].y >= cpr_front(&p) + 14);
+    CHECK(p.coins[0].y >= cpr_front(&p) + CPR_RADIUS);
     p = (Pusher){0};
     cpr_add(&p, GOLD, 1, 180, 70, CPR_SHELF);
     p.coins[0].vy = 4;
@@ -73,7 +73,7 @@ static void mechanics(void) {
     p.coins[0].y = cpr_front(&p) - 1;
     step(16);
     CHECK(p.coins[0].z < 1);
-    CHECK(p.coins[0].y >= cpr_front(&p) + 14);
+    CHECK(p.coins[0].y >= cpr_front(&p) + CPR_RADIUS);
     for (int side = 0; side < 2; side++) {
         for (int raised = 0; raised < 2; raised++) {
             p = (Pusher){.rail = raised * 90};
@@ -87,7 +87,7 @@ static void mechanics(void) {
             CHECK(p.count == raised);
             CHECK(leaks == 1 - raised);
             if (raised)
-                CHECK(p.coins[0].x >= 14 && p.coins[0].x <= 346);
+                CHECK(p.coins[0].x >= CPR_RADIUS && p.coins[0].x <= 360 - CPR_RADIUS);
         }
     }
     p = (Pusher){0};
@@ -132,7 +132,7 @@ static void stack(void) {
 static void avalanche(void) {
     p = (Pusher){.rail = 200};
     for (int i = 0; i < 16; i++) {
-        cpr_add(&p, GOLD, 1, 180, 200, 6 * i);
+        cpr_add(&p, GOLD, 1, 180, 112, 6 * i);
         p.coins[i].bonus = 1;
     }
     step(5);
@@ -140,7 +140,7 @@ static void avalanche(void) {
     step(100);
     int scattered = 16 - p.count;
     for (int i = 0; i < p.count; i++)
-        scattered += p.coins[i].y > 245 || p.coins[i].x < 157 || p.coins[i].x > 203;
+        scattered += p.coins[i].y > 193 || p.coins[i].y < 149 || p.coins[i].x < 157 || p.coins[i].x > 203;
     printf("tower: 16 layers, scattered %d on forward stroke\n", scattered);
     CHECK(scattered >= 5);
 }
@@ -157,10 +157,10 @@ static void soak(void) {
             p.rail = 111;
         if (frame % 233 == 100)
             cpr_shake(&p);
-        if (p.count < 190 && frame % 3 == 0) {
+        if (p.count < 265 && frame % 3 == 0) {
             p.arcade = (frame / 600) % 2;
             cpr_release(&p, cpr_rand(&seed) % 3, 1, 30 + cpr_rand(&seed) % 300);
-        } else if (p.count < 190)
+        } else if (p.count < 265)
             cpr_add(&p, cpr_rand(&seed) % KINDS, 1, 24 + cpr_rand(&seed) % 312,
                     46 + cpr_rand(&seed) % 210, 87);
         if (p.count >= 160)
@@ -169,11 +169,16 @@ static void soak(void) {
             max = p.count;
         int n = p.count;
         cpr_step(&p, 7, 31);
-        if (p.count + p.fallen + p.leaked != n || (p.rail && p.leaked))
+        if (p.count + p.retired != n || (p.rail && p.leaked))
             valid = 0;
         for (int j = 0; j < p.count; j++) {
             Coin *a = p.coins + j;
-            if (!(a->x >= 0 && a->x <= 360 && a->y >= a->radius && a->y < 360 && a->z >= 0 &&
+            if (a->state == STATE_DROPPING) {
+                if (a->z <= CPR_ABYSS || a->tilt > 85 || a->chute > RIGHT_CHUTE)
+                    valid = 0;
+                continue;
+            }
+            if (!(a->x >= 0 && a->x <= 360 && a->y >= a->radius && a->y <= 360 && a->z >= 0 &&
                   a->z < 600 && a->vz >= (a->state == STATE_FALLING ? -8 : -5) && a->vz < 10 &&
                   a->vx >= -16 && a->vx < 16 && a->vy >= -16 && a->vy < 16))
                 valid = 0;
@@ -189,77 +194,89 @@ static void soak(void) {
     printf("soak: 12001 frames, peak=%d, loaded=%d, exits=%d, gate=%d, leaks=%d\n", max, loaded,
            paid, hits, leaks);
     CHECK(valid);
-    CHECK(max == 220);
+    CHECK(max == CPR_MAX);
     CHECK(loaded > 1000);
     CHECK(paid > 1000);
     CHECK(hits > 100);
     CHECK(leaks > 10);
 }
-static void vertical(void) {
-    int all = 0, pins = 0, lanes = 0, caught = 0;
-    for (int i = 0; i < 80; i++) {
-        p = (Pusher){.gate_phase = i * 37 % 360, .arcade = i >= 40};
-        CHECK(cpr_release(&p, SILVER, 3, 24 + i % 40 * 8));
-        CHECK(p.coins[0].state == STATE_FALLING && p.coins[0].tilt == 90);
-        int hits = 0, gate = 0, lane = 0, land = 0, upper = 0, lower = 0;
-        for (int t = 0; t < 2800 && p.count; t++) {
+static void overhang(void) {
+    for (int side = FRONT; side <= RIGHT_CHUTE; side++) {
+        p = (Pusher){0};
+        float x = side == FRONT ? 180 : side == LEFT_CHUTE ? .25f : CPR_WIDTH - .25f;
+        cpr_add(&p, GOLD, 3, x, side == FRONT ? CPR_EDGE - .25f : 270, 0);
+        Coin *a = p.coins;
+        step(3600);
+        CHECK(a->x == x && a->y == (side == FRONT ? CPR_EDGE - .25f : 270));
+        CHECK(!a->vx && !a->vy && !p.fallen && !p.leaked);
+        if (side == FRONT)
+            a->vy = 3;
+        else
+            a->vx = side == LEFT_CHUTE ? -3 : 3;
+        step(1);
+        CHECK(p.count == 1 && a->state == STATE_DROPPING && a->chute == side && a->tilt < 10);
+        CHECK(p.fallen == (side == FRONT) && p.leaked == (side != FRONT));
+        cpr_shake(&p);
+        p.rail = 60;
+        int frames = 0, max_tilt = 0;
+        while (p.count && frames++ < 60) {
+            float z = a->z, v = a->vz;
             step(1);
-            if (p.clang) {
-                hits |= p.clang;
-                CHECK(!land);
-            }
-            if (p.gates) {
-                CHECK(!land);
-                gate += p.gates;
-            }
-            for (int k = 0; k < 8; k++)
-                if (p.lanes[k]) {
-                    lanes |= 1 << k;
-                    lane += p.lanes[k];
-                }
-            if (p.landed) {
-                CHECK(p.coins[0].vz < 0 && p.coins[0].tilt > 0);
-                land += p.landed;
-            }
-            if (p.count && land && p.coins[0].state == STATE_DECK) {
-                if (p.coins[0].z == CPR_SHELF)
-                    upper++;
-                if (p.coins[0].z == 0 && upper)
-                    lower++;
+            CHECK(!p.fallen && !p.leaked);
+            if (p.count) {
+                CHECK(!p.retired && a->z < z && a->vz < v && a->tilt >= max_tilt);
+                max_tilt = a->tilt;
             }
         }
-        CHECK(land == 1 && gate <= 1 && lane == p.arcade);
-        if (!upper || !lower || !p.fallen)
-            printf("failed i=%d x=%f y=%f z=%f upper=%d lower=%d leaked=%d\n", i, p.coins[0].x,
-                   p.coins[0].y, p.coins[0].z, upper, lower, p.leaked);
-        CHECK(upper && lower && p.fallen == 1 && !p.leaked);
-        CHECK(p.hits[0].tier == 3 && p.hits[0].kind == SILVER);
-        if (!p.arcade)
-            pins |= hits;
-        if (hits && gate && !p.arcade)
-            all++;
-        caught += gate;
+        CHECK(frames > 12 && max_tilt == 85 && !p.count && p.retired == 1 && a->z <= CPR_ABYSS);
     }
-    printf("vertical: 80 releases, both pins=%d, wall gates=%d, lanes=0x%x, complete "
-           "pin-gate-shelf-edge paths=%d\n",
-           pins, caught, lanes, all);
-    CHECK(all > 0 && pins == 3 && lanes == 255);
-    p = (Pusher){.arcade = 1, .gate_phase = 310};
-    CHECK(cpr_release(&p, GOLD, 1, 180));
-    int gates = 0, dividers = 0, total = 0;
-    for (int t = 0; t < 110; t++) {
-        cpr_step(&p, 6, 48);
-        gates += p.gates;
-        dividers += !!p.clang;
-        for (int i = 0; i < 8; i++)
-            total += p.lanes[i];
+}
+static void vertical(void) {
+    for (int m = 0; m < 3; m++) {
+        int lanes = 0, pins = 0, complete = 0, bounced = 0, gates = 0;
+        for (int i = 0; i < 2400; i++) {
+            p = (Pusher){.arcade = m == 2, .gate_phase = i*29%360, .phase = i*13%720};
+            int x = m == 1 ? 180 + (int)(145*cpr_sine(i*3)) : 25 + i%311;
+            CHECK(cpr_release(&p, SILVER, 3, x));
+            Coin *a = p.coins;
+            if (m == 1)
+                a->vx += 1.1f * cpr_sine(3*i + 90);
+            CHECK(a->state == STATE_FALLING && a->tilt == 90 && a->z == 360);
+            int hits = 0, gate = 0, lane = 0;
+            for (int t = 0; t < 200 && !p.landed; t++) {
+                step(1);
+                hits += p.impacts;
+                pins |= p.clang;
+                gate += p.gates;
+                for (int j = 0; j < 8; j++)
+                    if (p.lanes[j]) {
+                        lanes |= 1 << j;
+                        lane += p.lanes[j];
+                    }
+            }
+            CHECK(p.landed == 1 && gate <= 1 && lane == p.arcade);
+            CHECK(a->state == STATE_DECK && a->vz <= 0 && a->tilt > 0 && a->z >= CPR_SHELF);
+            CHECK(a->tier == 3 && a->kind == SILVER);
+            bounced += hits >= 2 && hits <= 5;
+            gates += gate;
+            complete += gate && hits;
+        }
+        printf("wall %d: 2-5 rebounds %d/2400, gates=%d lanes=%02x pins=%x\n",
+               m, bounced, gates, lanes, pins);
+        CHECK(bounced > 2040 && gates > 100 && gates < 1000 && complete > 0);
+        CHECK(p.arcade ? lanes == 255 : pins == 7);
     }
-    CHECK(gates == 1 && dividers && total == 1);
+    // A single coin cannot travel across an empty lower table by itself.
+    p = (Pusher){0};
+    cpr_release(&p, GOLD, 1, 141);
+    step(400);
+    CHECK(p.count == 1 && p.coins[0].y < CPR_EDGE);
 }
 int main(void) {
     sine_table();
     disc();
     mechanics();
+    overhang();
     stack();
     avalanche();
     vertical();

@@ -103,11 +103,12 @@ static void test_legacy(void)
     CHECK(!reboot() && state.slot_blocks[0] == 1013 && state.slot_blocks[1] == 1012);
     cpr.p.gold = 9999;
     Record old = {.h = {MAGIC, 1, 598, CPR_SAVE_BYTES, 0, 0}};
-    CHECK(cpr_game_save_encode(old.payload, CPR_SAVE_BYTES) == 3228);
-    CHECK(old.payload[4] == 2 && old.payload[5] == 0);
+    CHECK(cpr_game_save_encode(old.payload, CPR_SAVE_BYTES) == CPR_SAVE_BYTES);
+    CHECK(old.payload[4] == 3 && old.payload[5] == 0);
     old.payload[4] = 1; /* Version is outside the game body CRC. */
     CHECK(!cpr_game_save_decode(old.payload, CPR_SAVE_BYTES));
     for (int i = 3; i <= 4; ++i) {
+        old.payload[4] = i - 2;
         old.h.seq++;
         old.h.crc = cpr_nand_crc32(old.payload, old.h.length);
         old.h.header_crc = header_crc(&old.h);
@@ -119,7 +120,7 @@ static void test_legacy(void)
     CHECK(!cpr_nand_store_save_sync() && state.seq == 1 && !state.active_slot);
     CHECK(reboot() && cpr.p.gold == 1111 && state.seq == 1); /* v1 seq=599 loses */
     CHECK(!cpr_nand_store_save_sync() && state.seq == 2 && state.active_slot == 1);
-    CHECK(media[4][0][sizeof(Header)+4] == 2 && media[3][0][sizeof(Header)+4] == 2);
+    CHECK(media[4][0][sizeof(Header)+4] == 3 && media[3][0][sizeof(Header)+4] == 3);
     for (fail_page = 0; fail_page <= 1; ++fail_page) {
         cpr.p.gold = 2222;
         CHECK(cpr_nand_store_save_sync() < 0 && state.seq == 2);
@@ -144,7 +145,7 @@ static void test_storage(void)
     cpr_mode(TOWER, 0);
     while (cpr.table.count < CPR_MAX)
         cpr_add(&cpr.table, STAR, 10, 88, 210, 65);
-    CHECK(cpr_game_save_encode(raw, sizeof raw) == 3228);
+    CHECK(cpr_game_save_encode(raw, sizeof raw) == CPR_SAVE_BYTES);
     CHECK(!cpr_nand_store_save_async() && !erases && pending);
     CHECK(cpr_nand_store_flush(0) != 0);
     cpr.p.gold = 0; /* queued bytes must not reference the live game */
@@ -153,7 +154,7 @@ static void test_storage(void)
     CHECK(!memcmp(media[2][0] + sizeof(Header), raw, PAGE - sizeof(Header)));
     CHECK(!memcmp(media[2][1], raw + PAGE - sizeof(Header), sizeof(raw) + sizeof(Header) - PAGE));
     CHECK(reboot() && cpr_game_save_encode(copy, sizeof copy) == sizeof copy);
-    CHECK(!memcmp(raw, copy, sizeof copy) && cpr.table.count == 220);
+    CHECK(!memcmp(raw, copy, sizeof copy) && cpr.table.count == CPR_MAX);
     cpr.p.gold = 23456;
     CHECK(!cpr_nand_store_save_sync() && state.active_slot == 1 && state.seq == 2);
     CHECK(reboot() && cpr.p.gold == 23456);
@@ -382,29 +383,21 @@ static void test_frame_budget(void)
 
     cpr_game_init(2107);
     cpr_mode(ARCADE, 0);
-    cpr.m.wheel = 20;
-    cpr.m.quake = 100;
-    cpr.m.cooldown = 100;
-    cpr.table.rail = 100;
-    cpr.ui.rail_total = 480;
     cpr_render_cached(s_land_fb);
-    --cpr.m.wheel;
-    --cpr.m.quake;
-    --cpr.m.cooldown;
-    --cpr.table.rail;
     ++cpr.m.lanes[0];
-    ++cpr.b.charge;
-    ++cpr.m.spins;
-    unsigned mask = HUD_BOTTOM | HUD_REWARDS | HUD_STATUS | HUD_FUNDS;
-    CHECK(!(cpr_render_cached(s_land_fb) & mask));
-    ++cpr.p.gold;
-    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_FUNDS);
-    cpr.m.wheel = 30; /* moving within one sector */
-    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_STATUS);
-    cpr.m.wheel = 35; /* crosses a prize boundary */
-    CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_STATUS | HUD_REWARDS));
-    cpr.table.rail = 0;
-    CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_BOTTOM);
+    ++cpr.m.arcade_spins;
+    unsigned mask = HUD_BOTTOM | HUD_REWARDS | HUD_STATUS | HUD_FUNDS | HUD_TICKET;
+    // The open arcade bed owns both bottom tile bands every frame.
+    unsigned bed = HUD_BOTTOM | HUD_REWARDS;
+    CHECK((cpr_render_cached(s_land_fb) & mask) == (bed | HUD_TICKET | HUD_STATUS));
+    ++cpr.m.bank;
+    CHECK((cpr_render_cached(s_land_fb) & (HUD_MAG | mask)) == (bed | HUD_MAG));
+    cpr_game_key('v');
+    CHECK((cpr_render_cached(s_land_fb) & mask) == (bed | HUD_FUNDS));
+    ++cpr.m.pools[1];
+    CHECK(cpr_render_cached(s_land_fb) & HUD_PARTY);
+    cpr.table.rail = 60;
+    CHECK(cpr_render_cached(s_land_fb) & HUD_BAG);
 }
 
 static void test_left_hud(void)
@@ -478,7 +471,7 @@ static void test_page_reuse(void)
                 Coin *coin = &cpr.table.coins[0];
                 coin->x = i == 130 ? 0 : 360;
                 coin->y = 357;
-                coin->z = 325;
+                coin->z = 520;
             }
             if (i == 131 || i == 139)
                 cpr.table.coins[0].x = 180;
@@ -592,6 +585,8 @@ static void test_board(void)
     char *demo[] = {"cpr", "demo", "1"};
     CHECK(!cpr_shell_handler(3, demo, NULL) && s_demo);
     unsigned count = cpr.table.count;
+    while (cpr.m.trigger_lock > 1)
+        tick();
     tick();
     CHECK((unsigned)cpr.table.count > count && !cpr.m.automatic);
     force_jp();
@@ -673,6 +668,6 @@ int main(void)
     test_left_hud();
     test_shields();
     test_page_reuse();
-    printf("cpr_board PASS: %u assertions, v1 rejection, v2 A/B power cuts, GT911 90/270, stride, RLE\n", checks);
+    printf("cpr_board PASS: %u assertions, v1/v2 rejection, v3 A/B power cuts, GT911 90/270, stride, RLE\n", checks);
     return 0;
 }

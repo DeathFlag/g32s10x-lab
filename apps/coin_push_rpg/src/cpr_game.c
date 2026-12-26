@@ -28,25 +28,39 @@ static int team_bonus(int stat) {
         }
     return sum;
 }
-static int random_kind(void) {
-    int n = cpr_roll(1000);
-    if (n < 4 + T[FORTUNE] * 3 + (P.mode == ARCADE ? 12 : 0))
-        return STAR;
-    if (n < 25)
-        return INGOT;
-    if (n < 38)
-        return TICKET;
-    if (n < 57)
-        return ORB;
-    if (n < 77)
-        return PRISM;
-    if (n < 110)
-        return RUBY;
-    if (n < 130 + T[FIND] * 8 + team_bonus(LUCK) + (skill(5) ? 40 : 0))
-        return CHEST;
-    if (n < 200 + 10 * T[GIANTS] + (P.cleared >= 5 ? 35 : 0))
-        return GIANT;
-    return n < 330 ? GOLD : n < 590 ? SILVER : COPPER;
+static const int pool_base[4] = {500, 1000, 2000, 3000};
+static int metal(void) {
+    int roll = cpr_roll(100);
+    return roll < 45 ? COPPER : roll < 75 ? SILVER : GOLD;
+}
+void cpr_setup_table(int arcade) {
+    // Pause the other cabinet's pending credits. Never transfer physical
+    // prizes, auto-fire or a partly played spin across the mode boundary.
+    if (M.spinning) {
+        if (arcade)
+            M.spins = cpr_limit(M.spins + 1, 0, 99);
+        else {
+            cpr_gain(&M.arcade_spins, 1);
+            M.round = (M.round + 4) % 5;
+        }
+    }
+    M.spinning = M.automatic = M.trigger_lock = M.lines = M.line_time = 0;
+    U.shock = U.prize_time = U.clang = U.flash_gate = U.paper = U.lightning = 0;
+    U.shake = 0;
+    D = (Pusher){.arcade = arcade};
+    // Alternate full and half-pitch rows. Seat each second-layer
+    // centre inside its support radius so the opening bed is stress free.
+    for (int j = 0; j < 9; j++)
+        for (int i = 0; i < 16 - (j & 1); i++)
+            cpr_add(&D, arcade ? GOLD : metal(), 1, 12 + (2*i + (j & 1)) * 11.2f,
+                    171 + j * 22.5f + ((i*7 + j*3) % 5 - 2) * .4f, 0);
+    for (int i = 0; i < 16; i++) {
+        const Coin *base = &D.coins[(i * 53 + 11) % 140];
+        cpr_add(&D, arcade ? GOLD : metal(), 1, base->x + (i % 3 - 1) * 5,
+                base->y + (i % 2 ? 6 : -6), 6);
+    }
+    for (int i = 0; i < 14; i++)
+        cpr_add(&D, arcade ? GOLD : metal(), 1, 30 + i * 23, 74, CPR_SHELF);
 }
 void cpr_game_init(uint32_t seed) {
     cpr = (Game){0};
@@ -58,6 +72,9 @@ void cpr_game_init(uint32_t seed) {
     P.floor = 1;
     M.aim = 180;
     M.jp = 24;
+    M.bank = 800;
+    for (int i = 0; i < 4; i++)
+        M.pools[i] = pool_base[i];
     M.swing = 1;
     M.loaded = MAG;
     for (int i = 0; i < MAG; i++)
@@ -75,25 +92,46 @@ void cpr_game_init(uint32_t seed) {
     for (int i = 0; i < 5; i++)
         cpr_drop(i < 3 ? 1 : 2);
     cpr_mode(ADVENTURE, 0);
-    for (int j = 0; j < 9; j++)
-        for (int i = 0; i < 12; i++) {
-            int kind = random_kind();
-            if (kind == GIANT || kind == CHEST || kind == STAR || kind == INGOT)
-                kind = GOLD;
-            float x = 17 + 28 * i + (j % 2 ? 14 : 0);
-            cpr_add(&D, kind, 1, x, 100 + j * 26, 0);
-        }
-    cpr_add(&D, CHEST, 1, 73, 201, 6);
-    cpr_add(&D, GIANT, 1, 261, 254, 6);
-    cpr_add(&D, STAR, 1, 166, 225, 6);
-    for (int i = 0; i < 24; i++)
-        cpr_add(&D, random_kind(), 1, 20 + (i % 12) * 29, 22 + 32 * (i / 12), CPR_SHELF);
+    cpr_setup_table(0);
     U.rail_total = D.rail = 150;
+}
+
+static void queue_prize(int award, int value) {
+    // Keep the advertised total stable while it counts down. Additional
+    // lane wins arriving during a burst extend the same physical payout.
+    if (!M.payout_queue || award == PAY_ALL)
+        M.award = award;
+    if (!M.payout_queue)
+        M.award_total = 0;
+    cpr_gain(&M.award_total, value);
+    cpr_gain(&M.payout_queue, value);
+    M.display_time = 40;
+    U.sound |= S_PRIZE;
+}
+static void jackpot_tier(int tier) {
+    queue_prize(PAY_JP1 + tier, M.pools[tier]);
+    M.pools[tier] = pool_base[tier];
+    M.lamp = tier;
+    U.prize_time = 55;
+    if (tier == 3) {
+        U.shock = 90;
+        U.sound |= S_JP;
+    } else
+        U.sound |= S_JP1 << tier;
 }
 static void guard(void) { U.rail_total = D.rail = 480 + 120 * T[RAIL]; }
 void cpr_reward(int prize) {
     if ((unsigned)prize > CAPSULE)
         return;
+    if (P.mode == ARCADE) {
+        if (prize == GUARD)
+            U.rail_total = D.rail = 480;
+        else if (prize == JACKPOT)
+            jackpot_tier(3);
+        else if (prize == WHEEL)
+            cpr_gain(&M.arcade_spins, 1);
+        return;
+    }
     U.sound |= S_PRIZE;
     cpr_note(prizes[prize]);
     switch (prize) {
@@ -121,11 +159,6 @@ void cpr_reward(int prize) {
         guard();
         U.shock = 90;
         U.sound |= S_JP;
-        if (P.mode == ARCADE) {
-            cpr_gain(&P.gold, 3000);
-            M.chain = 90;
-            M.stack = 1;
-        }
         cpr_clear_wave();
         break;
     case GEMS:
@@ -140,6 +173,13 @@ static void collect(int kind, int tier, int x, int gate, int bonus) {
     const int values[KINDS] = {1, 5, 25, 100, 0, 0, 0, 0, 0, 0, 10};
     if ((unsigned)kind >= KINDS)
         return;
+    if (P.mode == ARCADE) {
+        cpr_gain(&M.bank, tier);
+        U.sound |= S_WIN | (S_COIN << GOLD);
+        if ((U.sound / S_COUNT & 15) < 15)
+            U.sound += S_COUNT;
+        return;
+    }
     int value =
         values[kind] * tier * (100 + 10 * P.town[4] + 10 * T[MINT] + team_bonus(VALUE)) / 100;
     cpr_gain(&P.gold, value);
@@ -172,10 +212,10 @@ static void collect(int kind, int tier, int x, int gate, int bonus) {
         cpr_gain(&P.dust, 8);
     }
     if (gate)
-        M.spins = cpr_limit(M.spins + 1, 0, 50);
+        M.spins = cpr_limit(M.spins + 1, 0, 99);
     // Prize drops must not refill their own jackpot.
     if (!bonus)
-        M.jp += (kind == INGOT ? 40 : 1) + (gate ? T[POOL] + 1 : 0) + (P.mode == ARCADE);
+        M.jp += (kind == INGOT ? 40 : 1) + (gate ? T[POOL] + 1 : 0);
     if (M.jp >= 100) {
         M.jp -= 100;
         cpr_reward(JACKPOT);
@@ -186,165 +226,299 @@ static void collect(int kind, int tier, int x, int gate, int bonus) {
         cpr_gain(&P.tickets, 1);
         U.paper = 56;
     }
-    cpr_pay(1, x);
+    cpr_pay_material(kind, tier, x);
 }
 void cpr_collect(int kind, int tier, int x, int gate) { collect(kind, tier, x, gate, 0); }
 int cpr_shoot(void) {
-    int mult = multipliers[M.multi];
-    if (P.gold < mult && P.mode != ARCADE) {
-        cpr_note("金币不足  等待补给");
+    int arcade = P.mode == ARCADE;
+    if (M.trigger_lock || (!arcade && !M.loaded))
+        return 0;
+    int cost = arcade ? 1 : multipliers[M.multi];
+    if ((arcade ? M.bank : P.gold) < cost) {
+        cpr_note(arcade ? "币库不足" : "金币不足  等待补给");
         return 0;
     }
-    if (!M.loaded || !cpr_release(&D, M.ammo[0], mult, M.aim))
+    if (D.count >= CPR_MAX - (arcade && M.stack ? 16 : 0)) {
+        D.blocked = 1;
         return 0;
-    if (P.mode != ARCADE)
-        P.gold -= mult;
-    M.loaded--;
-    for (int i = 0; i < M.loaded; i++)
-        M.ammo[i] = M.ammo[i + 1];
+    }
+    if (!cpr_release(&D, arcade ? GOLD : M.ammo[0], cost, M.aim))
+        return 0;
+    Coin *a = &D.coins[D.count - 1];
+    a->vx = (M.swing && !U.drag ? 1.1f * cpr_sine(M.arm + 90) : 0)
+            + (cpr_roll(101) - 50) * .005f;
+    if (arcade) {
+        M.bank--;
+        for (int i = 0; i < 4; i++)
+            cpr_gain(&M.pools[i], 1 + (cpr_roll(12) == i));
+        M.trigger_lock = 8;
+    } else {
+        P.gold -= cost;
+        M.loaded--;
+        for (int i = 0; i < M.loaded; i++)
+            M.ammo[i] = M.ammo[i + 1];
+        M.trigger_lock = 14 - 2 * T[NOZZLE] - P.cleared / 5;
+        if (P.gold < cost)
+            M.multi = 0;
+        if (M.loaded > P.gold)
+            M.loaded = P.gold;
+    }
     U.sound |= S_DROP;
     return 1;
+}
+
+// The outlets are below the one-shot sensors. A payout never earns
+// another spin or lane credit, and is debited only after allocation.
+static int emit(int kind, int tier, int layers) {
+    if (D.count + layers > CPR_MAX) {
+        D.blocked = 1;
+        return 0;
+    }
+    int lane = M.outlet;
+    float x = 22.5f + 45 * lane;
+    for (int i = 0; i < layers; i++) {
+        cpr_add(&D, kind, tier, x, CPR_WALL_Y, CPR_LANE_Z + 6 * i);
+        Coin *a = D.coins + D.count - 1;
+        a->bonus = 1;
+        a->vy = layers == 1 ? 5 + .1f * cpr_roll(11) : 5;
+        a->vx = layers == 1 ? (cpr_roll(21) - 10) * .09f : 0;
+        a->tilt = layers == 1 ? 57 : 0;
+        a->vz = -2;
+    }
+    M.outlet = (lane + 3) % 8;
+    return 1;
+}
+void cpr_giant_prize(void) {
+    if (P.mode != ARCADE)
+        emit(GIANT, 1, 1);
+}
+// Adventure loot rolls belong to earned jackpots, never to idle ticks.
+static int treasure(void) {
+    int roll = cpr_roll(1000);
+    if (roll < 4 + 3 * T[FORTUNE])
+        return STAR;
+    if (roll < 25)
+        return INGOT;
+    if (roll < 38)
+        return TICKET;
+    if (roll < 57)
+        return ORB;
+    if (roll < 77)
+        return PRISM;
+    if (roll < 110)
+        return RUBY;
+    if (roll < 180 + 8 * T[FIND] + team_bonus(LUCK) + (skill(5) ? 40 : 0))
+        return CHEST;
+    if (roll > 850 - 10 * T[GIANTS] - (P.cleared >= 5 ? 35 : 0))
+        return GIANT;
+    return GOLD;
+}
+static void waterfall(void) {
+    if (M.line_time) {
+        M.line_time--;
+        return;
+    }
+    if (!M.payout_queue) {
+        if (M.display_time)
+            M.display_time--;
+        return;
+    }
+    if (M.stack && M.payout_queue >= 16 && emit(GOLD, 1, 16)) {
+        M.stack--;
+        M.payout_queue -= 16;
+    }
+    if (cpr.frame % 3)
+        return;
+    // Keep a slot for the next manual shot. Assemble a won tower
+    // atomically, even when another award shares this payout.
+    if (M.stack)
+        return;
+    int burst = 2;
+    for (int i = 0; i < burst && M.payout_queue > 0; i++) {
+        int room = CPR_MAX - D.count;
+        if (room <= 2) {
+            D.blocked = 1;
+            break;
+        }
+        int tier = room < 24 ? 32 : room < 56 ? 16 : M.award_total >= 500 ? 6 : 1;
+        tier = cpr_limit(tier, 1, M.payout_queue);
+        if (!emit(GOLD, tier, 1))
+            return;
+        M.payout_queue -= tier;
+    }
 }
 static void dispenser(void) {
     if (M.swing && !U.drag) {
         M.arm = (M.arm + 3) % 360;
         M.aim = 180 + (int)(145 * cpr_sine(M.arm));
     }
-    if (M.loaded < MAG && ++M.reload >= 16 - 4 * T[AUTO] - T[NOZZLE]) {
-        M.reload = 0;
-        int roll = cpr_roll(100);
-        M.ammo[M.loaded++] = roll < 62 ? COPPER : roll < 90 ? SILVER : GOLD;
-    }
-    if ((U.held || M.automatic) && !U.repeat && cpr_shoot())
-        U.repeat = 14 - 2 * T[NOZZLE] - P.cleared / 5;
-    if (U.repeat)
-        U.repeat--;
-    if (cpr.frame % 60 == 0 && P.gold < 50)
-        cpr_gain(&P.gold, 10);
-    if (D.count < 110 && cpr.frame % 13 == 0)
-        cpr_add(&D, random_kind(), 1, 24 + cpr_roll(312), 52, 80);
-    // Supply stacked columns, with room for the player's next drop.
-    if ((M.stack || cpr.frame % (P.mode == ARCADE ? 360 : 510) == 0) && D.count < CPR_MAX - 18) {
-        int layers = M.stack ? 16 : 9;
-        M.stack = 0;
-        int x = 70 + cpr_roll(220), y = 194 + cpr_roll(24);
-        for (int i = 0; i < layers; i++) {
-            cpr_add(&D, i == layers - 1 ? random_kind() : GOLD, 1, x, y, 65 + i * 7);
-            D.coins[D.count - 1].bonus = 1;
+    if (M.trigger_lock)
+        M.trigger_lock--;
+    if (P.mode != ARCADE) {
+        if (M.loaded > P.gold)
+            M.loaded = P.gold;
+        if (P.gold < multipliers[M.multi])
+            M.multi = 0;
+        if (P.gold == 0 && !M.loaded) {
+            if (++M.rescue >= 240) {
+                M.rescue = M.multi = 0;
+                cpr_gain(&P.gold, 3);
+            }
+        } else
+            M.rescue = 0;
+        if (M.loaded < MAG && M.loaded < P.gold &&
+            ++M.reload >= 16 - 4 * T[AUTO] - T[NOZZLE]) {
+            M.reload = 0;
+            M.ammo[M.loaded++] = metal();
         }
     }
-    if (D.count < CPR_MAX - 3 && !(cpr.frame % 2)) {
-        int kind;
+    if (U.held || M.automatic)
+        cpr_shoot();
+    if (P.mode == ARCADE)
+        waterfall();
+    else if (!(cpr.frame % 2)) {
         if (M.flood) {
-            kind = M.flood % 9 == 0 ? CHEST : M.flood % 5 == 0 ? GIANT : GOLD;
-            M.flood--;
-        } else if (M.chests) {
-            M.chests--;
-            kind = CHEST;
-        } else if (M.rain) {
-            M.rain--;
-            kind = GOLD;
-        } else
-            return;
-        cpr_add(&D, kind, 1, 24 + cpr_roll(312), 120 + cpr_roll(192),
-                (M.flood ? 250 : 115) + cpr_roll(65));
-        D.coins[D.count - 1].bonus = 1;
+            if (D.count == CPR_MAX)
+                D.blocked = 1;
+            else
+                M.flood -= emit(treasure(), 1, 1);
+        } else if (M.chests)
+            M.chests -= emit(CHEST, 1, 1);
+        else if (M.rain)
+            M.rain -= emit(GOLD, 1, 1);
     }
 }
-static void jackpot_tier(int tier) {
-    static const int amounts[] = {100, 300, 800};
-    cpr_gain(&P.gold, amounts[tier]);
-    M.lamp = tier;
-    U.prize_time = 55;
-    U.sound |= S_JP1 << tier;
-    if (tier == 1)
-        M.stack = 1;
-    if (tier == 2)
-        cpr_reward(RAIN);
+static void symbol_prize(int symbol) {
+    static const int amounts[] = {12, 24, 36, 60};
+    if (symbol < 4)
+        queue_prize(PAY_COINS, amounts[symbol]);
+    else if (symbol == 4) {
+        M.stack++;
+        queue_prize(PAY_TOWER, 16);
+    } else
+        jackpot_tier(symbol - 5);
 }
 static void bingo(void) {
-    if (cpr_roll(100) < 38 + 6 * T[MATCH] + 3 * P.town[5]) {
-        int row = cpr_roll(3) * 3;
-        M.slots[row + 2] = M.slots[row + 1] = M.slots[row];
-    }
-    M.lines = 0;
+    static const int first[] = {0, 3, 6, 0, 1, 2, 0, 2};
+    static const int step[] = {1, 1, 1, 3, 3, 3, 4, 2};
     int n = 0;
+    M.lines = 0;
     for (int i = 0; i < 8; i++) {
-        int a = i < 3    ? 3 * i
-                : i < 6  ? i - 3
-                : i == 6 ? 0
-                         : 2,
-            step = i < 3    ? 1
-                   : i < 6  ? 3
-                   : i == 6 ? 4
-                            : 2;
-        if (M.slots[a] == M.slots[a + step] && M.slots[a] == M.slots[a + 2 * step]) {
+        int a = first[i], d = step[i];
+        if (M.slots[a] == M.slots[a+d] && M.slots[a] == M.slots[a+2*d]) {
             M.lines |= 1 << i;
             n++;
         }
     }
-    if (n) {
-        if (n >= 3)
-            cpr_reward(JACKPOT);
-        else
-            jackpot_tier(n == 2 ? 2 : cpr_roll(3));
+    if (n >= 3)
+        jackpot_tier(3);
+    else
+        for (int i = 0; i < 8; i++)
+            if (M.lines & (1 << i))
+                symbol_prize(M.slots[first[i]]);
+}
+static void arcade_game(void) {
+    if (!M.spinning) {
+        if (!M.arcade_spins || M.payout_queue || M.display_time)
+            return;
+        M.arcade_spins--;
+        M.game = M.round == 2 ? CHASE : M.round == 4 ? MULTIPLIER : REELS;
+        M.round = (M.round + 1) % 5;
+        M.spinning = M.game == REELS ? 60 : M.game == CHASE ? 100 : 150;
+        M.lines = M.get = M.ball_y = M.ball_v = M.balls = 0;
+        M.ball_lane = cpr_roll(3);
+        M.chase_prize = cpr_roll(8);
     }
-    cpr_reward(WHEEL);
+    int t = M.spinning;
+    if (M.game == REELS) {
+        if (t > 18 && !(t % 3)) {
+            U.sound |= S_REEL;
+            for (int j = 0; j < 9; j++)
+                M.slots[j] = cpr_roll(8);
+        }
+        if (t == 18)
+            U.sound |= S_TICK;
+        if (t == 1) {
+            bingo();
+            if (M.lines)
+                M.line_time = 24;
+        }
+    } else if (M.game == CHASE) {
+        if (t * t / 170 != (t - 1) * (t - 1) / 170)
+            U.sound |= S_TICK;
+        if (t == 1)
+            queue_prize(PAY_CHASE, (M.chase_prize + 1) * 12);
+    } else if (M.balls < 5) {
+        // Fixed-point vertical travel. Each bumper kicks the disc upwards
+        // once, then it accelerates down the same multiplier chute.
+        int old_y = M.ball_y;
+        M.ball_v += 2;
+        M.ball_y += M.ball_v;
+        if (old_y < 150 && M.ball_y >= 150 && M.ball_v > 12) {
+            M.ball_y = 150;
+            M.ball_v = -6;
+            U.sound |= S_CLANG;
+        }
+        if (M.ball_y >= 384) {
+            M.get += (M.ball_lane + 1) * 10;
+            M.balls++;
+            M.ball_y = M.ball_v = 0;
+            M.ball_lane = cpr_roll(3);
+            U.sound |= S_TICK;
+        }
+    }
+    if (!--M.spinning && M.game == MULTIPLIER)
+        queue_prize(PAY_MULTI, M.get);
 }
 static void lottery(void) {
+    if (P.mode == ARCADE) {
+        arcade_game();
+        return;
+    }
     if (!M.spinning && M.spins) {
         M.spins--;
-        M.spinning = P.mode == ARCADE ? 36 : 42;
-        M.lines = 0;
+        M.spinning = 42;
         M.spin_index = cpr_roll(5);
     }
     if (M.spinning) {
         if (M.spinning % 3 == 0) {
             U.sound |= S_REEL;
             M.spin_index = (M.spin_index + 1) % 5;
-            if (P.mode == ARCADE)
-                for (int i = 0; i < 9; i++)
-                    M.slots[i] = cpr_roll(8);
         }
-        if (--M.spinning == 0) {
-            if (P.mode == ARCADE)
-                bingo();
-            else {
-                U.sound |= S_PRIZE;
-                U.flash_gate = 18;
-                switch (M.spin_index) {
-                case 0:
-                    U.lightning = 24;
-                    cpr_clear_wave();
-                    break;
-                case 1:
-                    for (int i = 0; i < PARTY; i++) {
-                        int id = P.team[i];
-                        if (id < HEROES)
-                            P.hero[id].shield = cpr_hp(id);
+        if (!--M.spinning) {
+            U.sound |= S_PRIZE;
+            U.flash_gate = 18;
+            switch (M.spin_index) {
+            case 0:
+                U.lightning = 24;
+                cpr_clear_wave();
+                break;
+            case 1:
+                cpr_shake(&D);
+                U.shake = 18;
+                break;
+            case 2:
+                for (int i = 0; i < PARTY; i++) {
+                    int id = P.team[i];
+                    if (id < HEROES) {
+                        P.hero[id].shield = cpr_hp(id);
+                        P.hero[id].hp = cpr_limit(P.hero[id].hp + cpr_hp(id) / 3, 0, cpr_hp(id));
+                        U.heal[id] = 32;
                     }
-                    cpr_reward(GUARD);
-                    break;
-                case 2:
-                    cpr_reward(RAIN);
-                    break;
-                case 3:
-                    cpr_reward(RAGE);
-                    break;
-                case 4:
-                    cpr_reward(LOOT);
-                    cpr_add(&D, GIANT, 1, 180, 240, 170);
-                    break;
                 }
-                if (cpr_roll(100) < 6 * T[MATCH] + 3 * P.town[5])
-                    cpr_reward(WHEEL);
+                cpr_reward(GUARD);
+                break;
+            case 3:
+                cpr_reward(RAGE);
+                break;
+            case 4:
+                cpr_reward(RAIN);
+                M.rain = cpr_limit(M.rain + 24, 0, 180);
+                break;
             }
+            if (cpr_roll(100) < 6 * T[MATCH] + 3 * P.town[5])
+                cpr_reward(WHEEL);
         }
-    }
-    if (M.chain) {
-        if (M.chain % 30 == 0)
-            jackpot_tier(3 - M.chain / 30);
-        M.chain--;
     }
     int t = M.wheel - 20;
     if (t > 0 && (t * t / 225 != (t - 1) * (t - 1) / 225 || t == 1))
@@ -382,8 +556,10 @@ static void tick_once(void) {
         M.quake--;
     if (M.cooldown)
         M.cooldown--;
-    if (M.rage)
+    if (P.mode != ARCADE && M.rage)
         M.rage--;
+    if (P.mode == ARCADE)
+        M.view = cpr_limit(M.view + (M.camera ? 1 : -1), 0, 24);
     for (int i = 0; i < 24; i++)
         if (U.fx[i].life)
             U.fx[i].life--;
@@ -402,7 +578,8 @@ static void tick_once(void) {
     U.slide = cpr_limit(U.slide + (U.tab ? 42 : -42), 0, 390);
     dispenser();
     D.arcade = P.mode == ARCADE;
-    cpr_step(&D, 6 + T[MOTOR] + 2 * skill(8) + (M.rage ? 2 : 0), 36 + 4 * T[GATE]);
+    cpr_step(&D, D.arcade ? 6 : 6 + T[MOTOR] + 2 * skill(8) + (M.rage ? 2 : 0),
+             D.arcade ? 28 : 28 + 4 * T[GATE]);
     if (D.clang) {
         U.clang = 16;
         U.cx = D.impact_x;
@@ -412,29 +589,29 @@ static void tick_once(void) {
     if (D.landed)
         U.sound |= S_TICK;
     if (D.gates) {
-        M.spins = cpr_limit(M.spins + D.gates, 0, 50);
         U.flash_gate = 24;
         U.sound |= S_REEL;
-        M.jp += D.gates * (T[POOL] + 1);
-        if (M.jp >= 100) {
-            M.jp %= 100;
-            cpr_reward(JACKPOT);
-        }
-    }
-    for (int i = 0; i < 8; i++) {
-        for (int j = 0; j < D.lanes[i]; j++) {
-            M.lanes[i] = (M.lanes[i] + 1) % 100;
-            cpr_gain(&P.gold, i + 1);
-            if (M.lanes[i] % 5 == 0) {
-                if (i == 0 || i == 6)
-                    M.stack = 1;
-                else if (i == 1 || i == 4)
-                    jackpot_tier(i == 1 ? 0 : 1);
-                else
-                    cpr_reward(i == 2 ? RAIN : i == 3 ? GUARD : i == 5 ? WHEEL : GEMS);
+        if (D.arcade)
+            cpr_gain(&M.arcade_spins, D.gates);
+        else {
+            M.spins = cpr_limit(M.spins + D.gates, 0, 99);
+            M.jp += D.gates * (T[POOL] + 1);
+            if (M.jp >= 100) {
+                M.jp %= 100;
+                cpr_reward(JACKPOT);
             }
         }
     }
+    if (D.arcade)
+        for (int i = 0; i < 8; i++)
+            for (int j = 0; j < D.lanes[i]; j++) {
+                M.lanes[i] = (M.lanes[i] + 1) % 100;
+                M.collection |= 1 << i;
+                if (M.collection == 255) {
+                    M.collection = 0;
+                    jackpot_tier(3);
+                }
+            }
     for (int i = 0; i < D.fallen; i++)
         collect(D.hits[i].kind, D.hits[i].tier, D.hits[i].x, 0, D.hits[i].bonus);
     lottery();

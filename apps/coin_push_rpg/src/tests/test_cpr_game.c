@@ -1,5 +1,5 @@
 #include "check.h"
-#include "cpr_draw.h"
+#include "cpr_scene.h"
 #include <time.h>
 #include <string.h>
 static void advance(int n) {
@@ -68,7 +68,12 @@ static void payroll(void) {
     D.coins[0].vy = 4;
     int hp = B.hp[0];
     advance(1);
-    CHECK(P.gold == 1507); // one copper plus the priest background steal
+    CHECK(P.gold == 1501 && P.hero[0].combo == 1);
+    CHECK(P.hero[3].combo == 0 && P.hero[2].combo == 0);
+    cpr_collect(SILVER, 1, 180, 0);
+    CHECK(P.hero[3].combo == 1 && P.hero[2].combo == 0);
+    cpr_collect(GOLD, 1, 180, 0);
+    CHECK(P.gold == 1537); // three metals plus the priest background steal
     CHECK(B.hp[0] < hp);
     CHECK(P.hero[0].combo == 1);
     CHECK(P.hero[2].combo == 1);
@@ -76,7 +81,7 @@ static void payroll(void) {
     CHECK(P.hero[0].shield > 0);
     CHECK(B.burn > 0);
     CHECK(B.hp[2] < hp);
-    CHECK(!M.spinning && M.ticket == 1);
+    CHECK(!M.spinning && M.ticket == 3);
     for (int id = 0; id < HEROES; id++) {
         funded();
         cpr_recruit(id);
@@ -223,7 +228,6 @@ static void upgrades(void) {
 }
 static void lottery(void) {
     cpr_game_init(922);
-    cpr_mode(ARCADE, 0);
     D = (Pusher){0};
     M.jp = 0;
     int coin = P.gold;
@@ -262,13 +266,13 @@ static void lottery(void) {
         if (i == 0)
             CHECK(!cpr_enemy_count() && U.lightning);
         if (i == 1)
-            CHECK(D.rail == 480 && P.hero[0].shield);
+            CHECK(U.shake);
         if (i == 2)
-            CHECK(M.rain == 14);
+            CHECK(D.rail == 480 && P.hero[0].shield);
         if (i == 3)
             CHECK(M.rage == 480);
         if (i == 4)
-            CHECK(M.chests == 5 && D.coins[0].kind == GIANT);
+            CHECK(M.rain == 38 && !M.chests);
     }
     cpr_game_init(1);
     D = (Pusher){0};
@@ -278,11 +282,10 @@ static void lottery(void) {
     for (int i = 0; i < 9; i++)
         M.slots[i] = 4;
     advance(1);
-    CHECK(M.lines == 255 && M.wheel && U.shock && M.flood);
-    CHECK(P.gold >= coin + 3000 && (U.sound & S_JP1));
+    CHECK(M.lines == 255 && !M.wheel && U.shock && !M.flood);
+    CHECK(P.gold == coin && M.bank == 800 && M.payout_queue == 3000 && (U.sound & S_JP));
     advance(62);
-    CHECK((U.sound & S_JP2) && (U.sound & S_JP3));
-    CHECK(D.count > 50 && M.rain);
+    CHECK(M.payout_queue < 3000 && D.count > 170 && !M.rain);
     cpr_game_init(1);
     tickets = P.tickets;
     for (int i = 0; i < 10; i++)
@@ -398,7 +401,9 @@ static void modes(void) {
     CHECK(cpr_enemy_count() == 0);
     P.gold = 0;
     CHECK(cpr_shoot());
-    CHECK(P.gold == 0);
+    CHECK(P.gold == 0 && M.bank == 799);
+    M.bank = 0;
+    CHECK(!cpr_shoot());
     cpr_game_key('a');
     CHECK(M.automatic);
     cpr_pay(100, 180);
@@ -428,17 +433,18 @@ static void modes(void) {
 static uint16_t fb[CPR_H][CPR_W + 2];
 static void controls(void) {
     cpr_game_init(24);
-    int first = M.ammo[0], next = M.ammo[1];
+    int first = M.ammo[0], next = M.ammo[1], base = D.count;
     cpr_game_key('b');
     cpr_game_touch(DOWN, 300, 140);
     CHECK(!M.swing && M.aim < 40 && M.loaded == 12 && M.ammo[0] == next);
-    CHECK(D.count == 136 && D.coins[135].kind == first && D.coins[135].state == STATE_FALLING);
+    CHECK(D.count == base + 1 && D.coins[base].kind == first && D.coins[base].state == STATE_FALLING);
     cpr_game_touch(MOVE, 560, 270);
     CHECK(M.aim > 320);
     advance(18);
     CHECK(U.held && (U.sound & S_DROP));
     cpr_game_touch(UP, 560, 270);
     CHECK(!U.held);
+    advance(14);
     tap(220, 455);
     CHECK(M.multi == 1);
     int before = P.gold;
@@ -506,14 +512,15 @@ static void controls(void) {
     tap(821, 420);
     CHECK(U.tab == 2);
     cpr_game_init(121);
-    D = (Pusher){.gate_phase = 310};
+    D = (Pusher){.gate_phase = 92};
+    M.aim = 170;
     M.swing = 0;
     cpr_game_key(' ');
-    advance(27);
+    advance(80);
     CHECK(U.flash_gate && M.spinning && !D.fallen && M.ticket == 0);
-    for (int i = 0; i < MAG; i++)
-        cpr_shoot();
-    CHECK(!M.loaded && !cpr_shoot());
+    CHECK(cpr_shoot() && M.trigger_lock && !cpr_shoot());
+    M.loaded = 0;
+    CHECK(!cpr_shoot());
     advance(17);
     CHECK(M.loaded && cpr_shoot());
 }
@@ -533,11 +540,13 @@ static void save(void) {
         cpr_add(&D, STAR, 10, 130, 210, 65);
     size_t len = cpr_game_save_encode(a, sizeof a);
     printf("save: %zu bytes, %d active discs\n", len, D.count);
-    CHECK(len == 3228 && len < 4096 && a[4] == 2 && !a[5]);
+    CHECK(len == CPR_SAVE_BYTES && len < 4096 && a[4] == 3 && !a[5]);
     memcpy(b, a, len);
     b[4] = 1;
     Game saved = cpr;
     CHECK(!cpr_game_save_decode(b, len));
+    b[4] = 2;
+    CHECK(!cpr_game_save_decode(b, len) && P.gold == 1500);
     cpr = saved;
     CHECK(!cpr_game_save_encode(NULL, sizeof b));
     CHECK(!cpr_game_save_encode(b, len - 1));
@@ -546,7 +555,7 @@ static void save(void) {
     cpr_game_init(1);
     CHECK(cpr_game_save_decode(a, len));
     CHECK(P.mode == TOWER);
-    CHECK(D.count == 220);
+    CHECK(D.count == CPR_MAX);
     CHECK(P.talent[ROSTER] == 1);
     CHECK(P.town[1]);
     CHECK(M.automatic);
@@ -562,7 +571,7 @@ static void save(void) {
     for (size_t i = 0; i < len; i++) {
         a[i] ^= 1u << (i % 8);
         if (!cpr_game_save_decode(a, len) && P.mode == ADVENTURE && P.gold == 1500 &&
-            D.count == 135 && !M.flood)
+            D.count == 170 && !M.flood)
             rejected++;
         a[i] ^= 1u << (i % 8);
     }
@@ -576,13 +585,14 @@ static void sustained(void) {
     int traced = 0;
     for (int i = 0; i < 40 && !traced; i++) {
         funded();
-        D = (Pusher){.gate_phase = i * 37 % 360, .rail = 800};
+        D.gate_phase = i * 37 % 360;
+        D.rail = 800;
         M.swing = 0;
         M.aim = 24 + i * 8;
         M.multi = 3;
         M.ammo[0] = SILVER;
         cpr_game_key(' ');
-        CHECK(M.loaded == 12 && D.coins[0].tier == 10);
+        CHECK(M.loaded == 12 && D.coins[D.count-1].tier == 10);
         int pin = 0, gate = 0, upper = 0, lower = 0;
         for (int j = 0; j < 2800; j++) {
             U.sound = 0;
@@ -592,12 +602,16 @@ static void sustained(void) {
                 pin = 1;
                 CHECK(U.sound & S_CLANG);
             }
-            if (D.gates && pin) {
+            if (j <= 170 && D.gates && pin) {
                 gate++;
                 CHECK(M.spinning && U.flash_gate);
             }
-            if (j > 100 && !gate)
+            if (j > 170 && !gate)
                 break;
+            if (j == 170) {
+                M.multi = 0;
+                M.automatic = 1;
+            }
             for (int k = 0; k < D.count; k++) {
                 Coin *a = D.coins + k;
                 if (a->tier != 10)
@@ -622,15 +636,15 @@ static void sustained(void) {
     cpr_mode(ARCADE, 0);
     M.swing = 0;
     M.aim = 180;
-    D.gate_phase = 310;
+    D.gate_phase = 278;
     cpr_shoot();
-    advance(26);
+    advance(41);
     int wall = 0;
     for (int k = 0; k < D.count; k++)
         wall += D.coins[k].crossed == 1;
     CHECK(M.spinning && wall == 1);
     size_t n = cpr_game_save_encode(a, sizeof a);
-    CHECK(n == 3228 && cpr_game_save_decode(a, n));
+    CHECK(n == CPR_SAVE_BYTES && cpr_game_save_decode(a, n));
     wall = 0;
     for (int k = 0; k < D.count; k++)
         wall += D.coins[k].crossed == 1 && D.coins[k].state == STATE_FALLING;
@@ -653,7 +667,7 @@ static void sustained(void) {
                 peak = D.count;
             if (j % 79 == 0) {
                 n = cpr_game_save_encode(a, sizeof a);
-                CHECK(n == 3228 && cpr_game_save_decode(a, n));
+                CHECK(n == CPR_SAVE_BYTES && cpr_game_save_decode(a, n));
                 CHECK(cpr_game_save_encode(b, sizeof b) == n && !memcmp(a, b, n));
                 saved++;
             }
@@ -663,6 +677,255 @@ static void sustained(void) {
     printf(
         "magazine-pin-gate-upper-lower-ticket PASS, live 4 modes: %d exits, peak=%d, %d reloads\n",
         total, peak, saved);
+}
+static void idle_and_economy(void) {
+    for (int m = ADVENTURE; m <= ARCADE; m++) {
+        cpr_game_init(50 + m);
+        cpr_mode(m, 0);
+        if (m == CHALLENGE || m == TOWER)
+            P.talent[MOTOR] = m == CHALLENGE ? 1 : 3;
+        CHECK(!M.automatic && !U.held && D.count == 170);
+        advance(120);
+        Pusher settled = D;
+        int n = D.count, wave = B.wave, stage = P.stage, floor = P.floor;
+        int locked = 0;
+        for (int i = 0; i < n; i++)
+            if (D.coins[i].z < CPR_SHELF) {
+                CHECK(!D.coins[i].vx && !D.coins[i].vy);
+                locked++;
+            }
+        CHECK(locked == 156);
+        for (int i = 0; i < 3600; i++) {
+            advance(1);
+            CHECK(D.count == n && !D.fallen && !D.leaked && !D.retired && !D.landed);
+            CHECK(!memcmp(settled.coins, D.coins, locked * sizeof(Coin)));
+            CHECK(!M.paid && !M.ticket && !M.issued && !M.combo && !M.spinning);
+            CHECK(P.stage == stage && B.wave == wave && P.floor == floor && !P.cleared);
+            for (int j = 0; j < HEROES; j++)
+                CHECK(!P.hero[j].pay && !P.hero[j].combo);
+        }
+    }
+    printf("idle: 4 x 3600 frames, 156 lower discs bit-identical, no feed, exit, pay or progress\n");
+    cpr_game_init(51);
+    D.count = 0; // exercise the old low-water path too
+    P.gold = M.loaded = 0;
+    advance(239);
+    CHECK(!D.count && !P.gold && !M.loaded);
+    advance(1);
+    CHECK(P.gold == 3 && !D.count);
+    advance(3600);
+    CHECK(P.gold == 3 && !D.count && M.loaded == 3);
+    cpr_game_key('a');
+    advance(1);
+    CHECK(P.gold == 2 && M.loaded == 2 && D.count == 1);
+    cpr_mode(ARCADE, 0);
+    M.multi = 3;
+    int gold = P.gold, pools[4];
+    memcpy(pools, M.pools, sizeof pools);
+    CHECK(M.bank == 800 && !M.automatic);
+    CHECK(cpr_shoot() && !cpr_shoot() && M.bank == 799 && P.gold == gold);
+    CHECK(D.coins[D.count-1].kind == GOLD && D.coins[D.count-1].tier == 1);
+    for (int i = 0; i < 4; i++)
+        CHECK(M.pools[i] > pools[i]);
+    cpr_collect(GOLD, 1, 180, 0);
+    CHECK(M.bank == 800 && !M.ticket && !M.paid && P.gold == gold);
+    tap(789, 420);
+    CHECK(D.rail == 480 && M.cooldown == 1200);
+    M.bank = D.count = 0;
+    advance(600);
+    CHECK(!cpr_shoot() && !M.bank && !D.count);
+}
+static void arm_trials(void) {
+    for (int arcade = 0; arcade <= 1; arcade++) {
+        cpr_game_init(77);
+        if (arcade)
+            cpr_mode(ARCADE, 0);
+        M.bank = 5000;
+        int good = 0, gates = 0;
+        for (int i = 0; i < 2400; i++) {
+            M.trigger_lock = D.count = 0;
+            M.loaded = MAG;
+            P.gold = 100;
+            M.arm = (i * 3) % 360;
+            M.aim = 180 + (int)(145 * cpr_sine(M.arm));
+            D.gate_phase = i * 157 % 360;
+            CHECK(cpr_shoot());
+            float direction = cpr_sine(M.arm + 90);
+            if (direction > .3f || direction < -.3f)
+                CHECK(direction * D.coins[0].vx > 0);
+            int impacts = 0;
+            for (int t = 0; t < 200; t++) {
+                cpr_step(&D, 6, 28);
+                impacts += D.impacts;
+                gates += D.gates;
+                if (D.landed)
+                    break;
+            }
+            CHECK(D.landed == 1);
+            good += impacts >= 2 && impacts <= 5;
+        }
+        CHECK(good > 2040 && gates > 200 && gates < 900);
+        printf("swing arm %d: 2-5 rebounds %d/2400, gates=%d\n", arcade, good, gates);
+    }
+}
+static void backpressure(void) {
+    cpr_game_init(374);
+    cpr_mode(ARCADE, 0);
+    M.automatic = 1;
+    int stall = 0, longest = 0, shots = 0, extended = 0;
+    for (int i = 0; i < 12000; ++i) {
+        U.sound = 0;
+        advance(1);
+        if (D.count >= CPR_MAX - 2)
+            stall++;
+        else
+            stall = 0;
+        if (longest < stall)
+            longest = stall;
+        CHECK(D.count <= CPR_MAX && M.payout_queue >= 0 && M.payout_queue <= M.award_total);
+        shots += !!(U.sound & S_DROP);
+        extended += D.extension > 0;
+    }
+    printf("arcade soak: 12000 steps, shots=%d, longest near capacity=%d\n", shots, longest);
+    CHECK(shots > 700 && longest < 360 && extended);
+}
+static void cabinet_awards(void) {
+    static uint8_t bytes[4096];
+    for (int symbol = 0; symbol < 8; symbol++) {
+        cpr_game_init(211);
+        cpr_mode(ARCADE, 0);
+        for (int i = 0; i < 3; i++)
+            M.slots[i] = symbol;
+        M.spinning = 1;
+        advance(1);
+        int amount[] = {12, 24, 36, 60, 16, 500, 1000, 2000};
+        CHECK(M.lines == 1 && M.line_time == 24 && M.payout_queue == amount[symbol]);
+        CHECK(M.stack == (symbol == 4) && M.bank == 800 && !M.rain && !M.wheel && !M.flood);
+        if (symbol >= 5)
+            CHECK(U.sound & (S_JP1 << (symbol - 5)));
+        if (symbol == 4) {
+            advance(25);
+            CHECK(!M.stack && D.count == 186 && !M.payout_queue);
+            for (int i = 170; i < D.count; i++)
+                CHECK(D.coins[i].bonus && D.coins[i].kind == GOLD &&
+                      D.coins[i].z >= CPR_LANE_Z - 3 + 6*(i-170));
+        }
+    }
+    cpr_game_init(58);
+    cpr_mode(ARCADE, 0);
+    M.spinning = 1;
+    for (int i = 0; i < 6; i++)
+        M.slots[i] = i/3;
+    advance(1);
+    CHECK(M.lines == 3 && M.payout_queue == 36);
+    for (int game = REELS; game <= MULTIPLIER; game++) {
+        cpr_game_init(7437);
+        cpr_mode(ARCADE, 0);
+        M.round = game * 2;
+        M.swing = 0;
+        D.gate_phase = 278;
+        CHECK(cpr_shoot());
+        advance(41);
+        CHECK(D.gates && M.game == game && M.spinning && !M.spins && !M.arcade_spins);
+        advance(19);
+        size_t len = cpr_game_save_encode(bytes, sizeof bytes);
+        CHECK(len == CPR_SAVE_BYTES && cpr_game_save_decode(bytes, len) && M.game == game);
+        int hits = 0, sum = 0;
+        while (M.spinning) {
+            int lane = M.ball_lane, before = M.balls;
+            U.sound = 0;
+            advance(1);
+            hits += !!(U.sound & S_CLANG);
+            if (M.balls != before)
+                sum += 10 * (lane + 1);
+        }
+        if (game == MULTIPLIER)
+            CHECK(M.balls == 5 && M.get == sum && hits >= 4 && M.payout_queue == sum);
+        if (game == CHASE)
+            CHECK(M.payout_queue == 12 * (M.chase_prize + 1));
+    }
+    cpr_game_init(43);
+    cpr_reward(RAIN);
+    cpr_mode(ARCADE, 0);
+    cpr_reward(JACKPOT);
+    CHECK(M.payout_queue == 3000 && M.award_total == 3000 && M.bank == 800);
+    int seen = 0, frames = 0, total = 0, peak = 0, credited = 0;
+    while (M.payout_queue && frames++ < 900) {
+        int remaining = M.payout_queue, n = D.count;
+        advance(1);
+        int emitted = remaining - M.payout_queue;
+        CHECK(emitted >= 0 && D.count <= CPR_MAX && M.award_total == 3000);
+        if (frames <= 12)
+            for (int k = n; k < D.count; k++) {
+                Coin *a = D.coins+k;
+                CHECK(a->bonus && a->kind == GOLD && a->y >= CPR_WALL_Y && a->y < 30);
+                CHECK(a->z < CPR_LANE_Z && a->z > CPR_SHELF && a->vy > 0);
+                seen |= 1 << ((int)a->x / 45);
+            }
+        total += emitted;
+        for (int i = 0; i < D.fallen; i++)
+            credited += D.hits[i].tier;
+        CHECK(M.bank == 800 + credited && !D.gates && M.rain == 14 && !M.ticket && !M.paid);
+        if (D.fallen > peak)
+            peak = D.fallen;
+        if (frames == 140) {
+            int left = M.payout_queue;
+            size_t len = cpr_game_save_encode(bytes, sizeof bytes);
+            CHECK(len == CPR_SAVE_BYTES && cpr_game_save_decode(bytes, len));
+            CHECK(M.payout_queue == left && M.award_total == 3000 && M.bank == 800 + credited);
+        }
+    }
+    printf("ALL: %d credits in %d frames, outlets=%02x, burst=%d\n", total, frames, seen, peak);
+    CHECK(seen == 255 && total == 3000 && !M.payout_queue && frames >= 180 && peak >= 2);
+    cpr_mode(ADVENTURE, 0);
+    advance(28);
+    CHECK(!M.rain && D.count == 184 && !M.payout_queue);
+    cpr_mode(ARCADE, 0);
+    M.collection = 254;
+    CHECK(cpr_release(&D, GOLD, 1, 22));
+    Coin *a = D.coins + D.count-1;
+    a->z = CPR_LANE_Z + 1;
+    a->crossed = 1;
+    advance(1);
+    CHECK(!M.collection && M.award == PAY_ALL && M.payout_queue == 3000);
+}
+static void paint(void);
+static void save_in_chute(void) {
+    static uint8_t bytes[4096];
+    cpr_game_init(88);
+    cpr_mode(ARCADE, 0);
+    D.count = 0;
+    for (int k = 0; k < 3; k++) {
+        cpr_add(&D, GOLD, 32, k == 0 ? 180 : k == 1 ? -1 : 361, k ? 290 : 361, 0);
+        D.coins[k].bonus = 1;
+    }
+    paint();
+    int edge = screen_at(vec(CPR_WIDTH, CPR_EDGE, 0)).x;
+    CHECK(screen_at(vec(180, CPR_WALL_Y, CPR_RELEASE)).y <= 45);
+    int shelf = screen_at(vec(180, CPR_WALL_Y, CPR_SHELF)).y;
+    CHECK(shelf >= 290 && shelf <= 310);
+    tap(788, 48);
+    advance(1);
+    CHECK(D.fallen == 1 && D.leaked == 2 && M.bank == 832 && (U.sound & S_WIN));
+    advance(9);
+    CHECK(M.camera && M.view == 10);
+    paint();
+    int between = screen_at(vec(CPR_WIDTH, CPR_EDGE, 0)).x;
+    CHECK(between > edge);
+    size_t n = cpr_game_save_encode(bytes, sizeof bytes);
+    CHECK(n == CPR_SAVE_BYTES && cpr_game_save_decode(bytes, n));
+    CHECK(D.count == 3 && M.camera && M.view == 10);
+    for (int i = 0; i < 3; i++) {
+        Coin *a = D.coins+i;
+        CHECK(a->state == STATE_DROPPING && a->chute == i && a->tilt && a->z < 0);
+    }
+    advance(30);
+    CHECK(!D.count && M.bank == 832 && M.view == 24);
+    paint();
+    CHECK(screen_at(vec(CPR_WIDTH, CPR_EDGE, 0)).x > between);
+    cpr_game_key('v');
+    advance(24);
+    CHECK(!M.camera && !M.view && !D.count);
 }
 static void rendering(void);
 int main(void) {
@@ -674,6 +937,11 @@ int main(void) {
     modes();
     controls();
     save();
+    idle_and_economy();
+    arm_trials();
+    backpressure();
+    cabinet_awards();
+    save_in_chute();
     sustained();
     rendering();
     printf("cpr_game PASS: %u assertions\n", checks);
@@ -717,11 +985,11 @@ static void frames(void) {
     memcpy(prior, fb, sizeof fb);
     cpr_add(&D, GOLD, 1, 180, 289, 0);
     paint();
-    CHECK(changed(402, 340, 50, 66) > 100);
+    CHECK(changed(402, 340, 50, 90) > 100);
     memcpy(prior, fb, sizeof fb);
     D.coins[0].z = 51;
     paint();
-    CHECK(changed(402, 300, 50, 106) > 200);
+    CHECK(changed(402, 300, 50, 130) > 200);
     // Changing submission order must not change occlusion for separated depths.
     cpr_add(&D, RUBY, 1, 180, 289, 68);
     paint();
@@ -806,7 +1074,7 @@ static void feedback(void) {
         CHECK(U.sound / S_COUNT == k + 1);
     }
     CHECK(U.flights[0].life == 28 && U.flights[0].x == 180);
-    CHECK(U.flights[0].id[0] == 0 && U.flights[0].id[1] == 3);
+    CHECK(U.flights[0].id[0] == 0 && U.flights[0].id[1] == HEROES);
     advance(1);
     CHECK(U.sound & S_REEL);
     cpr_game_init(212);

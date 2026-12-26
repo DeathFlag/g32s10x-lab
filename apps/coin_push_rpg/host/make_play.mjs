@@ -34,7 +34,7 @@ for(const tab of '12453'){key(tab);step(11);assert.equal(e.state(2),Number(tab))
 for(let i=1;i<=4;i++){key('m');step(60);assert.equal(e.state(1),i%4);}
 assert.notDeepEqual(pixels,start);
 const n=e.encode();
-assert(n>0 && n<4096);
+assert.equal(n,4064);
 const buf=new Uint8Array(e.memory.buffer,e.data_ptr(),n);
 const snap=buf.slice();
 const tick=e.state(0);
@@ -133,8 +133,14 @@ press('A'); assert.equal(live.state(5),1);
 press('F'); assert.equal(live.state(14),1);
 for(const tab of '12345'){press(tab);assert.equal(live.state(2),Number(tab));}
 press('M');assert.equal(live.state(1),1);
+press('M');press('M');assert.equal(live.state(1),3);
+press('V');assert.equal(live.state(18),1);
+for(let i=0;i<24;i++){live.cpr_game_tick();live.paint();}
+assert.equal(live.state(19),24);
+canvas.onpointerdown({...ptr(790),clientY:44});
+assert.equal(live.state(18),0);
 events.blur();
-assert.equal(savedKey,'cpr.starfall.v2');
+assert.equal(savedKey,'cpr.starfall.v3');
 console.log('HTML PASS: inline startup and frames, WebAudio schedules for drop, values, streak, reels, wheel, crit, Clang, JP1/2/3 and ALL');
 fs.writeFileSync(local('play.html'),html);
 console.log('WASM PASS: 0 imports, input, modes, RGB565, save '+n+' bytes');

@@ -271,9 +271,7 @@ void cpr_mode(int mode, int index) {
     if (mode == ADVENTURE)
         P.stage = cpr_limit(index, 0, cpr_limit(P.cleared, 0, 24));
     if ((mode == ARCADE) != (P.mode == ARCADE)) {
-        cpr.m.spinning = cpr.m.spins = cpr.m.chain = cpr.m.lines = 0;
-        cpr.m.automatic = 0;
-        cpr.ui.shock = cpr.ui.prize_time = cpr.ui.clang = 0;
+        cpr_setup_table(mode == ARCADE);
     }
     cpr.ui.held = cpr.ui.drag = 0;
     P.mode = mode;
@@ -360,7 +358,7 @@ static void attack(int id, int target) {
     if (id == 5 || h->trait == 2)
         cpr_gain(&P.gold, ult ? 24 : 6);
     if (id == 8 && (ult || cpr_roll(4) == 0))
-        cpr_add(&cpr.table, GIANT, 1, 30 + cpr_roll(300), 55, 80);
+        cpr_giant_prize();
     if (id == 0 || id == 2) {
         for (int j = 0; j < PARTY; j++) {
             int k = P.team[j];
@@ -404,7 +402,7 @@ static void attack(int id, int target) {
     cpr.ui.fx[cpr.ui.next] = (Effect){id, target, dmg, 32, crit, ult, cell};
     cpr.ui.sound |= S_HIT | (crit ? S_CRIT : 0);
 }
-void cpr_pay(int amount, int x) {
+static void payroll(int amount, int x, int material) {
     if (P.mode == ARCADE || B.rest || first() < 0)
         return;
     int recipients[PARTY], count = 0;
@@ -415,6 +413,10 @@ void cpr_pay(int amount, int x) {
         Hero *h = P.hero + id;
         if (!h->hp)
             continue;
+        // Slots repeat copper, silver, gold. If a slot group is empty,
+        // fall back to paying the surviving party.
+        if (material >= 0 && i % 3 != material)
+            continue;
         recipients[count++] = id;
         int wage = cpr_wage(id);
         h->pay = cpr_limit(h->pay + (amount + P.town[3]) * (cpr.m.rage ? 2 : 1), 0, wage * 3);
@@ -422,6 +424,10 @@ void cpr_pay(int amount, int x) {
             h->pay -= wage;
             attack(id, first());
         }
+    }
+    if (!count && material >= 0) {
+        payroll(amount, x, -1);
+        return;
     }
     if (count) {
         Interface *ui = &cpr.ui;
@@ -433,6 +439,11 @@ void cpr_pay(int amount, int x) {
         ui->flights[n].id[1] = count > 1 ? recipients[(ui->recipient + 1) % count] : HEROES;
         ui->recipient = (ui->recipient + 1) % count;
     }
+}
+
+void cpr_pay(int amount, int x) { payroll(amount, x, -1); }
+void cpr_pay_material(int kind, int tier, int x) {
+    payroll(tier, x, kind <= GOLD ? kind : -1);
 }
 
 static void victory(void) {

@@ -131,7 +131,8 @@ static void force_jp(void)
     cpr.ui.paused = cpr.ui.tab = cpr.ui.slide = 0;
     cpr.m.wheel = 0;
     cpr_reward(JACKPOT);
-    cpr_reward(WHEEL);
+    if (cpr.p.mode != ARCADE)
+        cpr_reward(WHEEL);
 }
 
 static void restore_game(void)
@@ -604,7 +605,7 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
             touch_event(16, event, x, y);
     } else if (!strcmp(sub, "key") && argc == 3) {
         int k = !strcmp(argv[2], "space") ? ' ' : argv[2][0];
-        if (!k || (k != ' ' && (argv[2][1] || !strchr("12345pmabfswx", k)))) {
+        if (!k || (k != ' ' && (argv[2][1] || !strchr("12345pmabfswxv", k)))) {
             rc = -1;
         } else {
             int tab = cpr.ui.tab;
@@ -619,7 +620,7 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
         rc = -1;
     }
     int mode = cpr.p.mode, tab = cpr.ui.tab, paused = cpr.ui.paused;
-    int shock = cpr.ui.shock, wheel = cpr.m.wheel;
+    int shock = cpr.ui.shock, wheel = cpr.m.wheel, payout = cpr.m.payout_queue;
     unsigned demo = s_demo, rot = cpr_display_rotation();
     shell_unlock_game();
     if (rc) {
@@ -627,8 +628,8 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
                         "touch down|move|up x y|key k|save [info|sync|flush|reset]|shot [full]\n");
         return rc;
     }
-    im_shell_printf("CPR %s ok mode=%d demo=%u tab=%d paused=%d shock=%d wheel=%d rot=%u\n",
-                    sub, mode, demo, tab, paused, shock, wheel, rot);
+    im_shell_printf("CPR %s ok mode=%d demo=%u tab=%d paused=%d shock=%d wheel=%d payout=%d rot=%u\n",
+                    sub, mode, demo, tab, paused, shock, wheel, payout, rot);
     return 0;
 }
 

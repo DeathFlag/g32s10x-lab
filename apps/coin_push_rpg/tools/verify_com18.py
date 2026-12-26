@@ -61,10 +61,10 @@ def identity(ser, expected, rotation=90):
     row = command(ser, "identity", "CPR identity=")
     for key, want in dict(identity="1.0.0", hash=expected, width="854", height="480",
                           panel="480x854", rot=str(rotation), lcd_hz="60", ready="1",
-                          touch="1", nand="1", save_v="2").items():
+                          touch="1", nand="1", save_v="3").items():
         require(row.get(key) == want, f"Wrong {key}: {row}")
     require(0 <= int(row["mode"]) <= 3 and 0 <= int(row["stage"]) < 25 and
-            0 < int(row["coins"]) <= 220, "Invalid game state")
+            0 < int(row["coins"]) <= 288, "Invalid game state")
     return row
 
 
@@ -177,7 +177,7 @@ def hard_reset(ser, expected):
 
 
 def compare_save(saved, ready, live):
-    require(saved["length"] == "3228" and saved["save_v"] == live["save_v"] == "2" and
+    require(saved["length"] == "4064" and saved["save_v"] == live["save_v"] == "3" and
             ready.get("save_loaded") == "1" and
             live.get("save_loaded") == "1", "Full CPR save not restored")
     for key in ("gold", "stage"):
@@ -193,10 +193,10 @@ def save(ser, action):
     slots = json.loads(r["slots"])
     require(slots == [1013, 1012] and r["active"] in ("0", "1"),
             f"Unexpected A/B slots on this EVB: {r}")
-    require(r.get("save_v") == "2" and re.fullmatch(r"[0-9a-f]{8}", r["crc"]),
-            f"Bad v2 save status: {r}")
+    require(r.get("save_v") == "3" and re.fullmatch(r"[0-9a-f]{8}", r["crc"]),
+            f"Bad v3 save status: {r}")
     if action == "sync":
-        require(r["length"] == "3228", f"Wrong snapshot length: {r}")
+        require(r["length"] == "4064", f"Wrong snapshot length: {r}")
     return r
 
 
@@ -245,8 +245,8 @@ def verify(ser, expected, out, full, reset, report):
         measure(ser, report, "sim", 3, 1)
         report["sim_fnv"] = capture(ser, out / "board_shot_sim.png", full)
         jp = control(ser, "jp")
-        require(jp["mode"] == "3" and int(jp["shock"]) > 0 and int(jp["wheel"]) > 0,
-                "JP/ALL or wheel inactive")
+        require(jp["mode"] == "3" and int(jp["shock"]) > 0 and int(jp["payout"]) >= 3000,
+                "JP/ALL payout inactive")
         time.sleep(.18)
         report["jp_fnv"] = capture(ser, out / "board_shot_jp.png", full)
         require(len({report[k + "_fnv"] for k in ("play", "sim", "jp")}) == 3, "Duplicate captures")
