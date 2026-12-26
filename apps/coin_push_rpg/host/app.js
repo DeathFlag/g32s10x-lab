@@ -6,7 +6,7 @@
   const {instance} = await WebAssembly.instantiate(bytes);
   const e = instance.exports;
   const save = new Uint8Array(e.memory.buffer, e.data_ptr(), 4096);
-  const key = 'cpr.starfall.v1';
+  const key = 'cpr.starfall.v2';
   e.cpr_game_init(Date.now() >>> 0);
   function persist() {
     try {
@@ -30,8 +30,8 @@
   addEventListener('pagehide', persist);
   setInterval(persist, 5000);
 
-  const frame = new Uint16Array(e.memory.buffer, e.paint(),480*854);
-  const image = ctx.createImageData(480,854);
+  const frame = new Uint16Array(e.memory.buffer, e.paint(),854*480);
+  const image = ctx.createImageData(854,480);
   const output = new Uint32Array(image.data.buffer);
   const lut = new Uint32Array(65536);
   for(let i=0;i<lut.length;i++) {
@@ -72,6 +72,18 @@
   function sound(mask) {
     if (!mask || !audio || audio.state !== 'running') return;
     const now = audio.currentTime;
+    if (mask & 65536) {
+      // Inharmonic overtones and a short attack for the pin impact.
+      tone(3990, 3790, .064, .06);
+      tone(1774, 1761, .24, .10, 'triangle');
+      tone(2596, 2582, .155, .06, 'sine', .005);
+    }
+    for (let i = 0; i < 3; ++i) {
+      if (!(mask & (131072 << i))) continue;
+      const f = [720, 970, 1430][i];
+      tone(f, f*2, .15, .09, 'triangle');
+      tone(f*2.41, f*2.38, .30, .05, 'sine', .08);
+    }
     if (mask & 16) {
       limit = 48;
       tone(186, 45, .48, .19, 'triangle');
@@ -93,7 +105,7 @@
     if (mask & 2) {
       if (now - lastWin > .24) run = 0;
       lastWin = now;
-      const count = Math.min(6, Math.max(1, mask >>> 12));
+      const count = Math.min(6, Math.max(1, (mask >>> 12) & 15));
       const values = pitches.filter((_,i) => mask & (256 << i));
       for (let i=0; i<count; i++) {
         const f = values[i % values.length] || pitches[0];
@@ -121,7 +133,7 @@
   let pointer=null;
   function input(ev,kind){
     const r=canvas.getBoundingClientRect();
-    e.cpr_game_touch(kind,(ev.clientX-r.left)*480/r.width,(ev.clientY-r.top)*854/r.height);
+    e.cpr_game_touch(kind,(ev.clientX-r.left)*854/r.width,(ev.clientY-r.top)*480/r.height);
   }
   canvas.onpointerdown=ev=>{
     if(pointer!==null || ev.button!==0)return;
@@ -136,7 +148,7 @@
   },{passive:false});
   addEventListener('keydown',ev=>{
     const k=ev.key.toLowerCase();
-    if(ev.metaKey||ev.ctrlKey||ev.altKey||k.length!==1||!' asw12345mpx'.includes(k))return;
+    if(ev.metaKey||ev.ctrlKey||ev.altKey||k.length!==1||!' abfsw12345mpx'.includes(k))return;
     ev.preventDefault();
     if(ev.repeat&&k!==' ')return;
     unlock();e.cpr_game_key(k.charCodeAt(0));

@@ -56,6 +56,16 @@ int state(int key) {
         return cpr.p.cleared;
     case 12:
         return cpr.m.flood;
+    case 13:
+        return cpr.m.swing;
+    case 14:
+        return cpr.m.fast;
+    case 15:
+        return cpr.m.loaded;
+    case 16:
+        return CPR_W;
+    case 17:
+        return CPR_H;
     default:
         return -1;
     }

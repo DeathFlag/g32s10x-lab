@@ -1,7 +1,7 @@
 #include "cpr_game.h"
 // Explicit little-endian wire layout. No ABI padding, pointers or native floats.
 // Header: CPR1, version, length, CRC32. Body includes 220 fixed 12-byte slots.
-enum { HEADER = 12, VERSION = 1, SAVE_CAP = 4095 };
+enum { HEADER = 12, VERSION = 2, SAVE_CAP = 4095 };
 typedef struct {
     uint8_t *out;
     const uint8_t *in;
@@ -40,11 +40,11 @@ static uint32_t field(Stream *s, uint32_t n, int bytes, uint32_t limit) {
     }
     return v;
 }
-#define FIELD(v, b, max)                                                                               \
-    do {                                                                                               \
-        uint32_t raw = field(s, (v), (b), (max));                                                      \
-        if (s->in)                                                                                     \
-            (v) = raw;                                                                                 \
+#define FIELD(v, b, max)                                                                           \
+    do {                                                                                           \
+        uint32_t raw = field(s, (v), (b), (max));                                                  \
+        if (s->in)                                                                                 \
+            (v) = raw;                                                                             \
     } while (0)
 #define BYTE(v, max) FIELD(v, 1, max)
 #define WORD(v, max) FIELD(v, 2, max)
@@ -96,12 +96,27 @@ static void body(Stream *s) {
     int slots[HEROES] = {0};
     for (int i = 0; i < BAG; i++) {
         Gear *g = p->bag + i;
-        BYTE(g->slot, 3);
-        BYTE(g->grade, 5);
-        BYTE(g->level, 10);
-        BYTE(g->owner, HEROES);
-        for (int j = 0; j < 3; j++)
-            BYTE(g->affix[j], AFFIXES);
+        // Two nibbles per byte leave 144 bytes for v2 machine state.
+        uint8_t *a = &g->affix[0];
+        int desc = g->slot | (g->grade << 4), lv = g->level | (g->owner << 4);
+        int mods = a[0] | (a[1] << 4);
+        BYTE(desc, 255);
+        BYTE(lv, 255);
+        BYTE(mods, 255);
+        BYTE(a[2], AFFIXES);
+        if (s->in) {
+            g->slot = desc & 15;
+            g->grade = desc >> 4;
+            g->level = lv & 15;
+            g->owner = lv >> 4;
+            a[0] = mods & 15;
+            a[1] = mods >> 4;
+        }
+        if (g->slot >= 4 || g->grade > 5 || g->level > 10 || g->owner > HEROES || a[0] > AFFIXES ||
+            a[1] > AFFIXES) {
+            s->bad = 1;
+            continue;
+        }
         if (g->owner) {
             int id = g->owner - 1;
             if (!g->grade || !p->hero[id].star || (slots[id] & (1 << g->slot)))
@@ -121,8 +136,28 @@ static void body(Stream *s) {
     BYTE(b->angry, 1);
     BYTE(b->rest, 100);
     BYTE(m->jp, 99);
-    for (int i = 0; i < 3; i++)
-        BYTE(m->slots[i], 5);
+    for (int i = 0; i < 9; i++)
+        BYTE(m->slots[i], 7);
+    for (int i = 0; i < MAG; i++)
+        BYTE(m->ammo[i], GOLD);
+    for (int i = 0; i < 8; i++)
+        BYTE(m->lanes[i], 99);
+    BYTE(m->loaded, MAG);
+    BYTE(m->reload, 16);
+    BYTE(m->swing, 1);
+    WORD(m->arm, 359);
+    BYTE(m->fast, 1);
+    BYTE(m->ticket, 9);
+    TOTAL(m->issued);
+    BYTE(m->lines, 255);
+    BYTE(m->lamp, 2);
+    BYTE(m->spin_index, 4);
+    BYTE(m->stack, 1);
+    BYTE(m->chain, 90);
+    BYTE(cpr.ui.shock, 90);
+    BYTE(cpr.ui.prize_time, 55);
+    TOTAL(m->combo);
+    BYTE(m->combo_time, 90);
     BYTE(m->spinning, 42);
     BYTE(m->spins, 50);
     BYTE(m->wheel, 140);
@@ -143,6 +178,14 @@ static void body(Stream *s) {
     WORD(d->phase, 719);
     WORD(d->gate_phase, 359);
     WORD(d->rail, 1000);
+    // Reserve the rest of the fixed NAND envelope, covered by CRC.
+    enum { COIN_OFFSET = 3228 - 12 * CPR_MAX - 1 };
+    if (s->pos > COIN_OFFSET || s->end < COIN_OFFSET) {
+        s->bad = 1;
+        return;
+    }
+    while (s->pos < COIN_OFFSET)
+        field(s, 0, 1, 0);
     int count = d->count;
     BYTE(count, CPR_MAX);
     if (s->in)
@@ -151,8 +194,17 @@ static void body(Stream *s) {
         Coin empty = {0};
         Coin *a = i < count ? &d->coins[i] : &empty;
         int k = a->kind + a->bonus * KINDS, t = a->tier, spin = a->spin;
-        BYTE(k, 2 * KINDS - 1);
-        BYTE(t, 10);
+        // Codes 90..92 preserve the one-shot wall sensors across a midair save.
+        int pose = a->state == STATE_FALLING ? 90 + a->crossed : a->tilt;
+        k |= (pose & 7) << 5;
+        t |= (pose >> 3) << 4;
+        BYTE(k, 255);
+        BYTE(t, 255);
+        int tilt = (k >> 5) | ((t >> 4) << 3);
+        k &= 31;
+        t &= 15;
+        if (k >= 2 * KINDS || t > 10 || tilt > 92)
+            s->bad = 1;
         BYTE(spin, 255);
         float x = field(s, (uint32_t)(a->x * 32 + .5f), 2, 11520) / 32.f;
         float y = field(s, (uint32_t)(a->y * 32 + .5f), 2, 11520) / 32.f;
@@ -161,11 +213,16 @@ static void body(Stream *s) {
         float vy = (int)transfer(s, (uint32_t)cpr_clip(a->vy * 12 + 128.5f, 0, 255), 1) - 128;
         float vz = (int)transfer(s, (uint32_t)cpr_clip(a->vz * 12 + 128.5f, 0, 255), 1) - 128;
         if (s->in && i < count) {
-            if (!t)
+            if (!t || k >= 2 * KINDS) {
                 s->bad = 1;
+                return;
+            }
             cpr_add(d, k % KINDS, t, x, y, z);
             a->bonus = k / KINDS;
             a->spin = spin;
+            a->state = tilt >= 90 ? STATE_FALLING : STATE_DECK;
+            a->crossed = tilt >= 90 ? tilt - 90 : 0;
+            a->tilt = tilt >= 90 ? 90 : tilt;
             a->vx = vx / 12;
             a->vy = vy / 12;
             a->vz = vz / 12;

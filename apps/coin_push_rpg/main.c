@@ -89,8 +89,7 @@ static void touch_event(int id, int event, int x, int y)
     }
     int tab = cpr.ui.tab;
     Profile before = cpr.p;
-    bool drop = !cpr.ui.paused && y >= 248 && (y < 724 || (y < 789 && x < 96))
-                && !(tab && y >= 334 && y < 724);
+    bool drop = cpr_drop_zone(x, y);
     if (drop && s_owner >= 0 && id != s_owner)
         return;
     cpr_game_touch(DOWN, x, y);
@@ -499,7 +498,7 @@ static int cpr_shell_handler(int argc, char **argv, void *ctx)
             touch_event(16, event, x, y);
     } else if (!strcmp(sub, "key") && argc == 3) {
         int k = !strcmp(argv[2], "space") ? ' ' : argv[2][0];
-        if (!k || (k != ' ' && (argv[2][1] || !strchr("12345pmaswx", k)))) {
+        if (!k || (k != ' ' && (argv[2][1] || !strchr("12345pmabfswx", k)))) {
             rc = -1;
         } else {
             int tab = cpr.ui.tab;

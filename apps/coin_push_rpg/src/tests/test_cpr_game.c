@@ -76,7 +76,7 @@ static void payroll(void) {
     CHECK(P.hero[0].shield > 0);
     CHECK(B.burn > 0);
     CHECK(B.hp[2] < hp);
-    CHECK(M.spinning > 0);
+    CHECK(!M.spinning && M.ticket == 1);
     for (int id = 0; id < HEROES; id++) {
         funded();
         cpr_recruit(id);
@@ -252,29 +252,42 @@ static void lottery(void) {
     M.prize = GEMS;
     advance(140);
     CHECK(P.gems >= gems + 9);
-    for (int i = RAIN; i <= JACKPOT; i++) {
+    for (int i = 0; i < 5; i++) {
         cpr_game_init(82);
         D = (Pusher){0};
         M.spinning = 1;
-        for (int j = 0; j < 3; j++)
-            M.slots[j] = i;
+        M.spin_index = i;
         advance(1);
         CHECK(U.sound & S_PRIZE);
-        if (i == RAIN)
+        if (i == 0)
+            CHECK(!cpr_enemy_count() && U.lightning);
+        if (i == 1)
+            CHECK(D.rail == 480 && P.hero[0].shield);
+        if (i == 2)
             CHECK(M.rain == 14);
-        if (i == GUARD)
-            CHECK(D.rail == 480);
-        if (i == RAGE)
+        if (i == 3)
             CHECK(M.rage == 480);
-        if (i == LOOT)
-            CHECK(M.chests == 5);
-        if (i == WHEEL)
-            CHECK(M.wheel > 0);
-        if (i == JACKPOT) {
-            CHECK(M.flood >= 35 && M.flood <= 60);
-            CHECK(!cpr_enemy_count());
-        }
+        if (i == 4)
+            CHECK(M.chests == 5 && D.coins[0].kind == GIANT);
     }
+    cpr_game_init(1);
+    D = (Pusher){0};
+    cpr_mode(ARCADE, 0);
+    coin = P.gold;
+    M.spinning = 1;
+    for (int i = 0; i < 9; i++)
+        M.slots[i] = 4;
+    advance(1);
+    CHECK(M.lines == 255 && M.wheel && U.shock && M.flood);
+    CHECK(P.gold >= coin + 3000 && (U.sound & S_JP1));
+    advance(62);
+    CHECK((U.sound & S_JP2) && (U.sound & S_JP3));
+    CHECK(D.count > 50 && M.rain);
+    cpr_game_init(1);
+    tickets = P.tickets;
+    for (int i = 0; i < 10; i++)
+        cpr_collect(COPPER, 1, 125, 0);
+    CHECK(U.paper && !M.ticket && M.issued == 1 && P.tickets == tickets + 1);
     cpr_game_init(2);
     M.jp = 60;
     cpr_collect(INGOT, 1, 0, 0);
@@ -415,80 +428,94 @@ static void modes(void) {
 static uint16_t fb[CPR_H][CPR_W + 2];
 static void controls(void) {
     cpr_game_init(24);
-    cpr_game_touch(DOWN, 30, 400);
-    CHECK(D.count == 136);
-    CHECK(M.aim == 22);
-    cpr_game_touch(MOVE, 460, 384);
-    CHECK(M.aim == 338);
+    int first = M.ammo[0], next = M.ammo[1];
+    cpr_game_key('b');
+    cpr_game_touch(DOWN, 300, 140);
+    CHECK(!M.swing && M.aim < 40 && M.loaded == 12 && M.ammo[0] == next);
+    CHECK(D.count == 136 && D.coins[135].kind == first && D.coins[135].state == STATE_FALLING);
+    cpr_game_touch(MOVE, 560, 270);
+    CHECK(M.aim > 320);
     advance(18);
-    CHECK(U.held);
-    CHECK(U.sound & S_DROP);
-    cpr_game_touch(UP, 460, 384);
+    CHECK(U.held && (U.sound & S_DROP));
+    cpr_game_touch(UP, 560, 270);
     CHECK(!U.held);
-    tap(114, 760);
+    tap(220, 455);
     CHECK(M.multi == 1);
-    int gold = P.gold;
-    tap(52, 756);
-    CHECK(P.gold == gold - 3);
-    tap(225, 763);
-    CHECK(U.tab == 3);
-    advance(10);
-    tap(80, 470);
-    CHECK(P.talent[AUTO]);
-    tap(240, 767);
+    int before = P.gold;
+    tap(154, 451);
+    CHECK(P.gold == before - 3);
+    tap(170, 20);
     CHECK(M.automatic);
-    int phase = D.phase, charge = B.charge;
-    advance(25);
-    CHECK(D.phase != phase);
-    CHECK(B.charge != charge);
-    CHECK(U.slide == 390);
-    tap(450, 350);
-    CHECK(!U.tab);
-    tap(326, 760);
-    CHECK(M.quake);
-    tap(415, 745);
-    CHECK(M.cooldown);
-    tap(382, 21);
+    tap(265, 20);
+    CHECK(M.swing);
+    tap(354, 20);
+    CHECK(M.fast);
+    unsigned f = G.frame;
+    advance(2);
+    CHECK(G.frame == f + 4);
+    cpr_game_key('f');
+    tap(630, 450);
+    tap(690, 453);
+    CHECK(M.quake && M.cooldown);
+    tap(783, 369);
     CHECK(M.muted);
-    tap(416, 20);
-    unsigned frame = cpr.frame;
+    tap(704, 20);
+    f = G.frame;
     advance(20);
-    CHECK(cpr.frame == frame);
-    tap(416, 20);
+    CHECK(G.frame == f);
+    tap(704, 20);
     advance(1);
-    CHECK(cpr.frame == frame + 1);
+    CHECK(G.frame == f + 1);
     for (int i = 0; i < 5; i++) {
-        tap(48 + i * 96, 814);
+        tap(412 + 58 * i, 20);
+        int phase = D.phase, charge = B.charge;
         advance(10);
-        CHECK(U.tab == i + 1);
+        CHECK(U.tab == i + 1 && D.phase != phase && B.charge != charge);
         cpr_game_render(&fb[0][0], CPR_W + 2);
-        CHECK(fb[0][0] != 0);
-        CHECK(fb[853][479] != 0);
-        int clean = 1;
+        CHECK(fb[0][0] && fb[CPR_H - 1][CPR_W - 1]);
         for (int y = 0; y < CPR_H; y++)
-            if (fb[y][CPR_W] || fb[y][CPR_W + 1])
-                clean = 0;
-        CHECK(clean);
+            CHECK(!fb[y][CPR_W] && !fb[y][CPR_W + 1]);
     }
-    tap(435, 610);
+    tap(620, 260);
     CHECK(U.target == 3);
-    tap(410, 452);
+    tap(550, 120);
     CHECK(P.mode == CHALLENGE && P.challenge == 3);
-    tap(45, 818);
-    tap(96, 411);
+    tap(410, 16);
+    tap(283, 131);
     CHECK(U.selected == 1);
-    tap(40, 630);
-    CHECK(P.hero[1].star == 1);
-    tap(40, 692);
+    tap(229, 310);
+    CHECK(P.hero[1].star);
+    tap(184, 370);
     CHECK(P.team[0] == 1);
-    tap(146, 812);
-    tap(120, 686);
+    tap(470, 20);
+    tap(317, 372);
     CHECK(U.page == 1);
-    tap(246, 685);
+    tap(480, 372);
     CHECK(P.recycle == 1);
-    tap(337, 809);
-    tap(45, 446);
+    tap(524, 15);
+    tap(247, 179);
+    CHECK(P.talent[AUTO]);
+    tap(585, 18);
+    tap(247, 169);
     CHECK(P.town[0]);
+    tap(688, 80);
+    CHECK(!U.tab);
+    int tickets = P.tickets;
+    tap(760, 420);
+    CHECK(P.tickets == tickets - 1);
+    tap(821, 420);
+    CHECK(U.tab == 2);
+    cpr_game_init(121);
+    D = (Pusher){.gate_phase = 310};
+    M.swing = 0;
+    cpr_game_key(' ');
+    advance(27);
+    CHECK(U.flash_gate && M.spinning && !D.fallen && M.ticket == 0);
+    for (int i = 0; i < MAG; i++)
+        cpr_shoot();
+    CHECK(!M.loaded && !cpr_shoot());
+    advance(17);
+    CHECK(M.loaded && cpr_shoot());
 }
 static void save(void) {
     static uint8_t a[4096], b[4096];
@@ -506,7 +533,12 @@ static void save(void) {
         cpr_add(&D, STAR, 10, 130, 210, 65);
     size_t len = cpr_game_save_encode(a, sizeof a);
     printf("save: %zu bytes, %d active discs\n", len, D.count);
-    CHECK(len > 3000 && len < 4096);
+    CHECK(len == 3228 && len < 4096 && a[4] == 2 && !a[5]);
+    memcpy(b, a, len);
+    b[4] = 1;
+    Game saved = cpr;
+    CHECK(!cpr_game_save_decode(b, len));
+    cpr = saved;
     CHECK(!cpr_game_save_encode(NULL, sizeof b));
     CHECK(!cpr_game_save_encode(b, len - 1));
     CHECK(cpr_game_save_encode(b, len) == len);
@@ -538,6 +570,100 @@ static void save(void) {
     CHECK(rejected == (int)len);
     CHECK(cpr_game_save_decode(a, len));
 }
+static void sustained(void) {
+    // Follow one physical magazine round through a pin rebound, the gate and
+    // both decks. Mark it with a unique tier, keeping other dispenser drops live.
+    int traced = 0;
+    for (int i = 0; i < 40 && !traced; i++) {
+        funded();
+        D = (Pusher){.gate_phase = i * 37 % 360, .rail = 800};
+        M.swing = 0;
+        M.aim = 24 + i * 8;
+        M.multi = 3;
+        M.ammo[0] = SILVER;
+        cpr_game_key(' ');
+        CHECK(M.loaded == 12 && D.coins[0].tier == 10);
+        int pin = 0, gate = 0, upper = 0, lower = 0;
+        for (int j = 0; j < 2800; j++) {
+            U.sound = 0;
+            int old = M.ticket;
+            advance(1);
+            if (D.clang) {
+                pin = 1;
+                CHECK(U.sound & S_CLANG);
+            }
+            if (D.gates && pin) {
+                gate++;
+                CHECK(M.spinning && U.flash_gate);
+            }
+            if (j > 100 && !gate)
+                break;
+            for (int k = 0; k < D.count; k++) {
+                Coin *a = D.coins + k;
+                if (a->tier != 10)
+                    continue;
+                if (gate && a->z == CPR_SHELF)
+                    upper++;
+                if (upper && a->z < 1)
+                    lower++;
+            }
+            for (int k = 0; k < D.fallen; k++)
+                if (D.hits[k].tier == 10) {
+                    CHECK(D.hits[k].kind == SILVER && M.ticket == (old + D.fallen) % 10);
+                    traced = gate == 1 && upper && lower;
+                }
+            if (traced)
+                break;
+        }
+    }
+    CHECK(traced);
+    static uint8_t a[4096], b[4096];
+    funded();
+    cpr_mode(ARCADE, 0);
+    M.swing = 0;
+    M.aim = 180;
+    D.gate_phase = 310;
+    cpr_shoot();
+    advance(26);
+    int wall = 0;
+    for (int k = 0; k < D.count; k++)
+        wall += D.coins[k].crossed == 1;
+    CHECK(M.spinning && wall == 1);
+    size_t n = cpr_game_save_encode(a, sizeof a);
+    CHECK(n == 3228 && cpr_game_save_decode(a, n));
+    wall = 0;
+    for (int k = 0; k < D.count; k++)
+        wall += D.coins[k].crossed == 1 && D.coins[k].state == STATE_FALLING;
+    CHECK(wall == 1);
+    advance(90);
+    CHECK(!M.spins && !M.spinning);
+    int lanes = 0;
+    for (int j = 0; j < 8; j++)
+        lanes += M.lanes[j];
+    CHECK(lanes == 1);
+    M.swing = 1;
+    int peak = 0, saved = 0, total = 0;
+    for (int mode = 0; mode < 4; mode++) {
+        cpr_mode(mode, 2);
+        M.automatic = 1;
+        for (int j = 0; j < 1500; j++) {
+            advance(1);
+            total += D.fallen;
+            if (D.count > peak)
+                peak = D.count;
+            if (j % 79 == 0) {
+                n = cpr_game_save_encode(a, sizeof a);
+                CHECK(n == 3228 && cpr_game_save_decode(a, n));
+                CHECK(cpr_game_save_encode(b, sizeof b) == n && !memcmp(a, b, n));
+                saved++;
+            }
+        }
+    }
+    CHECK(total > 350 && !cpr_errors);
+    printf(
+        "magazine-pin-gate-upper-lower-ticket PASS, live 4 modes: %d exits, peak=%d, %d reloads\n",
+        total, peak, saved);
+}
 static void rendering(void);
 int main(void) {
     party();
@@ -548,15 +674,14 @@ int main(void) {
     modes();
     controls();
     save();
+    sustained();
     rendering();
     printf("cpr_game PASS: %u assertions\n", checks);
     return 0;
 }
 
 static uint16_t prior[CPR_H][CPR_W + 2];
-static void paint(void) {
-    cpr_game_render(&fb[0][0], CPR_W + 2);
-}
+static void paint(void) { cpr_game_render(&fb[0][0], CPR_W + 2); }
 static int changed(int x, int y, int w, int h) {
     int n = 0;
     for (int j = y; j < y + h; j++)
@@ -567,80 +692,66 @@ static int changed(int x, int y, int w, int h) {
 static void frames(void) {
     funded();
     P.cleared = 25;
+    CHECK(CPR_W == 854 && CPR_H == 480);
     for (int i = 0; i < 8; i++) {
         cpr_mode(i < 5 ? ADVENTURE : i - 4, i < 5 ? 5 * i : 1);
         G.frame = 7;
         memset(fb, 0, sizeof fb);
         paint();
+        int bakes = cpr_bakes;
+        CHECK(cpr_triangles >= 1800 && cpr_triangles <= 4500 && !cpr_errors);
         memcpy(prior, fb, sizeof fb);
         memset(fb, 0xff, sizeof fb);
         paint();
-        CHECK(!changed(0, 0, 480, 854));
-        CHECK(fb[853][480] == 0xffff);
-        G.frame = 17;
+        CHECK(!changed(0, 0, CPR_W, CPR_H) && cpr_bakes == bakes);
+        CHECK(fb[479][854] == 0xffff);
+        advance(10);
         paint();
-        CHECK(changed(0, 35, 480, 213) > 16);
-        cpr_landscape(i);
-        memcpy(prior, fb, sizeof fb);
-        for (int j = 0; j < 8; j++) {
-            cpr_landscape(j);
-            if (j != i)
-                CHECK(changed(0, 34, 480, 214) > 60000);
-        }
-        cpr_landscape(i);
-        CHECK(!changed(0, 34, 480, 214));
+        CHECK(changed(245, 37, 360, 393) > 1500 && cpr_bakes == bakes);
+        if (i < 7)
+            CHECK(changed(135, 40, 113, 350) > 100);
     }
-    for (int i = 0; i < HEROES + 9; i++) {
-        int index = i < HEROES ? HERO_ART + i * 4 : BOSS_ART + (i - HEROES) * 3;
-        memset(fb, 0, sizeof fb);
-        cpr_sprite(index, 240, 140, 2, 0);
-        memcpy(prior, fb, sizeof fb);
-        for (int j = 1; j < (i < HEROES ? 4 : 3); j++) {
-            memset(fb, 0, sizeof fb);
-            cpr_sprite(index + j, 240, 140, 2, 0);
-            CHECK(changed(144, 68, 192, 144) > 40);
-        }
-        cpr_sprite(index, 240, 140, 2, 1);
-        CHECK(changed(144, 68, 192, 144) > 100);
-    }
-    for (int k = 0; k < KINDS; k++) {
-        memset(fb, 0, sizeof fb);
-        cpr_token(TOKEN_ART + 8 * k + 2, 240, 500, 90, 0);
-        memcpy(prior, fb, sizeof fb);
-        cpr_token(TOKEN_ART + 8 * k + 2, 240, 500, 21, 0);
-        CHECK(changed(226, 486, 29, 29) > 15);
-    }
-}
-static void clipping(void) {
-    funded();
-    // Paint the actual shared disc/rain pass onto a sentinel surface. Compute
-    // the mirrored steel boundaries independently, covering every scanline.
-    paint();
     D = (Pusher){0};
-    for (int k = 0; k < KINDS; k++)
-        for (int edge = 0; edge < 2; edge++)
-            for (int depth = 0; depth < 5; depth++)
-                CHECK(cpr_add(&D, k, 1, edge ? 360 : 0, depth * 89, depth == 1 ? 2047 : 0));
-    for (int t = 0; t <= 90; t++) {
-        G.frame = 271 + t;
-        U.shake = t % 19;
-        U.shock = t;
-        memset(fb, 0, sizeof fb);
-        cpr_coin_layer();
-        int out = 0, in = 0;
-        for (int y = 0; y < 854; y++) {
-            int left = y >= 315 && y < 677 ? 85 - (y - 315) * 63 / 362 : 240;
-            for (int x = 0; x < 482; x++)
-                if (fb[y][x]) {
-                    if (x < left || x >= 480 - left)
-                        out++;
-                    else
-                        in++;
-                }
-        }
-        CHECK(out == 0);
-        CHECK(in > (t ? 12000 : 1000));
+    M.wheel = 0;
+    paint();
+    memcpy(prior, fb, sizeof fb);
+    cpr_add(&D, GOLD, 1, 180, 289, 0);
+    paint();
+    CHECK(changed(402, 340, 50, 66) > 100);
+    memcpy(prior, fb, sizeof fb);
+    D.coins[0].z = 51;
+    paint();
+    CHECK(changed(402, 300, 50, 106) > 200);
+    // Changing submission order must not change occlusion for separated depths.
+    cpr_add(&D, RUBY, 1, 180, 289, 68);
+    paint();
+    memcpy(prior, fb, sizeof fb);
+    Coin a = D.coins[0];
+    D.coins[0] = D.coins[1];
+    D.coins[1] = a;
+    paint();
+    CHECK(!changed(0, 0, CPR_W, CPR_H));
+    for (int i = 0; i < 9; i++) {
+        cpr_mode(i < 5 ? ADVENTURE : CHALLENGE, i < 5 ? 5 * i + 4 : i - 5);
+        B.wave = 2;
+        cpr_encounter();
+        CHECK(cpr_boss() == i);
+        paint();
+        memcpy(prior, fb, sizeof fb);
+        U.enemy_hit[0] = 3;
+        paint();
+        CHECK(changed(600, 75, 122, 300) > 250);
     }
+    for (int i = 0; i < HEROES; i++) {
+        cpr_recruit(i);
+        cpr_swap(i, 0);
+        paint();
+        memcpy(prior, fb, sizeof fb);
+        U.hit[i] = 3;
+        paint();
+        CHECK(changed(140, 80, 80, 110) > 40);
+    }
+    CHECK(!cpr_errors);
 }
 static void feedback(void) {
     funded();
@@ -662,7 +773,7 @@ static void feedback(void) {
     P.gold = 0;
     cpr_drop(4);
     CHECK(U.new_gear && cpr_hints() == 2);
-    tap(144, 817);
+    tap(472, 19);
     CHECK(!U.new_gear);
     CHECK(cpr_equip(0, 0));
     CHECK(!cpr_hints());
@@ -685,9 +796,9 @@ static void feedback(void) {
     M.cooldown /= 2;
     D.rail /= 2;
     paint();
-    CHECK(changed(300, 775, 72, 5) > 80);
-    CHECK(changed(397, 770, 72, 5) > 80);
-    CHECK(changed(397, 775, 72, 5) > 80);
+    CHECK(changed(607, 468, 47, 5) > 50);
+    CHECK(changed(668, 437, 47, 5) > 50);
+    CHECK(changed(668, 468, 47, 5) > 50);
     U.sound = 0;
     for (int k = 0; k < 4; k++) {
         cpr_collect(k, 1, 180, 1);
@@ -738,32 +849,22 @@ static void labels_and_hits(void) {
             occupied |= bit;
         }
     }
-    // Worst simultaneous spread, mixed sizes and ages, including critical marks.
-    Caption positions[24];
-    for (int i = 0; i < 24; i++) {
-        int n = i == 0 ? 4640 : i == 1 ? 113 : i % 2 ? 99999999 : 9999;
-        U.fx[i] = (Effect){i % 6, 0, n, 1 + i % 16, i % 2, 0, i};
-        Caption a = cpr_caption(i % 6, i / 6, U.fx[i].life, n, i % 2);
-        positions[i] = a;
-        CHECK(a.x >= 200 && a.x + a.width <= 480 && a.y > 82 && a.y + 7 * a.scale < 221);
-        for (int j = 0; j < i; j++) {
-            Caption b = positions[j];
-            CHECK(a.x + a.width + 1 < b.x || b.x + b.width + 1 < a.x ||
-                  a.y + 7 * a.scale + 1 < b.y || b.y + 7 * b.scale + 1 < a.y);
-        }
-    }
     paint();
-    for (int i = 0; i < 24; i++) {
-        Caption a = positions[i];
-        // First lit pixel on the top row of !, 4 or 9.
-        int x = a.x + (i % 2 ? 2 : i == 0 ? 3 : 1) * a.scale;
-        CHECK(fb[a.y][x] == (i % 2 ? 0xfe6b : 0xffbb));
-        CHECK(fb[a.y - 1][x] == 0x0823);
-    }
+    CHECK(!cpr_errors && cpr_triangles < 4500);
 }
 static void benchmark(int crowded) {
     funded();
-    if (crowded) {
+    if (crowded == 2) {
+        cpr_mode(ARCADE, 0);
+        M.automatic = 1;
+        cpr_reward(JACKPOT);
+        advance(47);
+    } else if (crowded) {
+        for (int i = 0; i < 3; i++) {
+            cpr_study(ROSTER);
+            cpr_recruit(i + 6);
+            cpr_swap(i + 6, i + 3);
+        }
         cpr_mode(CHALLENGE, 3);
         while (D.count < CPR_MAX)
             cpr_add(&D, GOLD, 1, D.count % 300 + 30, 200, D.count % 80);
@@ -772,13 +873,15 @@ static void benchmark(int crowded) {
         cpr_pay(24, 240);
     }
     paint();
+    printf("854x480 dynamic triangles=%d, batches=%d\n", cpr_triangles, cpr_batches);
+    CHECK(!cpr_errors && cpr_triangles > 2000 && cpr_triangles <= 4500);
     enum { BATCH = 100, SAMPLES = 10 };
     double sum = 0, worst = 0;
     for (int k = 0; k < SAMPLES; k++) {
         clock_t start = clock();
         for (int i = 0; i < BATCH; i++) {
             G.frame++;
-            if (crowded)
+            if (crowded == 1)
                 M.wheel = 140 - i;
             paint();
         }
@@ -788,47 +891,19 @@ static void benchmark(int crowded) {
             worst = ms;
     }
     printf("render %s (%d discs, %d frames): mean %.3f ms/frame, worst batch %.3f ms/frame\n",
-           crowded ? "boss+wheel+JP" : "adventure", D.count, BATCH * SAMPLES, sum / SAMPLES, worst);
-}
-static void payroll_arcs(void) {
-    funded();
-    for (int i = 0; i < 3; i++) {
-        cpr_study(ROSTER);
-        cpr_recruit(6 + i);
-        cpr_swap(6 + i, 3 + i);
-    }
-    cpr_mode(CHALLENGE, 2);
-    paint();
-    for (int edge = 0; edge <= 360; edge += 360) {
-        for (int i = 0; i < 6; i++)
-            cpr_pay(1, edge);
-        for (int t = 28; t > 0; t--) {
-            memset(fb, 0, sizeof fb);
-            for (int i = 0; i < 6; i++)
-                U.flights[i].life = t;
-            cpr_pay_lights();
-            int out = 0;
-            for (int y = 315; y < 677; y++)
-                for (int x = 0; x < cpr_wall(y); x++)
-                    out += !!(fb[y][x] || fb[y][479 - x]);
-            CHECK(!out);
-            if (t == 6) {
-                for (int i = 0; i < 3; i++) {
-                    CHECK(fb[115 + i * 60][51] == 0xffbb);
-                    CHECK(fb[115 + i * 60][141] == 0xffbb);
-                }
-            }
-        }
-        cpr_mode(CHALLENGE, 2);
-        U.flight = 0;
-    }
+           crowded == 2 ? "arcade ALL"
+           : crowded    ? "boss+wheel+JP"
+                        : "adventure",
+           D.count, BATCH * SAMPLES, sum / SAMPLES, worst);
+#ifdef CPR_TIMED_HOST
+    CHECK(sum / SAMPLES < 2.0);
+#endif
 }
 static void rendering(void) {
     frames();
-    payroll_arcs();
-    clipping();
     feedback();
     labels_and_hits();
     benchmark(0);
     benchmark(1);
+    benchmark(2);
 }

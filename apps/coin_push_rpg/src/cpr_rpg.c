@@ -18,16 +18,14 @@ const char *const towns[BUILDINGS] = {"市政厅",     "铁匠铺",   "魔法塔
 const char *const passives[BUILDINGS] = {"全员生命 +10%", "装备主属性 +20%", "全员攻击 +10%",
                                          "每次发薪 +1",   "币值 +10%",       "中奖率 +3%"};
 const char *const talents[NODES] = {
-    "自动巡航", "推板提速", "护栏延时", "震台冷却", "连发提速", "巨币投放", "扩编席位", "减少薪资",
+    "快速补弹", "推板提速", "护栏延时", "震台冷却", "连发提速", "巨币投放", "扩编席位", "减少薪资",
     "全团攻击", "全团生命", "护盾共鸣", "战地治疗", "精准暴击", "暴击威力", "剧毒侵袭", "寻宝大师",
-    "首领追猎", "铸币增值", "感应扩容", "三连概率", "星珠转盘", "奖池充能", "瀑布增量", "狂暴延时"};
+    "首领追猎", "铸币增值", "感应扩容", "连线加成", "星珠转盘", "奖池充能", "瀑布增量", "狂暴延时"};
 const char *const regions[5] = {"浮空林地", "炽岩熔窟", "极光雪原", "幽影古堡", "星穹王座"};
 const char *const bosses[9] = {"苔冠树王", "熔炉巨像", "晶霜蝎皇", "夜翼女王",  "蚀星魔神",
                                "石像巨魔", "恶魔领主", "贪婪金龙", "虚空九头蛇"};
 
-int cpr_limit_party(void) {
-    return 3 + T[ROSTER];
-}
+int cpr_limit_party(void) { return 3 + T[ROSTER]; }
 int cpr_in_team(int id) {
     for (int i = 0; i < cpr_limit_party(); i++)
         if (P.team[i] == id)
@@ -100,17 +98,15 @@ int cpr_hp(int id) {
            (10 + P.town[0] + 2 * T[HEALTH]) / 10;
 }
 int cpr_wage(int id) {
-    return cpr_limit((id == 6 ? 9 : 16) + rarity[id] * 2 - (P.hero[id].trait == 0 ? 3 : 0) -
-                         T[WAGES] * 2 - cpr_stat(id, DISCOUNT) / 2,
-                     4, 28);
+    return cpr_limit((id == 6 ? 3 : 6) + rarity[id] - (P.hero[id].trait == 0 ? 3 : 0) - T[WAGES] -
+                         cpr_stat(id, DISCOUNT) / 3,
+                     2, 12);
 }
 static void reroll(Gear *g) {
     for (int i = 0; i < 3; i++)
         g->affix[i] = i < 1 + g->grade / 2 ? 1 + cpr_roll(AFFIXES) : 0;
 }
-static int score(const Gear *g) {
-    return g->grade * 10 + g->level * 2;
-}
+static int score(const Gear *g) { return g->grade * 10 + g->level * 2; }
 int cpr_drop(int grade) {
     grade = cpr_limit(grade, 1, 5);
     int weak = -1;
@@ -274,8 +270,12 @@ void cpr_mode(int mode, int index) {
         P.challenge = cpr_limit(index, 0, 3);
     if (mode == ADVENTURE)
         P.stage = cpr_limit(index, 0, cpr_limit(P.cleared, 0, 24));
-    if (P.mode == ARCADE && !T[AUTO])
+    if ((mode == ARCADE) != (P.mode == ARCADE)) {
+        cpr.m.spinning = cpr.m.spins = cpr.m.chain = cpr.m.lines = 0;
         cpr.m.automatic = 0;
+        cpr.ui.shock = cpr.ui.prize_time = cpr.ui.clang = 0;
+    }
+    cpr.ui.held = cpr.ui.drag = 0;
     P.mode = mode;
     B.wave = 0;
     cpr_encounter();
@@ -316,6 +316,8 @@ static void shield(int id, int amount) {
 }
 static void attack(int id, int target) {
     Hero *h = P.hero + id;
+    cpr_gain(&cpr.m.combo, 1);
+    cpr.m.combo_time = 90;
     int boss = cpr_boss(), ult = ++h->combo == 4;
     if (ult)
         h->combo = 0;
@@ -334,6 +336,8 @@ static void attack(int id, int target) {
         dmg += cpr_limit(P.gold / 150, 0, 150);
         shield(id, 8);
     }
+    if (cpr.m.rage)
+        dmg += dmg / 2;
     if (crit) {
         dmg = dmg * (180 + 30 * T[BRUTAL] + 5 * cpr_stat(id, POWER) + (id == 1 ? 130 : 0)) / 100;
         if (id == 11)

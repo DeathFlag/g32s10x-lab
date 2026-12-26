@@ -14,8 +14,10 @@ graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
 
 set(CPR_ENGINE_DIR "${CMAKE_CURRENT_LIST_DIR}/src")
 
+set(cpr3d "${SDK_ROOT}/code/middleware/graphics3d")
 set(CPR_ENGINE_SOURCES
-    "${CPR_ENGINE_DIR}/cpr_art.c"
+    "${cpr3d}/graphics3d.c"
+    "${CPR_ENGINE_DIR}/cpr_scene.c"
     "${CPR_ENGINE_DIR}/cpr_draw.c"
     "${CPR_ENGINE_DIR}/cpr_font.c"
     "${CPR_ENGINE_DIR}/cpr_game.c"
@@ -59,6 +61,7 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
 target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}"
     "${CPR_ENGINE_DIR}"
+    "${cpr3d}/include"
 )
 
 target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE

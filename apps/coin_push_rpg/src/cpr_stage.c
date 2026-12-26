@@ -1,493 +1,460 @@
-#include "cpr_draw.h"
+#include "cpr_scene.h"
 
-static int hx(int pos) {
-    return pos < 3 ? 141 : 51;
+typedef struct {
+    Color sky, haze, rock, grass, trim;
+} Palette;
+static const Palette biomes[] = {{0x1475b4, 0xffedb2, 0x63578e, 0x8ee148, 0x2cdac3},
+                                 {0x52235b, 0xff9245, 0x66334e, 0xf8542c, 0xffc045},
+                                 {0x114886, 0x81fadb, 0x527ccc, 0xe2ffff, 0x61d9ff},
+                                 {0x251858, 0xff767a, 0x564570, 0xa45cbb, 0xf47298},
+                                 {0x100e44, 0x8653c5, 0x483772, 0x756eff, 0x3df9ff},
+                                 {0x06315c, 0x47ede3, 0x126196, 0x25cece, 0x6dfff1}};
+static Vec pad(int side, int pos) {
+    int row = pos / 2;
+    int x = (pos % 2 ? 240 : 180) + (row == 1 ? 0 : row == 2 ? -8 : 4);
+    return anchor(side ? 854 - x : x, 169 + row * 98 + (pos % 2) * 18,
+                  18 + row * 129 + (pos % 2) * 22);
 }
-static int hy(int pos) {
-    return 90 + pos % 3 * 60;
+static void pine(Vec p, float s, Color color) {
+    block(p, 8, 8, s * 28, 0x904432);
+    for (int i = 0; i < 3; i++)
+        crystal(vec(p.x, p.y, p.z + s * (15 + i * 17)), s * (26 - i * 5), s * (24 - i * 4), s * 42,
+                0, 6, mix(color, 0xeeffc8, 41 * i));
 }
-static int pulse(unsigned phase, int period) {
-    int p = (int)(phase % (unsigned)(2 * period));
-    return p > period ? period * 2 - p : p;
-}
-static void weather(int scene) {
-    int f = (int)(G.frame % 36000);
-    if (scene == 7) {
-        for (int i = 0; i < 27; i++) {
-            int x = 92 + i * 11;
-            for (int j = 0; j < 2; j++) {
-                int active = (i + (j ? f / 3 : 10800 - f / 3)) % 5 < 2;
-                oval(x, 76 + 131 * j, 3, 3, active ? WHITE : 0xee6a22);
-            }
-        }
-        for (int i = 0; i < 6; i++)
-            spark(22 + i / 3 * 436, 84 + i % 3 * 45, 3 + pulse(G.frame / 4 + i, 5), AMBER);
-        big(240, 87, "星港大赏", AMBER);
-        center(240, 125, "无限投币  /  双倍充能", WHITE);
-        label(119, 160, "累计落金", MINT);
-        digits(196, 153, M.paid, 2, AMBER);
-        return;
+static void terrace(int side, int pos, int scene) {
+    Palette t = biomes[scene];
+    Vec p = pad(side, pos);
+    int dir = side ? 1 : -1;
+    float r = pos % 2 ? 47 : 58;
+    for (int i = 0; i < 5; i++) {
+        float x = p.x + (i - 2) * r * .46f;
+        crystal(vec(x, p.y + 18 + (i % 3) * 7, p.z - 191), r * .39f, 39, 174, .68f + .11f * (i % 4),
+                6, mix(t.rock, 0x191549, 37 * (i % 4)));
     }
-    if (scene == 5) {
-        for (int i = 0; i < 5; i++) {
-            int x = 17 + 110 * i;
-            rect(x - 3, 146, 6, 50, 0x411d2e);
-            rect(x - 10, 145, 20, 6, AMBER);
-            for (int j = 0; j < 5; j++) {
-                int h = 6 + pulse(G.frame + j * 7 + i * 3, 11);
-                oval(x + (j - 2) * 3, 147 - h, 4, h, j % 2 ? 0xff5025 : 0xff952e);
-            }
-            oval(x, 137, 5, 9, 0xfff79d);
-        }
-    }
-    for (int i = 0; i < 40; i++) {
-        int a = i * 137 + 33, b = i * 71 + i * i * 29;
-        int x = (a + f / 5) % 480, y = 212 - (b + f / 2) % 169;
-        int t = pulse(G.frame / 3 + i * 7, 10);
-        if (scene == 0) {
-            if (i % 3 == 0)
-                oval(x, y, 2, 2, 0xb6ec65);
-            rect(x, y, 2, 2, 0xfffee3);
-        } else if (scene == 1 || scene == 5) {
-            int v = 217 - (b + f * (1 + i % 3)) % 168;
-            rect(x, v, 2, 3 + i % 4, 0xff7232);
-            rect(x, v, 2, 2, 0xffef80);
-        } else if (scene == 2) {
-            y = 43 + (b + f * (1 + i % 2)) % 176;
-            x = (a + pulse(G.frame + i * 8, 31)) % 480;
-            if (i % 5 == 0)
-                spark(x, y, 3, WHITE);
-            else
-                rect(x, y, 2, 2, 0xcbf7ff);
-        } else if (scene == 3) {
-            if (i % 3)
-                continue;
-            y = 110 + (b % 80) - t * 2;
-            oval(x, y, 4, 5, 0x344ed8);
-            line(x, y, x + t / 3, y - 7 - t / 2, 2, 0x449fff);
-            oval(x, y, 2, 3, 0x88fffc);
+    crystal(vec(p.x, p.y, p.z - 32), r * .85f, 56, 23, 1.19f, 6, mix(t.rock, WHITE, 37));
+    crystal(vec(p.x, p.y, p.z - 11), r, 62, 11, .95f, 6, t.grass);
+    crystal(vec(p.x, p.y, p.z + .15f), 24, 19, 1, .94f, 6, mix(t.grass, 0x092047, 124));
+    if (!(pos % 2)) {
+        Vec tree = vec(p.x + dir * 34, p.y - 47, p.z - 3);
+        if (scene == 0 || scene == 2)
+            pine(tree, 1.05f, scene ? 0x8cdbff : 0x19986a);
+        else if (scene == 3) {
+            block(tree, 32, 34, 73, t.rock);
+            crystal(vec(tree.x, tree.y, tree.z + 73), 29, 26, 51, 0, 6, 0x713060);
+            block(vec(tree.x, tree.y + 18, tree.z + 43), 6, 3, 18, AMBER);
         } else {
-            if (scene == 6)
-                x = (a + f) % 480;
-            if (t > 6)
-                spark(x, y, t - 5, scene == 4 ? AMBER : ICE);
-            else
-                rect(x, y, 2, 2, LILAC);
-        }
-    }
-}
-void hero_sprite(int x, int y, int id, int s) {
-    cpr_sprite(HERO_ART + 4 * id + ((G.frame / 22 + id) % 2), x + 2 * s, y, s, 0);
-}
-static void party(void) {
-    for (int i = 0; i < PARTY; i++) {
-        int x = hx(i), y = hy(i), id = P.team[i];
-        if (id == HEROES) {
-            if (i < cpr_limit_party())
-                oval(x, y + 15, 22, 4, STEEL);
-            continue;
-        }
-        Hero *h = P.hero + id;
-        int swing = 0;
-        for (int j = 0; j < 24; j++)
-            if (U.fx[j].id == id && U.fx[j].life > swing)
-                swing = U.fx[j].life;
-        int t = pulse(G.frame + i * 9, 36);
-        Color q = quality[rarity[id]];
-        oval(x, y + 17, 28, 5, INK);
-        oval(x, y + 16, 23, 3, q);
-        if (h->shield) {
-            oval(x, y - 4, 26, 23, MINT);
-            oval(x, y - 4, 24, 21, 0x174566);
-        }
-        for (int d = -1; d <= 1; d += 2) {
-            int u = x + d * 32;
-            Color bright = mix(q, WHITE, t * 6);
-            for (int b = 0; b < 2; b++) {
-                int v = y - 23 + 37 * b;
-                rect(u - (d == 1 ? 8 : 0), v - 1, 11, 4, INK);
-                rect(u, v - (b ? 7 : 0), 3, 10, INK);
-                rect(u - (d == 1 ? 7 : 0), v, 10, 2, bright);
-                rect(u + 1, v - (b ? 6 : 0), 2, 8, bright);
+            for (int i = 0; i < 3; i++) {
+                Vec q = vec(tree.x + 12 * i, tree.y + 9 * i, tree.z);
+                crystal(q, 12, 13, 32 + i * 18, .67f, 6, t.trim);
+                crystal(vec(q.x, q.y, q.z + 32 + i * 18), 8, 9, 23, 0, 6, WHITE);
             }
-            rect(u + 1, y - 20 + t, 2, 5, q);
-            if (rarity[id] >= 2)
-                spark(u + 1, y - 19 + t, 3, bright);
         }
-        if (h->hp) {
-            int frame = (G.frame / 21 + i) % 2, dx = 0;
-            if (swing > 15) {
-                dx = swing > 27 ? -4 : swing > 21 ? 18 : (swing - 15) * 3;
-                frame = swing > 27 ? 2 : 3;
-            }
-            cpr_sprite(HERO_ART + id * 4 + frame, x + 4 + dx - (U.hit[id] ? 4 : 0), y - 5, 2,
-                       U.hit[id] > 2);
-        } else
-            center(x, y - 8, "休整", MUTED);
-        bar(x - 28, y + 18, 57, 5, h->hp, cpr_hp(id), MINT);
-        bar(x - 28, y + 23, 57, 6, h->pay, cpr_wage(id), AMBER);
-        for (int j = 0; j < h->combo; j++)
-            rect(x + 31, y + 21 - 6 * j, 4, 4, AMBER);
+    }
+    for (int k = 0; k < 4; k++) {
+        Vec q = vec(p.x + dir * (k * 9 - 13), p.y + 32 + k % 2 * 10, p.z);
+        crystal(q, 6, 6, 4 + k % 3 * 4, .3f, 6, k % 2 ? t.trim : mix(t.grass, INK, 81));
     }
 }
-static int enemy_x(int boss, int target) {
-    return boss >= 0 ? 354 : 320 + (target % 2) * 87;
-}
-static int enemy_y(int boss, int target) {
-    return boss >= 0 ? 154 : 91 + target * 57;
-}
-
-static void enemies(int boss) {
-    if (B.rest) {
-        if (!U.shock)
-            big(352, 46, cpr_enemy_count() ? "休整" : "胜利", AMBER);
-        return;
-    }
-    if (boss < 0) {
-        for (int i = 0; i < MONSTERS; i++) {
-            if (!B.hp[i])
+static void cabinet(Palette t) {
+    Color body = P.mode == ARCADE ? 0x116690 : 0x443585;
+    block(vec(180, -12, 0), 394, 22, 310, 0x181735);
+    for (int j = 0; j < 12; j++)
+        for (int i = 0; i < 9; i++) {
+            int x = 3 + i * 44 - (j % 2) * 22;
+            if (x < 0)
                 continue;
-            int x = enemy_x(boss, i), y = enemy_y(boss, i), s = i == 1;
-            int frame = U.flashing ? 2 : (int)((G.frame / 23 + i) % 2);
-            int kind = (P.stage / 5 + i) % 5;
-            cpr_sprite(BOSS_ART + kind * 3 + frame, x - (U.flashing ? 12 : 0),
-                       y + pulse(G.frame / 4 + i * 4, 4), s, U.enemy_hit[i] > 0);
-            bar(x - 26, y + (s ? 38 : 21), 53, 6, B.hp[i], B.max, PINK);
+            block(vec(x + 18, 0, j * 25 + 1), 43, 7, 24,
+                  mix(0x20284a, body, (i * 71 + j * 37) % 78));
+            block(vec(x + 7, 4, j * 25 + 7), 2, 2, 2, 0x545881);
         }
-        return;
+    for (int i = 0; i < 2; i++) {
+        int dir = i ? 1 : -1, x = 180 + dir * 192;
+        block(vec(x, 2, 0), 26, 44, 300, body);
+        for (int k = 0; k < 6; k++) {
+            block(vec(x, 20, k * 50 + 4), 26, 19, 46, mix(body, WHITE, 46));
+            block(vec(x, 31, k * 50 + 12), 5, 4, 26, t.trim);
+        }
+        block(vec(x - dir * 13, 19, 12), 4, 18, 282, AMBER);
+        block(vec(x, 179, -50), 22, 364, 72, body);
+        block(vec(x, 180, 21), 20, 365, 6, mix(body, WHITE, 67));
+        block(vec(x - dir * 8, 180, 26), 3, 364, 4, AMBER);
+        for (int j = 0; j < 13; j++)
+            block(vec(x + dir * 3, 12 + 28 * j, 27), 6, 13, 2, t.trim);
+        // Braziers on the front pylons.
+        crystal(vec(x, 346, 22), 15, 15, 21, .7f, 6, 0x45245c);
+        crystal(vec(x, 346, 43), 11, 11, 8, 1.45f, 6, AMBER);
+        crystal(vec(x, 346, 51), 10, 10, 28, 0, 6, P.mode == ARCADE ? 0x00eeff : 0xff5823);
+        crystal(vec(x, 353, 51), 6, 6, 17, 0, 6, 0xfff7a3);
     }
-    int t = pulse(G.frame, 10), warning = B.charge > 230;
-    int frame = U.flashing ? 2 : (int)(G.frame / 23 % 2);
-    int x = 354 - (U.flashing ? U.flashing * 3 : 0);
-    Color red = mix(0xdd1738, 0xffd79a, 20 * t);
-    oval(x, 224, 80, 8, INK);
-    if (warning) {
-        oval(x, 224, 85 + t, 9, red);
-        oval(x, 224, 80 + t, 6, 0x660d39);
-        for (int i = 0; i < 12; i++) {
-            int u = x - 82 + i * 15, v = 221 - (G.frame * 3 + i * 31) % 117;
-            line(u, v, u, v + 11, 2, PINK);
-            spark(u, v, 4, red);
+    block(vec(180, 180, -26), 360, 360, 26, 0x3b364e);
+    for (int i = 0; i < 12; i++)
+        block(vec(15 + 30 * i, 182, -2), 29, 355, 2.3f, i % 2 ? 0x495776 : 0x485070);
+    block(vec(180, 361, -18), 367, 5, 18, 0x16142d);
+    block(vec(180, 362, -5), 365, 5, 6, AMBER);
+    if (P.mode != ARCADE) {
+        // Brass inlay around the astral dial, behind the pin plane.
+        for (int i = 0; i < 24; i++) {
+            int a = i * 15;
+            Vec p = vec(180 + 69 * cpr_sine(a), 8, 181 + 69 * cpr_sine(a + 90));
+            Vec q = vec(180 + 69 * cpr_sine(a + 14), 8, 181 + 69 * cpr_sine(a + 104));
+            beam(p, q, 1.2f, 0x635181);
+            if (!(i % 3))
+                medallion(p, 3, 3, 90, GOLD, 0);
         }
-    }
-    cpr_sprite(BOSS_ART + 3 * boss + frame, x, 156 + pulse(G.frame / 5, 3), 2,
-               U.enemy_hit[0]     ? 1
-               : warning && t > 6 ? 2
-                                  : 0);
-    box(251, 38, 219, 44, warning ? red : PINK, INK);
-    label(259, 42, bosses[boss], WHITE);
-    const char *mech[] = {"高甲", "狂暴", "夺金", "再生"};
-    label(352, 42, B.frost ? "冰封" : boss >= 5 ? mech[boss - 5] : "首领", B.frost ? ICE : PINK);
-    if (B.poison)
-        number(label(405, 42, "毒", MINT), 42, B.poison, MINT);
-    bar(259, 61, 202, 9, B.hp[0], B.max, PINK);
-    bar(259, 71, 202, 6, B.charge, 300, warning ? red : AMBER);
-    if (warning) {
-        box(295, 221, 132, 26, red, 0x451436);
-        center(361, 226, "! 技能预警 !", WHITE);
-    }
-    if (U.flashing) {
-        int a = 184 + U.flashing * 7;
-        line(a, 112, a - 24, 153, 6, PINK);
-        line(a - 24, 153, a, 190, 6, PINK);
-        spark(a - 24, 153, 8, WHITE);
-    }
-}
-
-static void spell(const Effect *e, int pos, int boss) {
-    int t = cpr_limit(e->life - 16, 0, 16), id = e->id;
-    int x = hx(pos) + 20, y = hy(pos) - 6;
-    int tx = enemy_x(boss, e->target) - 8, ty = enemy_y(boss, e->target);
-    int u = tx + (x - tx) * t / 16, v = ty + (y - ty) * t / 16;
-    int power = e->ultimate ? 2 : 1;
-    int size = t ? 6 + power : 9 + (16 - e->life) * power;
-    Color c = classes[id];
-    if (!t && e->life < 8)
-        return;
-    if (!t && (id == 3 || id == 9 || id == 11)) {
-        // Fan hot cinders and ice shards away from the impact, not the caster.
-        static const int vx[] = {-8, -5, 0, 6, 9, 5, 0, -6}, vy[] = {0, -6, -9, -6, 0, 6, 9, 6};
-        int age = 17 - e->life;
-        for (int j = 0; j < 8; j++) {
-            int a = u + vx[j] * (age + 3) / 3, b = v + vy[j] * (age + 3) / 3;
-            if (id == 9) {
-                line(a - vx[j], b - vy[j], a, b, 5, 0x368dde);
-                line(a - vx[j], b - vy[j], a, b, 2, WHITE);
-            } else {
-                oval(a, b, 5, 5, 0xf23822);
-                oval(a, b, 3, 3, AMBER);
-            }
-        }
-    }
-    if (id == 6) {
-        int a = x, b = y;
-        for (int j = 1; j <= 9; j++) {
-            int m = x + (u - x) * j / 9, n = y + (v - y) * j / 9;
-            if (j < 9)
-                n += ((j * 13 + t * 7) % 23) - 11;
-            line(a, b, m, n, 5, 0x338cff);
-            line(a, b, m, n, 2, WHITE);
-            a = m;
-            b = n;
-        }
-        if (!t) {
-            for (int j = 0; j < 3; j++) {
-                int m = boss >= 0 ? tx + 43 : enemy_x(boss, j);
-                int n = boss >= 0 ? ty + 40 * (j - 1) : enemy_y(boss, j);
-                if (boss < 0 && (j == e->target || !B.hp[j]))
-                    continue;
-                int bx = (m + u) / 2 + e->life % 5 * 3, by = (n + v) / 2 - 8;
-                line(u, v, bx, by, 4, 0x458bff);
-                line(bx, by, m, n, 4, 0x458bff);
-                line(u, v, bx, by, 1, WHITE);
-                line(bx, by, m, n, 1, WHITE);
-                spark(m, n, 4, ICE);
-            }
-        }
-    } else if (id == 3 || id == 11) {
-        for (int j = 5; j >= 0; j--) {
-            int a = u - 5 * j, b = v + ((j * 7 + t) % 9) - 4;
-            oval(a, b, size - j, size - j, j > 2 ? 0xeb2246 : 0xff7023);
-        }
-        oval(u, v, size - 2, size - 2, AMBER);
-        if (id == 11) {
-            line(u - 17, v + 22, u + 16, v - 24, 6, PINK);
-            line(u - 18, v + 21, u + 14, v - 23, 3, WHITE);
-        }
-    } else if (id == 4) {
-        for (int j = 0; j < 6; j++) {
-            int a = u - (j * 7 + t) % 26, b = v + ((j * 13 + t * 2) % 25) - 12,
-                r = 2 + (j + size) % 6;
-            oval(a, b, r, r, 0x388844);
-            oval(a, b, r - 1, r - 1, 0xaff645);
-            rect(a - 1, b - 2, 2, 2, WHITE);
-        }
-    } else if (id == 2) {
-        rect(u - 3, v - size - 5, 7, 2 * size + 10, AMBER);
-        rect(u - size, v - 5, size * 2, 7, AMBER);
-        spark(u, v - 2, size + 2, WHITE);
-    } else if (id == 9) {
-        for (int j = -1; j <= 1; j++) {
-            int a = u + j * size, b = v + j * (t % 5);
-            line(a - 4, b, a, b - size, 4, 0x51beff);
-            line(a, b - size, a + 4, b, 3, ICE);
-            line(a + 4, b, a, b + size, 3, 0x5996ff);
-            line(a, b + size, a - 4, b, 2, WHITE);
-        }
-    } else if (id == 5) {
-        oval(u, v, 7, 6, AMBER);
-        for (int j = 0; j < 7; j++)
-            rect(u - 13 + j, v - 1 + j, 27 - 2 * j, 2, j == 6 ? PEACH : AMBER);
-        rect(u - 10, v, 21, 2, WHITE);
-        spark(u + 8, v - 2, 4, WHITE);
-    } else if (id == 8) {
-        for (int j = -1; j <= 1; j++)
-            for (int k = -1; k <= 1; k++)
-                rect(u + j * 8 - 2, v + k * 8 - 2, 5, 5, PEACH);
-        oval(u, v, 10, 10, AMBER);
-        oval(u, v, 5, 5, STEEL);
-    } else {
-        int span = size + (id == 1 ? 14 : 7);
-        for (int j = -span; j <= span; j++) {
-            int a = u - j * j / span;
-            rect(a - 5, v + j, power * 3 + 4, 2, c);
-            rect(a, v + j, 3, 1, WHITE);
-            if (id == 7)
-                rect(a - 12, v - j + 6, 3, 2, LILAC);
-            if (id == 10)
-                rect(a + 6, v + j, 2, 1, AMBER);
-        }
-        if (id == 0) {
+        for (int i = -1; i <= 1; i += 2) {
             for (int j = -1; j <= 1; j += 2) {
-                line(u, v - 14, u + j * 10, v - 10, 3, ICE);
-                line(u + j * 10, v - 10, u + j * 8, v + 5, 3, ICE);
-                line(u + j * 8, v + 5, u, v + 14, 3, ICE);
+                facet(vec(180, 9, 181 + 37 * i), vec(180 + 10 * j, 9, 181 + 8 * i),
+                      vec(180, 9, 181), 0x665482);
+                facet(vec(180 + 35 * j, 9, 181), vec(180 + 9 * j, 9, 181 + 8 * i), vec(180, 9, 181),
+                      0x443e70);
             }
-            spark(u, v, 6, WHITE);
-        } else if (id == 1) {
-            line(u - 14, v + 9, u + 3, v - 10, 4, PEACH);
-            line(u - 11, v - 8, u + 6, v + 9, 3, WHITE);
+            block(vec(180 + 148 * i, 9, 90), 4, 4, 128, 0x675f88);
+            for (int j = 0; j < 5; j++)
+                medallion(vec(180 + 148 * i, 12, 90 + 32 * j), 4, 2, 90, j % 2 ? ORB : GOLD, 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            int x = cpr_pins[i].x, z = cpr_pins[i].z;
+            if (i < 2) {
+                for (int j = 0; j < 2; j++) {
+                    float r = j ? 12 : 19;
+                    float y = j ? 33 : 31;
+                    facet(vec(x - r, y, z), vec(x + r, y, z), vec(x, y, z + r),
+                          j ? 0xe94149 : AMBER);
+                }
+                beam(vec(x - 18, 17, z), vec(x, 17, z + 18), 6, 0xfe6928);
+                beam(vec(x + 18, 17, z), vec(x, 17, z + 18), 6, 0xfe6928);
+                block(vec(x, 17, z - 7), 36, 28, 8, 0xd14435);
+            } else {
+                medallion(vec(x, 15, z), 12, 12, 90, GOLD, 0);
+                medallion(vec(x, 27, z), 8, 5, 90, ORB, 0);
+            }
+        }
+    } else {
+        for (int i = 1; i < 8; i++)
+            medallion(vec(i * 45, 19, CPR_LANE_Z), 4, 11, 90, SILVER, 0);
+        block(vec(180, 7, 108), 134, 9, 129, AMBER);
+        block(vec(180, 12, 112), 126, 4, 121, 0x122048);
+        for (int i = 0; i < 8; i++)
+            for (int j = 0; j < 2; j++)
+                medallion(vec(j ? 243 : 117, 15, 115 + i * 16), 3, 3, 90, SILVER, 0);
+    }
+}
+void cpr_terrain(int scene) {
+    Palette t = biomes[scene];
+    grad(0, 0, CPR_W, 258, t.sky, t.haze);
+    grad(0, 258, CPR_W, 222, t.haze, t.sky);
+    for (int j = 0; j < 100; j++)
+        spark((j * 149) % 854, (j * 31) % 221, 1 + j % 3, mix(t.haze, WHITE, 120));
+    oval(651, 85, 34, 34, scene == 3 ? 0xff3d5e : 0xfff2bb);
+    for (int i = 0; i < 32; i++) {
+        Vec q = anchor(78 + i * 23, 275, -412 + i % 3 * 57);
+        crystal(q, 100, 110, 157 + i * 97 % 196, 0, 6, mix(t.rock, t.haze, 84 + 37 * (i % 4)));
+    }
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < 6; i++)
+            terrace(side, i, scene);
+        if (scene == 5) {
+            for (int col = 0; col < 3; col++) {
+                Vec p = anchor(side ? 854 - (168 + col * 37) : 168 + col * 37, 331 + 23 * col,
+                               226 + 43 * col);
+                crystal(vec(p.x, p.y, p.z - 89), 37, 44, 89, 1, 6, 0x1f88a4);
+                int layers = col == 1 ? 36 : col ? 20 : 28;
+                for (int j = 0; j < layers; j++)
+                    medallion(vec(p.x + 2 * cpr_sine(j * 20), p.y, p.z + j * 8), 29, 8, 0,
+                              j % 6 ? GOLD : GIANT, 39 * j);
+            }
         }
     }
-    if (!t) {
+    cabinet(t);
+}
+void cpr_mechanism(void) {
+    float face = cpr_front(&D);
+    block(vec(180, face * .5f, 0), 330, face, CPR_SHELF, 0x60678c);
+    for (int j = 0; j < 7; j++) {
+        float x = 42 + 46 * j;
+        block(vec(x, face * .5f, CPR_SHELF), 44, face - 7, .25f, 0x828fb3);
         for (int i = -1; i <= 1; i += 2)
+            facet(vec(x + i * 14, face * .55f, 20), vec(x, face * .55f + 16, 20),
+                  vec(x, face * .55f + 4, 20), 0xabc6e9);
+    }
+    block(vec(180, face - 4, CPR_SHELF), 331, 8, 1, 0xffcd57);
+    for (int i = 0; i < 9; i++)
+        block(vec(36 + 36 * i, face + 1, 4), 21, 3, 7, 0x513668);
+    if (D.rail)
+        for (int i = 0; i < 2; i++)
+            block(vec(i ? 358 : 2, 245, 4), 4, 230, 13, 0x1cf0ff);
+    int x = M.aim;
+    for (int i = -1; i <= 1; i += 2) {
+        Vec a = vec(180 + (x - 180) * .76f + i * 49, 30, 285),
+            b = vec(x + i * 9, 30, CPR_RELEASE + 9);
+        beam(a, b, 8, 0xeafaff);
+        beam(vec(a.x, 38, a.z), vec(b.x, 38, b.z), 2, 0x729bff);
+        medallion(a, 12, 11, 90, GOLD, 0);
+    }
+    block(vec(x, 29, CPR_RELEASE + 3), 31, 18, 12, 0xb4dcff);
+    block(vec(x, 39, CPR_RELEASE + 5), 21, 3, 6, INK);
+    int gate = cpr_gate(&D), r = 36 + P.talent[GATE] * 4;
+    Color rim = U.flash_gate ? WHITE : 0xffc448;
+    for (int i = -1; i <= 1; i += 2) {
+        beam(vec(gate + i * r, 32, 108), vec(gate + i * r, 32, 86), 4, rim);
+        beam(vec(gate + i * r, 32, 86), vec(gate, 32, 72), 4, rim);
+    }
+    block(vec(gate, 30, 106), 2 * r, 9, 5, rim);
+    for (int i = 0; i < D.count; i++) {
+        Coin *a = &D.coins[i];
+        int tilt = a->tilt;
+        if (a->state == STATE_DECK && tilt > 45)
+            tilt = 45;
+        if (!tilt && a->z > 4 && a->vy > 1 && a->z != CPR_SHELF)
+            tilt = 9;
+        if (a->kind == CHEST && !tilt) {
+            block(vec(a->x, a->y, a->z), 32, 24, 11, 0xc55328);
+            block(vec(a->x, a->y, a->z + 10), 33, 25, 4, AMBER);
+            block(vec(a->x, a->y + 10, a->z + 4), 7, 7, 8, WHITE);
+        } else {
+            float z = a->z;
+            if (a->state == STATE_DECK && a->y < 65 && tilt && z >= CPR_SHELF)
+                z = cpr_clip(z - a->radius * cpr_sine(tilt), CPR_SHELF, z);
+            medallion(vec(a->x, a->y, z), a->radius, a->thickness, tilt, a->kind, a->spin);
+        }
+    }
+    if (U.clang)
+        for (int i = 0; i < 7; i++) {
+            int k = 18 - U.clang;
+            Vec p = vec(U.cx + 2 * k * cpr_sine(i * 51), 42, U.cz + 2 * k * cpr_sine(i * 51 + 90));
+            crystal(p, 2, 2, 6, 0, 4, i % 2 ? WHITE : AMBER);
+        }
+}
+static Vec offset(Vec p, float x, float y, float z) { return vec(p.x + x, p.y + y, p.z + z); }
+static void hero(Vec p, int id, int thrust) {
+    Color c = U.hit[id] ? WHITE : classes[id], dark = mix(c, INK, 128);
+    int robe = id == 2 || id == 3 || id == 9;
+    for (int j = -1; j <= 1; j += 2)
+        block(offset(p, 8 * j, 0, 0), 12, 15, 14, 0x302845);
+    p.x += thrust;
+    p.z += 1.6f * cpr_sine(G.frame * 4 % 360 + id * 50);
+    crystal(offset(p, 0, 0, 9), robe ? 21 : 15, 13, 23, robe ? .52f : 1.1f, 6, c);
+    block(offset(p, 0, 0, 16), 29, 23, 5, dark);
+    block(offset(p, 4, 13, 16), 7, 3, 5, AMBER);
+    block(offset(p, -14, 1, 19), 11, 17, 11, dark);
+    block(offset(p, 15, 1, 20), 11, 17, 12, c);
+    crystal(offset(p, 1, 0, 31), 19, 17, 22, .97f, 6, dark);
+    block(offset(p, 6, 14, 34), 23, 5, 13, 0x211c39);
+    for (int j = 0; j < 2; j++)
+        block(offset(p, j ? 13 : 3, 17, 38), 4, 3, 6, 0x9dffff);
+    crystal(offset(p, 0, 0, 46), 22, 21, 7, .92f, 6, c);
+    if (robe || id == 4)
+        crystal(offset(p, 0, 0, 51), 17, 16, 27, 0, 6, id == 3 ? 0x793568 : c);
+    else {
+        crystal(offset(p, 0, 0, 51), 18, 16, 9, .53f, 6, c);
+        if (id == 5)
             for (int j = -1; j <= 1; j += 2)
-                line(u + i * size, v + j * size, u + i * (size + 7), v + j * (size + 5), 3, c);
-        spark(u, v, size, WHITE);
+                beam(offset(p, j * 6, 1, 54), offset(p, j * 12, 0, 83), 6, WHITE);
+        else
+            beam(offset(p, -10, 0, 54), offset(p, -16, 0, 69), 6, id == 8 ? ICE : AMBER);
+    }
+    if (id == 0 || id == 10) {
+        block(offset(p, -9, 18, 9), 24, 7, 27, AMBER);
+        block(offset(p, -9, 22, 12), 19, 3, 22, c);
+        medallion(offset(p, -9, 24, 24), 8, 3, 90, id ? GOLD : ORB, 0);
+    }
+    Vec grip = offset(p, 17, 9, 25),
+        tip = offset(p, 24 + thrust, 10, (id == 6 ? 71 : 51) - thrust * 2);
+    beam(offset(grip, -4, 0, -9), tip, 3, AMBER);
+    if (robe || id == 5) {
+        crystal(tip, 8, 8, 13, .33f, 6, id == 3 ? PEACH : ICE);
+        if (id == 2)
+            block(offset(tip, 0, 1, 4), 21, 6, 5, WHITE);
+    } else if (id == 1 || id == 8) {
+        block(tip, 21, 12, 14, id == 8 ? AMBER : ICE);
+        if (id == 1)
+            facet(offset(tip, 8, 1, -6), offset(tip, 17, 1, 9), offset(tip, 8, 1, 19), WHITE);
+    } else if (id == 4) {
+        beam(tip, offset(grip, -7, 1, 1), 2, MINT);
+        beam(offset(grip, -7, 1, 1), offset(grip, 5, 0, -13), 2, MINT);
+    } else {
+        beam(offset(grip, 0, 0, 6), tip, id == 11 ? 7 : 4, id == 7 ? LILAC : WHITE);
+        block(offset(grip, 0, 0, 6), 16, 5, 4, AMBER);
+        crystal(tip, 5, 4, 9, 0, 4, ICE);
     }
 }
-
-// Six independent rising lanes per column. Each 69x22 cell includes the
-// outline and the entire rise, so different ages can never collide.
-Caption cpr_caption(int slot, int column, int life, int amount, int critical) {
-    int n = critical ? 1 : 0;
-    do {
-        n++;
-        amount /= 10;
-    } while (amount);
-    int s = n <= 5 ? 2 : 1, w = 6 * n * s;
-    return (Caption){200 + column * 69 + (69 - w) / 2, 87 + slot * 22 + life / 4, s, w};
+static void head(Vec p, Color c, float r) {
+    crystal(p, r, r * .84f, r * 1.34f, .81f, 6, c);
+    block(offset(p, -.36f * r, .62f * r, .25f * r), r * 1.45f, r * .7f, r * .56f, mix(c, INK, 131));
+    for (int j = 0; j < 2; j++) {
+        float u = (j ? .11f : -.69f) * r;
+        block(offset(p, u, r, .36f * r), .27f * r, .1f * r, .31f * r, 0xfff9a5);
+        if (r >= 25) {
+            block(offset(p, u - .04f * r, 1.07f * r, .39f * r), .09f * r, .05f * r, .24f * r,
+                  0x3e1430);
+            float dir = j ? 1.f : -1.f;
+            beam(offset(p, u - dir * .2f * r, 1.08f * r, .63f * r),
+                 offset(p, u + dir * .24f * r, 1.08f * r, .83f * r), r * .07f, INK);
+        }
+    }
+    for (int j = -1; j <= 1; j += 2)
+        crystal(offset(p, j * .5f * r, 0, r), .32f * r, .36f * r, .93f * r, 0, 4, AMBER);
 }
-static void outlined_number(int x, int y, int amount, int s, int sign, Color c) {
-    static const uint8_t glyph[12][7] = {
-        {14, 17, 19, 21, 25, 17, 14}, {4, 12, 4, 4, 4, 4, 14},  {14, 17, 1, 2, 4, 8, 31},
-        {30, 1, 1, 14, 1, 1, 30},     {2, 6, 10, 18, 31, 2, 2}, {31, 16, 16, 30, 1, 1, 30},
-        {14, 16, 16, 30, 17, 17, 14}, {31, 1, 2, 4, 8, 8, 8},   {14, 17, 17, 14, 17, 17, 14},
-        {14, 17, 17, 15, 1, 1, 14},   {4, 4, 4, 4, 4, 0, 4},    {0, 4, 4, 31, 4, 4, 0}};
-    int str[12], n = 0;
-    do {
-        str[n++] = amount % 10;
-        amount /= 10;
-    } while (amount);
-    if (sign)
-        str[n++] = sign;
-    for (int border = 1; border >= 0; border--)
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < 7; j++)
-                for (int k = 0; k < 5; k++)
-                    if (glyph[str[n - 1 - i]][j] & (16 >> k))
-                        rect(x + (i * 6 + k) * s - border, y + j * s - border, s + border * 2,
-                             s + border * 2, border ? 0x09071b : c);
-}
-static void combat(int boss) {
-    box(9, 37, 180, 23, STEEL, INK);
-    label(17, 40,
-          P.mode == ADVENTURE   ? regions[P.stage / 5]
-          : P.mode == CHALLENGE ? "竞技场"
-                                : "无尽星塔",
-          ICE);
-    if (P.mode == ADVENTURE)
-        number(label(102, 40, "波次 ", MUTED), 40, B.wave + 1, AMBER);
-    else
-        label(114, 40, "精英", AMBER);
-    party();
-    enemies(boss);
-    if (B.burn && !B.rest)
-        for (int i = 0; i < 12; i++)
-            spark(311 + i * 9, 191 - (G.frame + i * 23) % 39, 4, PEACH);
-    for (int i = 0; i < 24; i++) {
-        const Effect *e = &U.fx[i];
-        if (!e->life)
-            continue;
-        int pos = cpr_in_team(e->id);
-        if (pos >= 0)
-            spell(e, pos, boss);
+static void wing(Vec p, int dir, float reach, Color c) {
+    Vec tip = offset(p, reach * dir, -9, 75 + 7 * cpr_sine(G.frame * 4 % 360));
+    Vec root = offset(p, 0, 0, 8);
+    beam(root, tip, 4, AMBER);
+    for (int j = 0; j < 3; j++) {
+        Vec q = offset(p, dir * (reach + 6 - j * 16), 2, 23 - j * 18);
+        facet(root, tip, q, mix(c, j == 1 ? INK : PEACH, 88));
+        beam(tip, q, 2, AMBER);
+        tip = q;
     }
 }
-static void captions(void) {
-    for (int i = 0; i < 24; i++) {
-        const Effect *e = &U.fx[i];
-        if (!e->life || e->life > 16)
-            continue;
-        int pos = cpr_in_team(e->id);
-        if (pos < 0)
-            continue;
-        int cell = e->cell;
-        Caption a = cpr_caption(cell % 6, cell / 6, e->life, e->amount, e->critical);
-        outlined_number(a.x, a.y, e->amount, a.scale, e->critical ? 10 : 0,
-                        e->critical ? AMBER : WHITE);
+static void beast(Vec p, int id, Color c) {
+    float sway = 4 * cpr_sine(G.frame * 3 % 360);
+    p.z += sway;
+    if (id == 8) {
+        crystal(p, 45, 31, 39, .62f, 6, c);
+        for (int i = 0; i < 9; i++) {
+            Vec q = offset(p, (i % 3 - 1) * 34 + sway + (i / 3 - 1) * 8, 18 - 21 * (i / 3),
+                           42 + 43 * (i / 3) + i % 2 * 8);
+            beam(offset(p, 0, -20, 19), q, 8, c);
+            head(q, i % 2 ? 0x7e6bec : c, 15);
+        }
+        return;
     }
-    for (int i = 0; i < PARTY; i++) {
-        int id = P.team[i];
-        if (id == HEROES || !U.heal[id])
-            continue;
-        outlined_number(hx(i) - 46, hy(i) - 20 + U.heal[id] / 4, U.healed[id], 2, 11, MINT);
+    for (int d = -1; d <= 1; d += 2) {
+        block(offset(p, d * 22, 6, 0), 28, 36, 24, mix(c, INK, 111));
+        if (id == 6 || id == 3 || id == 4 || id == 7)
+            wing(offset(p, 0, -22, 65), d, 61, c);
+        if (id == 2)
+            for (int i = 0; i < 3; i++)
+                beam(offset(p, 0, i * 12, 33), offset(p, 57 * d, 12 * i + 17, 5), 6, c);
+    }
+    crystal(offset(p, 0, 0, 18), 47, 40, 53, .74f, 6, c);
+    crystal(offset(p, -6, 19, 23), 32, 27, 42, .66f, 6, mix(c, WHITE, 116));
+    if (id == 7) {
+        for (int j = 0; j < 4; j++)
+            block(offset(p, -6, 46, 24 + j * 9), 37, 4, 3, 0xf99722);
+        beam(offset(p, 0, -10, 38), offset(p, 49, -27, 55), 13, AMBER);
+        beam(offset(p, 49, -27, 55), offset(p, 59, -23, 91), 7, AMBER);
+        beam(offset(p, 0, -2, 57), offset(p, -19, 7, 103), 22, c);
+        head(offset(p, -18, 9, 88), c, 32);
+        block(offset(p, -43, 34, 78), 44, 34, 21, 0xffae23);
+        for (int j = 0; j < 3; j++)
+            crystal(offset(p, -57 + j * 13, 52, 70), 4, 4, 11, .04f, 4, WHITE);
+        block(offset(p, -45, 26, 67), 41, 32, 8, 0x951c36);
+    } else {
+        head(offset(p, 0, 1, 67), c, 38);
+        for (int d = -1; d <= 1; d += 2)
+            crystal(offset(p, 43 * d, 8, 33), 19, 22, 46, 1.07f, 6, mix(c, WHITE, 40));
+        if (id == 0)
+            for (int j = -1; j <= 1; j++)
+                pine(offset(p, j * 26, -7, 101), .71f, 0x20bd63);
+        if (id == 1) {
+            for (int i = -1; i <= 1; i += 2) {
+                beam(offset(p, 37 * i, 29, 43), offset(p, 43 * i, 30, 71), 4, PEACH);
+                block(offset(p, 12 * i, 43, 28), 6, 9, 23, 0xffb438);
+            }
+        }
+        if (id == 5) {
+            for (int j = 0; j < 3; j++)
+                block(offset(p, -3, 43, 27 + 12 * j), 53, 8, 7, 0xc4c7df);
+        }
+        if (id == 3) {
+            for (int j = -1; j <= 1; j += 2)
+                crystal(offset(p, 27 * j, 18, 71), 12, 11, 54, .2f, 6, 0xff72bb);
+            medallion(offset(p, -4, 49, 58), 14, 5, 90, RUBY, 0);
+        }
+        if (id == 1 || id == 5)
+            for (int j = -1; j <= 1; j++)
+                block(offset(p, j * 16, 0, 107), 13, 24, 18, c);
+        if (id == 2) {
+            for (int j = -1; j <= 1; j += 2) {
+                crystal(offset(p, 44 * j, 31, 25), 16, 16, 24, .8f, 6, 0x61c6fd);
+                for (int k = -1; k <= 1; k += 2)
+                    crystal(offset(p, 44 * j + k * 9, 31, 48), 8, 8, 21, 0, 6, WHITE);
+            }
+            beam(offset(p, 0, -21, 50), offset(p, 47, -26, 137), 10, c);
+            crystal(offset(p, 46, -26, 135), 14, 14, 24, 0, 6, ICE);
+        }
+        if (id == 4)
+            medallion(offset(p, 0, 47, 50), 22, 5, 90, PRISM, 0);
     }
 }
-static void flight_point(int x, int y, int start, int t, int side, int *u, int *v) {
-    // Keep the Bezier control point inside the throat, including when the
-    // recipient stands behind the left rail. The two sparks take different arcs.
-    start = cpr_limit(start, 30, 449);
-    int control = cpr_limit((start + x) / 2 + (side ? 125 : -105), side ? 235 : 170, 365);
-    int d = 22 - t;
-    *u = (start * d * d + 2 * control * d * t + x * t * t) / 484;
-    *v = 680 + (y - 680) * t / 22 - t * (22 - t) / 2;
+static Vec enemy(int k, int boss) {
+    return boss >= 0 ? anchor(655, 291, 166)
+                     : anchor(k == 1 ? 632 : 663, 177 + k * 98, 51 + 126 * k);
 }
-void cpr_pay_lights(void) {
+void cpr_actors(void) {
     if (P.mode == ARCADE)
         return;
-    for (int n = 0; n < CPR_MAX; n++) {
-        int life = U.flights[n].life;
-        if (!life)
+    int boss = cpr_boss(), attack[HEROES] = {0};
+    for (int i = 0; i < 24; i++)
+        if (U.fx[i].life >= 20)
+            attack[U.fx[i].id] = (U.fx[i].life - 19) * 9 / 13;
+    for (int i = 0; i < PARTY; i++) {
+        int id = P.team[i];
+        if (id < HEROES && P.hero[id].hp)
+            hero(pad(0, i), id, attack[id]);
+    }
+    for (int i = 0; i < MONSTERS; i++)
+        if (B.hp[i]) {
+            Vec p = enemy(i, boss);
+            Color hues[] = {0x88d345, 0xff5735, 0x8adfff, 0xc73a9d, 0xa462ff,
+                            0xaca7b8, 0xee363c, 0xffbb21, 0x9c57e9};
+            Color c = U.enemy_hit[i] ? WHITE : hues[boss < 0 ? (i * 2 + P.stage) % 7 : boss];
+            if (boss >= 0)
+                beast(p, boss, c);
+            else {
+                p.z += 3 * cpr_sine(G.frame * 6 % 360 + i * 57);
+                crystal(p, 32, 25, 26, .69f, 6, mix(c, INK, 84));
+                head(offset(p, 0, 0, 16), c, 25);
+                for (int j = -1; j <= 1; j += 2)
+                    crystal(offset(p, j * 28, 8, 6), 11, 9, 19, .85f, 6, c);
+            }
+        }
+    int count = 0;
+    for (int i = 0; i < 24 && count < 6; i++) {
+        Effect f = U.fx[i];
+        int pos = cpr_in_team(f.id);
+        if (!f.life || pos < 0)
             continue;
-        for (int j = 0; j < 2; j++) {
-            int id = U.flights[n].id[j];
-            if (id == HEROES)
-                continue;
-            int pos = cpr_in_team(id);
-            if (pos < 0)
-                continue;
-            int x = hx(pos), y = hy(pos) + 25;
-            int origin = 240 + (U.flights[n].x - 180) * 1225 / 1000;
-            if (life <= 6) {
-                spark(x, y, life + 3, AMBER);
-                for (int k = -1; k <= 1; k += 2)
-                    spark(x + k * (20 - life * 2), y - 3, 3, WHITE);
-                continue;
+        count++;
+        Vec a = offset(pad(0, pos), 19, 6, 31),
+            b = offset(enemy(f.target, boss), -20, 20, boss < 0 ? 33 : 70);
+        Color c = classes[f.id];
+        if (f.life > 11) {
+            float t = (32 - f.life) / 21.f;
+            Vec q = vec(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + 300 * t * (1 - t),
+                        a.z + (b.z - a.z) * t + 490 * t * (1 - t));
+            beam(offset(q, -34, -12, -6), q, f.ultimate ? 6 : 3, c);
+            crystal(q, f.ultimate ? 13 : 8, 8, 13, .28f, 6, c);
+            crystal(offset(q, 1, 7, 1), 5, 5, 9, .25f, 4, 0xfffbb5);
+            if (f.id == 3 || f.id == 1) {
+                facet(offset(q, -49, 4, 13), offset(q, 3, 5, -6), offset(q, 7, 5, 14), 0xff7229);
+                facet(offset(q, -31, 7, 2), offset(q, 3, 8, -4), offset(q, 6, 8, 11), AMBER);
             }
-            int t = 28 - life, u = 0, v = 0;
-            int length = j ? 4 : 6;
-            for (int s = 0; s <= length; s++) {
-                int a, b;
-                flight_point(x, y, origin, cpr_limit(t + s - length, 0, 22), j, &a, &b);
-                if (s) {
-                    line(u, v, a, b, s == length ? 5 : 3, 0x9a4423);
-                    line(u, v, a, b, s == length ? 3 : 1, 0xffbe2e);
-                    if (s == length)
-                        line(u, v, a, b, 1, WHITE);
-                }
-                u = a;
-                v = b;
+            if (f.id == 6 || f.ultimate)
+                beam(offset(q, -56, 0, 11), offset(q, -31, 0, -6), 2, ICE);
+        } else {
+            for (int j = 0; j < 5; j++) {
+                float r = 4 * (12 - f.life);
+                Vec q = offset(b, r * cpr_sine(j * 72), 32, r * cpr_sine(j * 72 + 90));
+                crystal(q, 6, 5, 14, 0, 4, j & 1 ? WHITE : c);
             }
-            oval(u, v, 6, 6, 0xbe5021);
-            oval(u, v, 5, 5, 0xffbd13);
-            oval(u, v, 3, 3, 0xfffbaa);
-            spark(u, v, 7, WHITE);
         }
     }
-    captions();
-}
-
-static void compact(int x, int n, Color c) {
-    if (n > 99999)
-        label(number(x, 9, n / 10000, c), 9, "万", c);
-    else
-        number(x, 9, n, c);
-}
-void cpr_stage(void) {
-    int scene = P.mode == ADVENTURE ? P.stage / 5 : P.mode + 4;
-    cpr_landscape(scene);
-    weather(scene);
     if (U.flashing) {
-        rect(0, 35, 5, 213, PINK);
-        rect(475, 35, 5, 213, PINK);
+        Vec q = anchor(180 + U.flashing * 38, 140, 243);
+        beam(q, offset(q, 83, -30, 4), 7, PINK);
+        crystal(q, 10, 9, 17, 0, 6, PEACH);
     }
-    if (U.shock > 32) {
-        for (int i = 0; i < 6; i++) {
-            int a = ((90 - U.shock) * 16 + i * 105) % 640 - 126;
-            cpr_beam(a, 1);
+    if (U.lightning)
+        for (int j = 0; j < 3; j++) {
+            Vec p = enemy(j, boss), q = offset(p, -22, 24, 110);
+            beam(offset(p, 7, 24, 227), q, 6, ICE);
+            beam(q, offset(p, 4, 19, 17), 5, WHITE);
         }
+    for (int i = 0; i < PARTY; i++) {
+        int id = P.team[i];
+        if (id < HEROES && P.hero[id].hp && P.hero[id].shield)
+            bubble(offset(pad(0, i), 0, 0, 31), 33);
     }
-    if (P.mode != ARCADE)
-        combat(cpr_boss());
-    rect(0, 0, 480, 35, INK);
-    rect(0, 33, 480, 2, STEEL);
-    const char *names[] = {"冒险", "挑战", "无尽", "纯推币"};
-    int x = label(8, 9, names[P.mode], MINT) + 5;
-    if (P.mode == ADVENTURE)
-        number(label(number(x, 9, 1 + P.stage / 5, WHITE), 9, "-", WHITE), 9, 1 + P.stage % 5,
-               WHITE);
-    if (P.mode == CHALLENGE)
-        label(x, 9, bosses[P.challenge + 5], WHITE);
-    if (P.mode == TOWER)
-        number(x, 9, P.floor, WHITE);
-    coin_icon(139, 16, 9, GOLD, 0);
-    compact(152, P.gold, AMBER);
-    coin_icon(218, 16, 9, RUBY, 0);
-    compact(231, P.gems, PINK);
-    coin_icon(299, 16, 9, TICKET, 0);
-    compact(312, P.tickets, ICE);
-    center(382, 9, M.muted ? "静音" : "音效", M.muted ? MUTED : WHITE);
-    center(421, 9, U.paused ? "继续" : "暂停", WHITE);
-    center(460, 9, "模式", MINT);
 }

@@ -67,6 +67,6 @@ if(BUILD_TESTING)
         ${cpr}/tests/test_cpr_game.c
         ${cpr}/cpr_math.c ${cpr}/cpr_pusher.c ${cpr}/cpr_game.c
         ${cpr}/cpr_rpg.c ${cpr}/cpr_save.c ${cpr}/cpr_draw.c
-        ${cpr}/cpr_art.c ${cpr}/cpr_stage.c ${cpr}/cpr_machine.c ${cpr}/cpr_ui.c ${cpr}/cpr_font.c)
-    target_include_directories(cpr_game PRIVATE ${cpr})
+        libs/graphics3d/graphics3d.c ${cpr}/cpr_scene.c ${cpr}/cpr_stage.c ${cpr}/cpr_machine.c ${cpr}/cpr_ui.c ${cpr}/cpr_font.c)
+    target_include_directories(cpr_game PRIVATE ${cpr} libs/graphics3d/include)
 endif()

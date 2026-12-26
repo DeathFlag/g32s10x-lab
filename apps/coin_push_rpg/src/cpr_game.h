@@ -3,14 +3,15 @@
 #include "cpr_pusher.h"
 #include <stddef.h>
 enum {
-    CPR_W = 480,
-    CPR_H = 854,
+    CPR_W = 854,
+    CPR_H = 480,
     HEROES = 12,
     PARTY = 6,
     BAG = 48,
     NODES = 24,
     BUILDINGS = 6,
-    MONSTERS = 3
+    MONSTERS = 3,
+    MAG = 13
 };
 enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
 enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
@@ -26,7 +27,11 @@ enum {
     S_TICK = 64,
     S_CRIT = 128,
     S_COIN = 256,
-    S_COUNT = 4096
+    S_COUNT = 4096,
+    S_CLANG = 65536,
+    S_JP1 = 131072,
+    S_JP2 = 262144,
+    S_JP3 = 524288
 };
 enum {
     AUTO,
@@ -71,9 +76,11 @@ typedef struct {
     int hp[MONSTERS], max, charge, wave, turn, poison, burn, frost, angry, rest;
 } Battle;
 typedef struct {
-    int jp, slots[3], spinning, spins, wheel, wheels, prize, rain, chests, flood, rage;
+    int jp, slots[9], spinning, spins, wheel, wheels, prize, rain, chests, flood, rage;
     int quake, cooldown, aim, multi, automatic, muted;
     int paid, record;
+    int ammo[MAG], loaded, reload, swing, arm, fast, ticket, issued;
+    int lanes[8], lines, lamp, spin_index, stack, chain, combo, combo_time;
 } Machine;
 typedef struct {
     int id, target, amount, life, critical, ultimate, cell;
@@ -81,6 +88,7 @@ typedef struct {
 typedef struct {
     int paused, held, drag, repeat, shake, tab, slide, page, selected, position, item, branch,
         target;
+    int clang, cx, cz, flash_gate, paper, prize_time, lightning;
     int banner, sound, shock, flashing;
     const char *notice;
     Effect fx[24];
@@ -135,6 +143,7 @@ void cpr_collect(int kind, int tier, int x, int gate);
 int cpr_shoot(void);
 void cpr_game_init(uint32_t seed);
 void cpr_game_tick(void);
+int cpr_drop_zone(int x, int y);
 void cpr_game_touch(int event, int x, int y);
 void cpr_game_key(int key);
 void cpr_game_render(uint16_t *pixels, int stride);

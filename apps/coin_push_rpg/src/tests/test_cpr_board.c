@@ -173,8 +173,8 @@ static void test_storage(void)
 }
 
 static im_input_event_t events[] = {
-    {3, {60, 500}, 1, false}, {9, {350, 760}, 2, false},
-    {9, {-1, -1}, 3, true}, {3, {435, 445}, 4, false}, {3, {-1, -1}, 5, true}
+    {3, {306, 330}, 1, false}, {9, {27, 630}, 2, false},
+    {9, {-1, -1}, 3, true}, {3, {306, 552}, 4, false}, {3, {-1, -1}, 5, true}
 };
 static unsigned cursor;
 static int handle;
@@ -223,9 +223,12 @@ unsigned graphics565_swapchain_measure(graphics565_swapchain_state_t *s, uint32_
 }
 int graphics565_swapchain_copy_front(const graphics565_surface_t *s, uint32_t step)
 {
+    // The fixture presents a portrait surface to the existing RLE protocol.
+    // M4-B owns the physical swapchain and touch mapping.
+    CHECK(CPR_W == CPR_DISP_H && CPR_H == CPR_DISP_W);
     for (unsigned y = 0; y < s->height; ++y)
         for (unsigned x = 0; x < s->width; ++x)
-            s->pixels[y * s->stride + x] = screen[(y * CPR_W + x) * step];
+            s->pixels[y * s->stride + x] = screen[(CPR_H - 1 - x * step) * CPR_W + y * step];
     return 0;
 }
 int im_shell_register_command(const im_shell_command_t *cmd) { return !cmd; }
@@ -251,19 +254,19 @@ static void test_board(void)
     CHECK(cpr_display_poll_touch(ev, 4) == 4);
     CHECK(cpr_display_poll_touch(ev + 4, 1) == 1);
     CHECK(ev[0].event == DOWN && ev[1].event == DOWN && ev[2].event == UP);
-    CHECK(ev[2].x == 350 && ev[2].y == 760);
-    CHECK(ev[3].event == MOVE && ev[4].event == UP && ev[4].x == 435 && ev[4].y == 445);
+    CHECK(ev[2].x == 27 && ev[2].y == 630);
+    CHECK(ev[3].event == MOVE && ev[4].event == UP && ev[4].x == 306 && ev[4].y == 552);
     for (int i = 0; i < 4; ++i)
-        touch_event(ev[i].id, ev[i].event, ev[i].x, ev[i].y);
+        touch_event(ev[i].id, ev[i].event, ev[i].y, CPR_H - 1 - ev[i].x);
     CHECK(cpr.ui.held && cpr.m.aim > 300 && cpr.m.quake && cpr.p.gold == 1499);
-    touch_event(3, UP, 435, 445);
+    touch_event(ev[4].id, ev[4].event, ev[4].y, CPR_H - 1 - ev[4].x);
     CHECK(!cpr.ui.held && !cpr.ui.drag);
-    touch_event(0, DOWN, 40, 820);
-    touch_event(0, DOWN, 70, 625);
+    touch_event(0, DOWN, 410, 15);
+    touch_event(0, DOWN, 228, 307);
     CHECK(cpr.p.hero[0].star == 2 && s_urgent);
     autosave(s_last_save + 1000000);
     CHECK(process_pending() && !s_dirty);
-    touch_event(0, DOWN, 40, 820);
+    touch_event(0, DOWN, 410, 15);
     CHECK(s_urgent);
     checkpoint();
     tick();

@@ -1,4 +1,5 @@
-#include "cpr_game.h"
+#include "cpr_draw.h"
+#include <assert.h>
 #include <stdio.h>
 
 static uint16_t pixels[CPR_W * CPR_H];
@@ -14,6 +15,8 @@ static void snap(const char *name) {
 #else
     FILE *f = fopen(name, "wb");
 #endif
+    assert(f && !cpr_errors);
+    printf("%s: %d tris, %d coins\n", name, cpr_triangles, D.count);
     if (f) {
         fwrite(pixels, sizeof pixels, 1, f);
         fclose(f);
@@ -46,19 +49,22 @@ static void formation(int mode, int index, int group) {
     cpr.ui.banner = 0;
 }
 int main(void) {
-    cpr_game_init(2107);
-    advance(38);
+    formation(ADVENTURE, 11, 0);
+    cpr.m.swing = 0;
+    cpr.m.aim = 81;
+    cpr_shoot();
+    advance(5);
+    cpr_pay(6, 137);
+    advance(14);
+    assert(U.clang);
     snap("01_adventure");
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 12; j++)
-            cpr_add(&cpr.table, i == 1 ? GOLD : SILVER, 1, 100 + i * 80, 308, 24 + j * 6);
-    advance(10);
-    cpr_game_key('s');
-    advance(10);
+    formation(ARCADE, 0, 0);
+    M.stack = 1;
+    advance(13);
     snap("02_stack_avalanche");
-    cpr_collect(STAR, 1, 140, 1);
+    cpr_reward(WHEEL);
     cpr_reward(JACKPOT);
-    advance(22);
+    advance(44);
     snap("03_wheel_jp");
 
     formation(CHALLENGE, 1, 0);
@@ -77,9 +83,9 @@ int main(void) {
     drawer(3, "08_talents");
     drawer(4, "09_town");
     drawer(5, "10_modes");
-    cpr_mode(ARCADE, 0);
+    formation(ARCADE, 0, 0);
     cpr_game_key('a');
-    advance(95);
+    advance(66);
     snap("06_pure_pusher");
 
     const char *chapters[] = {"11_floating_forest", "12_lava_cavern", "13_aurora", "14_blood_moon",
@@ -91,35 +97,52 @@ int main(void) {
     formation(CHALLENGE, 0, 1);
     snap("16_stone_troll");
     formation(CHALLENGE, 2, 0);
+    cpr_pay(8, 137);
+    advance(12);
     snap("17_gold_dragon");
     formation(CHALLENGE, 3, 1);
     snap("18_void_hydra");
     formation(TOWER, 0, 1);
     snap("19_spiral_tower");
-    // A real collection at the edge followed by the payroll flight and strike.
-    formation(ADVENTURE, 19, 1);
-    cpr.table.count = 0;
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 11; j++)
-            cpr_add(&cpr.table, (i + j) % 10, 1, 22 + 31 * j, 215 + 31 * i, 0);
-    cpr_add(&cpr.table, GOLD, 1, 314, 359, 0);
-    cpr.table.coins[cpr.table.count - 1].vy = 4;
-    for (int i = 6; i < 12; i++)
-        cpr.p.hero[i].pay = cpr_wage(i) - 1;
-    advance(15);
+    formation(ADVENTURE, 7, 0);
+    M.wheel = M.wheels = 0;
+    M.swing = 0;
+    M.aim = 180;
+    cpr_shoot();
+    D.gate_phase = 310;
+    for (int i = 0; i < 65 && !M.spinning; i++)
+        advance(1);
+    assert(M.spinning);
+    M.ticket = 9;
+    cpr_add(&D, GOLD, 1, 312, 359, 0);
+    D.coins[D.count - 1].vy = 4;
+    advance(4);
+    assert(U.paper && M.spinning);
     snap("20_payroll");
     formation(ADVENTURE, 9, 0);
-    cpr.table.count = 0;
-    for (int i = 0; i < 10; i++)
-        cpr_add(&cpr.table, i, 1, 40 + 70 * (i % 5), 200 + 80 * (i / 5), 0);
+    for (int i = 0; i < KINDS; i++)
+        cpr_add(&D, i, 1, 30 + 30 * i, 290, 46);
     snap("21_treasure");
     formation(CHALLENGE, 3, 1);
     for (int i = 6; i < 12; i++)
-        cpr.p.hero[i].combo = 3;
-    cpr_pay(20, 215);
+        P.hero[i].combo = 3;
+    cpr_pay(10, 215);
     advance(1);
     snap("23_hit_flash");
-    advance(8);
+    advance(13);
     snap("22_ultimates");
+    formation(ARCADE, 0, 0);
+    for (int i = 0; i < 3; i++)
+        M.slots[i] = 6;
+    M.spinning = 1;
+    advance(2);
+    assert(M.lines);
+    snap("24_bingo");
+    formation(ADVENTURE, 1, 0);
+    cpr_reward(GUARD);
+    M.spinning = 1;
+    M.spin_index = 1;
+    advance(5);
+    snap("25_barrier");
     return 0;
 }

@@ -4,7 +4,8 @@ $src = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $app = Split-Path $src -Parent
 $temp = Join-Path $env:TEMP ('cpr_tests_' + [guid]::NewGuid())
 $core = (Get-ChildItem -LiteralPath $src -Filter 'cpr_*.c').FullName
-$flags = @('-std=c11','-Wall','-Wextra','-Werror','-O2',"-I$src")
+$g3 = (Resolve-Path "$app\..\..\libs\graphics3d").Path
+$flags = @("-I$g3\include",'-std=c11','-Wall','-Wextra','-Werror','-O2','-DCPR_TIMED_HOST=1',"-I$src")
 function Assert-CleanProject {
     $junk = Get-ChildItem -LiteralPath $app -Recurse -Force |
         Where-Object { $_.Name -match '\.(exe|obj|o|tmp|pyc|wasm|rgb565|rgb|log|bak|pdb|ilk)$|^(__pycache__|\.tmp_build)$' }
@@ -33,8 +34,6 @@ foreach ($file in $files) {
 Write-Host "[PASS] embedded hygiene: $($files.Count) core files"
 & python "$app\tools\gen_font.py" --check
 if ($LASTEXITCODE) { throw 'Regenerate the UI font' }
-& python "$app\tools\gen_art.py" --check
-if ($LASTEXITCODE) { throw 'Regenerate the art atlas' }
 $cmake = Get-Content -LiteralPath (Join-Path $app '..\..\CMakeLists.txt') -Raw
 $list = [regex]::Match($cmake, 'add_lab_test\(cpr_game\s+([^)]*)\)').Groups[1].Value
 $cmakeSources = [regex]::Matches($list, '\$\{cpr\}/(cpr_\w+\.c)') | ForEach-Object { $_.Groups[1].Value }
@@ -42,6 +41,8 @@ if (Compare-Object ($core | ForEach-Object { Split-Path $_ -Leaf }) $cmakeSource
     throw 'cpr_game source list differs from src'
 }
 Write-Host "[PASS] CMake matches all $($core.Count) core sources"
+if (!$list.Contains('libs/graphics3d/graphics3d.c') -or !$cmake.Contains('target_include_directories(cpr_game PRIVATE ${cpr} libs/graphics3d/include)')) { throw 'Missing shared 3D renderer' }
+$core += "$g3\graphics3d.c"
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Push-Location -LiteralPath $temp
@@ -52,7 +53,7 @@ try {
             & clang @flags @arch -ffreestanding -fno-builtin -c @core
             if ($LASTEXITCODE) { throw "Freestanding compilation failed on $target" }
             Write-Host "[PASS] freestanding objects: $target"
-            $objects = (Get-ChildItem -Filter 'cpr_*.o').FullName
+            $objects = (Get-ChildItem -Filter '*.o').FullName
             $total = (& llvm-size --totals @objects | Select-Object -Last 1).Trim() -split '\s+'
             if ($LASTEXITCODE -or $total[-1] -ne '(TOTALS)') { throw 'Object size check failed' }
             $rom = [int]$total[0] + [int]$total[1]
@@ -75,9 +76,15 @@ try {
         $libs = (Resolve-Path "$app\..\..\libs").Path
         $flags += @("-I$temp","-I$PSScriptRoot","-I$libs\graphics\include",
                     "-I$libs\image_accel\tests\host","-I$libs\image_accel\tests\host\sim_include",
-                    '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1',
-                    '-D__riscv_xingenicaie=1','-D__RISCV_FEATURE_AIE_BITS=128')
+                    '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1')
         Invoke-CprTest 'cpr_board' $core
+        $scalar = (Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash
+        $flags += @('-D__riscv_xingenicaie=1','-D__RISCV_FEATURE_AIE_BITS=128')
+        Invoke-CprTest 'cpr_board' $core
+        if ((Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash -ne $scalar) {
+            throw 'AIE and scalar captures differ'
+        }
+        Write-Host '[PASS] scalar and simulated AIE captures match byte for byte'
         & python -B "$PSScriptRoot\test_board_tools.py" frames.txt
         if ($LASTEXITCODE) { throw 'Board tooling regression failed' }
 
@@ -94,7 +101,7 @@ char *strchr(const char *, int);
 #include <stddef.h>
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 '@ | Set-Content -LiteralPath stdlib.h -Encoding Ascii
-        & clang @flags @arch -ffreestanding -fno-builtin -c "$app\main.c" "$app\cpr_display.c" "$app\cpr_nand_store.c" "$src\cpr_draw.c"
+        & clang @flags @arch -ffreestanding -fno-builtin -c "$app\main.c" "$app\cpr_display.c" "$app\cpr_nand_store.c" @core
         if ($LASTEXITCODE) { throw 'RV32 board compilation with mock SDK failed' }
         Write-Host '[PASS] RV32 board objects with mock SDK and graphics565 headers'
     } finally { Pop-Location }
