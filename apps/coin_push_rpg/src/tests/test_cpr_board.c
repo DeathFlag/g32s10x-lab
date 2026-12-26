@@ -423,20 +423,19 @@ static void test_left_hud(void)
     ++cpr.m.issued;
     CHECK((cpr_render_cached(s_land_fb) & mask) == HUD_TICKET);
     CHECK(!tile_changed(0, 352, HUD_TICKET) && tile_changed(0, 368, HUD_TICKET));
-    cpr.ui.flights[0].id[0] = 4;
-    cpr.ui.flights[0].x = 0;
-    cpr.ui.flights[0].life = 1;
+    cpr.ui.pulse[4] = 18;
     CHECK((cpr_render_cached(s_land_fb) & mask) == (HUD_CARD0 << 4));
     cpr_game_render(screen, CPR_W);
     for (int y = 0; y < CPR_H; ++y)
-        CHECK(!memcmp(screen + y * CPR_W, s_land_fb + y * CPR_LAND_STRIDE, 132 * 2));
+        CHECK(!memcmp(screen + y * CPR_W, s_land_fb + y * CPR_LAND_STRIDE, CPR_W * 2));
 }
 
 static void test_page_reuse(void)
 {
     /* Render a complete reference stream first, then replay with retained
      * HUD regions and three independently ageing panel pages. */
-    enum { STEPS = 180 };
+    enum { STEPS = 248 };
+    int initial_bakes = cpr_bakes;
     static uint32_t expected[STEPS];
     _Alignas(64) static uint16_t pages[3][480 * 854];
     int reused = 0, narrow = 0;
@@ -464,6 +463,14 @@ static void test_page_reuse(void)
                 cpr_mode(ADVENTURE, 0);
             if (i == 164)
                 cpr.m.muted ^= 1;
+            if (i == 181)
+                cpr_mode(ARCADE, 0);
+            if (i == 185 || i == 215)
+                cpr_game_key('v');
+            if (i == 211 || i == 213)
+                cpr_game_key('5');
+            if (i == 217)
+                cpr.m.automatic = 1;
             cpr_game_tick();
             /* Deliberately project a high stack into the retained tower
              * bands. On the next frame both color and Z must be restored. */
@@ -504,7 +511,9 @@ static void test_page_reuse(void)
         }
     }
     CHECK(reused > STEPS/2 && narrow > 40 && !cpr_errors);
-    CHECK(cpr_bakes == 6);
+    // Per pass: cave, arcade, forest, arcade, close, wide. Pass two
+    // starts in arcade and must also replace that cache with forest.
+    CHECK(cpr_bakes == initial_bakes + 13);
     cpr_display_discard();
     CHECK(!cpr_display_set_rotation(90));
 }
@@ -542,7 +551,7 @@ static void test_board(void)
     CHECK(!cpr_display_init() && cpr_display_touch_ready());
     restore_game();
     cpr_prepare_scenes(s_land_fb);
-    CHECK(cpr_bakes == 6 && !cpr_errors);
+    CHECK(cpr_bakes == 1 && !cpr_errors);
     s_app_ready = 1;
     test_rotation();
     cursor = 0;
@@ -559,12 +568,12 @@ static void test_board(void)
     CHECK(cpr.ui.held && cpr.m.aim > 300 && cpr.m.quake && cpr.p.gold == 1499);
     touch_event(ev[4].id, ev[4].event, ev[4].x, ev[4].y);
     CHECK(!cpr.ui.held && !cpr.ui.drag);
-    touch_event(0, DOWN, 410, 15);
+    touch_event(0, DOWN, 786, 15);
     touch_event(0, DOWN, 228, 307);
     CHECK(cpr.p.hero[0].star == 2 && s_urgent);
     autosave(s_last_save + 1000000);
     CHECK(process_pending() && !s_dirty);
-    touch_event(0, DOWN, 410, 15);
+    touch_event(0, DOWN, 786, 15);
     CHECK(s_urgent);
     checkpoint();
     tick();
@@ -626,7 +635,8 @@ static void test_board(void)
         for (int i = 0; i < 15; ++i)
             tick();
         memset(screen, 0xa5, sizeof screen);
-        CHECK(!render_frame(1500) && cpr_triangles > 1800 && !cpr_errors);
+        CHECK(!render_frame(1500) && cpr_triangles + 12 * cpr_instances > 1800 &&
+              cpr_instances >= 130 && !cpr_errors);
         verify_panel(rot, PANEL_STRIDE);
         if (!scene) {
             static Game saved;

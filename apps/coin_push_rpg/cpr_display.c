@@ -208,24 +208,25 @@ static inline void store_row(uint16_t *d, const uint16_t *s)
 
 static inline bool tile_changed(int x, int y, unsigned hud)
 {
-    /* A tile can intersect both the HUD and the retained 3D side bands. */
-    if (x < 132 && ((y < 116 && (hud & HUD_MAG)) ||
-                    (y + TILE > TICKET_Y && (hud & HUD_TICKET)) ||
-                    (hud & (cpr_card_at(y) | cpr_card_at(y + TILE - 1)))))
+    if (x + TILE > MACHINE_LEFT && x < MACHINE_RIGHT)
         return true;
-    if (x + TILE > 722 && ((y < 108 && (hud & HUD_FUNDS)) ||
-                           (y + TILE > 108 && y < 308 && (hud & HUD_STATUS)) ||
-                           (y + TILE > 308 && (hud & HUD_BAG))))
+    if (x < MACHINE_LEFT) {
+        if (y < PARTY_Y && (hud & HUD_MAG))
+            return true;
+        if (y + TILE > TICKET_Y && (hud & HUD_TICKET))
+            return true;
+        if (hud & (cpr_card_at(y) | cpr_card_at(y + TILE - 1)))
+            return true;
+        if (y + TILE > 400 && (hud & HUD_BOTTOM))
+            return true;
+        // Heroes and shields extend beyond their nameplates.
+        return (hud & HUD_SIDES) && x + TILE > 96;
+    }
+    if (y < 104 && (hud & (HUD_TOP | HUD_FUNDS)))
         return true;
-    if (x + TILE <= 132 || x >= 722)
-        return false;
-    if (y < 37 && (hud & HUD_TOP))
+    if (y + TILE > 384 && (hud & HUD_BAG))
         return true;
-    if (y + TILE > 430 && (((x < 254 || x + TILE > 600) && (hud & HUD_BOTTOM)) ||
-                           (x + TILE > 254 && x < 600 && (hud & HUD_REWARDS))))
-        return true;
-    return y < 430 && y + TILE > 37 &&
-           ((hud & HUD_SIDES) || (x + TILE > MACHINE_LEFT && x < MACHINE_RIGHT));
+    return (hud & HUD_SIDES) != 0;
 }
 
 static void rotate_tiles(uint16_t *restrict dst, uint32_t stride,

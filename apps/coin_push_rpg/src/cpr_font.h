@@ -3,5 +3,5 @@
 #define CPR_FONT_H
 #include <stdint.h>
 typedef struct { uint16_t cp,rows[16]; } Glyph;
-extern const Glyph cpr_font[471];
+extern const Glyph cpr_font[451];
 #endif

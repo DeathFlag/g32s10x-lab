@@ -156,10 +156,42 @@ static void panel_touch(int x, int y) {
         }
     }
 }
+// Shared coordinates for rendering and hit testing. The upper part of
+// the backboard stays playable between the two floating control groups.
+enum {
+    AUTO_X = 552,
+    ARM_X = 631,
+    FAST_X = 710,
+    MENU_X = 762,
+    PAUSE_X = 816,
+    TAB_X = 192,
+    TAB_W = 88,
+    CAM_X = 768,
+    CAM_Y = 43
+};
+static int badge_hit(int x, int y, int cx, int cy) {
+    int dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= 27 * 27;
+}
 int cpr_drop_zone(int x, int y) {
-    return !U.paused && !U.tab &&
-           (P.mode == ARCADE ? (x >= 132 && x < 722 && y >= 37) :
-            ((x >= 250 && x < 604 && y >= 37 && y < 430) || (x >= 136 && x < 195 && y >= 430)));
+    if (U.paused || U.tab || (unsigned)x >= CPR_W || (unsigned)y >= CPR_H)
+        return 0;
+    if (P.mode != ARCADE && badge_hit(x, y, 164, 451))
+        return 1;
+    if (y < 40 && (x < 279 || x >= AUTO_X))
+        return 0;
+    if (P.mode != ARCADE && y >= 398 && x >= 349 && x < 471)
+        return 0;
+    if (P.mode == ARCADE) {
+        if ((x >= CAM_X && y < 100) || (x < 158 && y < 280))
+            return 0;
+        if (badge_hit(x, y, 801, 422))
+            return 0;
+        int half = 171 + M.view * 3 + y * (66 + M.view) / 480;
+        return x >= 427 - half && x < 427 + half;
+    }
+    int half = 145 + y * 54 / 406;
+    return y < 406 && x >= 427 - half && x < 427 + half;
 }
 void cpr_game_touch(int event, int x, int y) {
     if (event == UP) {
@@ -177,57 +209,59 @@ void cpr_game_touch(int event, int x, int y) {
         cpr_game_key('p');
         return;
     }
-    if (y < 37 && x >= 132 && x < 722) {
-        if (x < 384)
-            cpr_game_key("abf"[(x - 132) / 84]);
-        else if (x < 674)
-            toggle(1 + (x - 384) / 58);
+    if (U.tab) {
+        if (y < 50 && x >= TAB_X && x < TAB_X + 5 * TAB_W)
+            toggle(1 + (x - TAB_X) / TAB_W);
+        else if (y < 50 && x >= 638 && x < 734)
+            M.muted = !M.muted;
+        else
+            panel_touch(x, y);
+        return;
+    }
+    if (y < 40 && x >= AUTO_X) {
+        if (x < MENU_X)
+            cpr_game_key(x < ARM_X ? 'a' : x < FAST_X ? 'b' : 'f');
+        else if (x < PAUSE_X)
+            toggle(P.mode == ARCADE ? 5 : 1);
         else
             cpr_game_key('p');
-    } else if (U.tab)
-        panel_touch(x, y);
-    else if (cpr_drop_zone(x, y)) {
+    } else if (cpr_drop_zone(x, y)) {
         U.held = 1;
-        U.drag = P.mode == ARCADE || y < 430;
+        U.drag = P.mode == ARCADE || y < 406;
         if (U.drag && !M.swing)
             M.aim = cpr_limit(180 + (x - 427) * 8 / 7, 25, 335);
         cpr_shoot();
-    } else if (x >= 722) {
-        if (P.mode == ARCADE) {
-            if (y >= 9 && y < 95 && x >= 734 && x < 843)
-                cpr_game_key('v');
-            else if (y >= 398 && y < 454)
-                cpr_game_key('w');
-            else if (y >= 356 && y < 386)
-                M.muted = !M.muted;
-        } else if (y >= 393) {
-            if (x < 790) {
-                if (P.tickets > 0) {
-                    P.tickets--;
-                    cpr_drop(1 + cpr_roll(5));
-                    U.sound |= S_PRIZE;
-                } else
-                    cpr_note("扭蛋币不足");
-            } else
-                toggle(2);
-        } else if (y >= 356)
-            M.muted = !M.muted;
-    } else if (x < 132 && P.mode != ARCADE && y >= 97 && y < 373) {
-        int id = P.team[(y - 97) / 46];
+    } else if (P.mode == ARCADE) {
+        if (x >= CAM_X && y >= CAM_Y - 3 && y < 100)
+            cpr_game_key('v');
+        else if (badge_hit(x, y, 801, 422))
+            cpr_game_key('w');
+    } else if (x < 137 && y >= PARTY_Y && y < PARTY_Y + PARTY * CARD_H) {
+        int id = P.team[(y - PARTY_Y) / CARD_H];
         if (id < HEROES)
             U.selected = id;
         toggle(1);
-    } else if (y >= 430) {
-        if (x >= 195 && x < 254)
-            cpr_game_key('x');
-        if (x >= 600 && x < 722)
-            cpr_game_key(x < 661 ? 's' : 'w');
+    } else if (badge_hit(x, y, 218, 451))
+        cpr_game_key('x');
+    else if (badge_hit(x, y, 630, 451))
+        cpr_game_key('s');
+    else if (badge_hit(x, y, 687, 451))
+        cpr_game_key('w');
+    else if (y >= 412 && y < 477 && x >= 733) {
+        if (x < 792) {
+            if (P.tickets > 0) {
+                P.tickets--;
+                cpr_drop(1 + cpr_roll(5));
+                U.sound |= S_PRIZE;
+            } else
+                cpr_note("扭蛋币不足");
+        } else
+            toggle(2);
     }
 }
 static void button(int x, int y, int w, int h, const char *s, Color edge, int on) {
-    Color c = on ? edge : mix(edge, NAVY, 136);
-    box(x + 2, y + 2, w - 4, h - 4, c, on ? mix(edge, INK, 24) : 0x1d2b47);
-    rect(x + 5, y + 4, w - 10, 1, on ? WHITE : mix(c, WHITE, 38));
+    Color c = on ? edge : mix(edge, 0x91472a, 120);
+    plate(x + 2, y + 2, w - 4, h - 6, h < 44 ? 10 : 8, c, on ? edge : 0x643b34);
     center(x + w / 2, y + h / 2 - 8, s, on ? INK : WHITE);
 }
 static void cost(int x, int y, const char *what, int n, const char *unit) {
@@ -239,8 +273,8 @@ static void roster(void) {
     for (int i = 0; i < HEROES; i++) {
         int x = LEFT + i % 6 * 92, y = TOP + i / 6 * 61;
         Color c = quality[rarity[i]];
-        box(x + 2, y + 2, 88, 57, i == id ? WHITE : mix(c, INK, 87),
-            i == id ? mix(c, INK, 176) : NAVY);
+        plate(x + 2, y + 2, 88, 54, 7, i == id ? WHITE : mix(c, INK, 87),
+              i == id ? mix(c, INK, 176) : 0x382335);
         portrait(x + 46, y + 20, i);
         center(x + 46, y + 37, hero_names[i], P.hero[i].star ? WHITE : MUTED);
         int pos = cpr_in_team(i);
@@ -278,7 +312,8 @@ static void workshop(void) {
         int k = U.page * 12 + i, x = LEFT + 92 * (i % 6), y = TOP + 61 * (i / 6);
         Gear *a = P.bag + k;
         Color c = a->grade ? quality[a->grade - 1] : STEEL;
-        box(x + 2, y + 2, 88, 57, k == U.item ? WHITE : c, k == U.item ? mix(c, INK, 169) : NAVY);
+        plate(x + 2, y + 2, 88, 54, 7, k == U.item ? WHITE : c,
+              k == U.item ? mix(c, INK, 169) : 0x382335);
         if (!a->grade) {
             center(x + 46, y + 22, "-", STEEL);
             continue;
@@ -320,7 +355,7 @@ static void study(int town) {
         int k = town ? i : 6 * U.branch + i, lv = town ? P.town[k] : P.talent[k];
         int h = town ? 100 : 82, x = LEFT + i % 2 * 276, y = (town ? TOP : 151) + i / 2 * h;
         int limit = town ? 10 : k == AUTO ? 1 : 3;
-        box(x + 4, y + 4, 268, h - 8, lv ? MINT : STEEL, NAVY);
+        plate(x + 4, y + 4, 268, h - 10, 9, lv ? MINT : 0xbf7941, 0x402433);
         emblem(x + 27, y + 25, town ? 6 : i);
         label(x + 55, y + 16, town ? towns[k] : talents[k], WHITE);
         cost(x + 167, y + 16, "LV", lv, "");
@@ -351,47 +386,73 @@ static void select_mode(void) {
     button(LEFT + 414, 329, 138, 62, "下一关", ICE, 0);
 }
 static void top_controls(void) {
-    rect(132, 0, 590, 37, INK);
-    button(132, 0, 84, 37, "自动投币", MINT, M.automatic);
-    button(216, 0, 84, 37, "自动摆臂", ICE, M.swing);
-    button(300, 0, 84, 37, "2倍速 >>", AMBER, M.fast);
-    unsigned hints = cpr_hints();
-    for (int i = 0; i < 5; i++) {
-        int x = 384 + 58 * i;
-        button(x, 0, 58, 37, tabs[i], MINT, U.tab == i + 1);
-        if ((hints & (1u << i)) || (i == 1 && U.new_gear))
-            oval(x + 51, 7, 4, 4, i == 1 && U.new_gear ? PINK : AMBER);
-    }
-    button(674, 0, 48, 37, "暂停", PINK, 0);
+    button(AUTO_X, 2, ARM_X - AUTO_X, 35, "自动投币", 0x53e7c4, M.automatic);
+    button(ARM_X, 2, FAST_X - ARM_X, 35, "自动摆臂", 0x79c8ff, M.swing);
+    button(FAST_X, 2, MENU_X - FAST_X, 35, "2x>>", AMBER, M.fast);
+    button(MENU_X, 2, PAUSE_X - MENU_X, 35, P.mode == ARCADE ? "模式" : "养成", AMBER, 0);
+    button(PAUSE_X, 2, 36, 35, "II", PINK, 0);
+    if (P.mode != ARCADE && (U.new_gear || cpr_hints()))
+        oval(PAUSE_X - 6, 8, 4, 4, U.new_gear ? PINK : AMBER);
+}
+static void badge(int x, int y, const char *name, Color c, int on) {
+    oval(x, y + 3, 24, 24, 0x25192c);
+    oval(x, y, 24, 24, mix(c, INK, 73));
+    oval(x, y - 2, 23, 22, mix(c, WHITE, 95));
+    oval(x, y, 21, 21, on ? c : mix(c, 0x1b1329, 155));
+    oval(x, y + 3, 20, 17, on ? mix(c, WHITE, 57) : mix(c, 0x23182e, 185));
+    if (name)
+        center(x, y - 9, name, on ? INK : WHITE);
 }
 static void bottom_controls(void) {
-    rect(132, 430, 122, 50, INK);
-    rect(600, 430, 122, 50, INK);
-    button(135, 430, 60, 50, "投币", AMBER, 1);
-    button(195, 430, 59, 50, "", ICE, 0);
-    cost(209, 448, "x", multipliers[M.multi], "");
-    button(600, 430, 61, 50, "震台", LILAC, U.shake);
-    button(661, 430, 60, 50, "护栏", ICE, D.rail);
-    int total = 540 - 90 * P.talent[QUAKE];
-    bar(607, 468, 47, 5, total - M.quake, total, LILAC);
-    bar(668, 468, 47, 5, 1200 - M.cooldown, 1200, ICE);
+    int arcade = P.mode == ARCADE, x = arcade ? 801 : 687, y = arcade ? 422 : 451;
+    badge(x, y, "护栏", ICE, D.rail);
+    bar(x - 16, y + 11, 33, 5, 1200 - M.cooldown, 1200, ICE);
     if (D.rail)
-        bar(668, 437, 47, 5, D.rail, U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL],
+        bar(x - 16, y - 15, 33, 5, D.rail, U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL],
             MINT);
+    if (arcade)
+        return;
+    badge(164, 451, "投币", AMBER, 1);
+    badge(218, 451, NULL, AMBER, 0);
+    int v = multipliers[M.multi];
+    number(label(v < 10 ? 209 : 205, 443, "x", WHITE), 443, v, AMBER);
+    badge(630, 451, "震台", LILAC, U.shake);
+    int total = 540 - 90 * P.talent[QUAKE];
+    bar(614, 462, 33, 5, total - M.quake, total, LILAC);
 }
 void cpr_controls(void) {
-    if (cpr_hud & HUD_TOP)
+    if (!U.tab) {
         top_controls();
-    if ((cpr_hud & HUD_BOTTOM) && P.mode != ARCADE)
         bottom_controls();
+    }
     if (U.tab) {
-        shade(37, 393);
-        box(136, 55, 582, 368, 0x6998ac, 0x111d35);
-        grad(140, 58, 574, 39, 0x254467, 0x111d35);
-        label(153, 69, tabs[U.tab - 1], MINT);
+        shade(0, CPR_H);
+        unsigned hints = cpr_hints();
+        for (int i = 0; i < 5; i++) {
+            int x = TAB_X + i * TAB_W;
+            button(x, 6, TAB_W, 40, tabs[i], AMBER, U.tab == i + 1);
+            if ((hints & (1u << i)) || (i == 1 && U.new_gear))
+                oval(x + TAB_W - 9, 13, 4, 4, i == 1 && U.new_gear ? PINK : AMBER);
+        }
+        button(638, 6, 96, 40, M.muted ? "声音 关" : "声音 开", ICE, !M.muted);
+        plate(132, 52, 590, 374, 19, 0x6e372b, 0xa45931);
+        plate(136, 55, 582, 366, 16, 0xffc26a, 0x542e26);
+        for (int k = 0; k < 36; k++) {
+            int y = 66 + k * 10;
+            line(148 + (k * 37) % 118, y, 623 + k % 7 * 11, y - 3, 1, 0x6c3c29);
+        }
+        for (int i = 0; i < 4; i++)
+            stud(i & 1 ? 707 : 146, i < 2 ? 68 : 407);
+        label(159, 69, tabs[U.tab - 1], AMBER);
         const char *help[] = {"选择角色再点击下方站位", "同品质闲装三合一",
                               "研究所  /  点击节点升级", "点击建筑升级", "选择出征目标"};
-        center(427, 69, help[U.tab - 1], MUTED);
+        if (!U.banner || !U.notice || U.shock)
+            center(427, 69, help[U.tab - 1], WHITE);
+        plate(157, 432, 539, 36, 12, 0xb07a3e, 0x43202b);
+        cost(172, 442, "金币", P.gold, "");
+        cost(308, 442, "宝石", P.gems, "");
+        cost(435, 442, "星尘", P.dust, "");
+        cost(555, 442, "扭蛋币", P.tickets, "");
         button(650, 59, 60, 36, "关闭", PINK, 0);
         switch (U.tab) {
         case 1:
@@ -412,9 +473,11 @@ void cpr_controls(void) {
         }
     }
     if (U.banner && U.notice && !U.shock && (U.tab || U.notice != prizes[WHEEL])) {
-        int y = U.tab ? 63 : 398;
-        rect(279, y, 296, 25, INK);
-        center(427, y + 4, U.notice, AMBER);
+        int y = U.tab ? 64 : P.mode == ARCADE ? 303 : 370;
+        int x = U.tab ? 427 : P.mode == ARCADE ? 83 : 734;
+        int width = P.mode == ARCADE && !U.tab ? 146 : 226;
+        plate(x - width / 2, y, width, 25, 8, 0xc48341, 0x472437);
+        center(x, y + 4, U.notice, AMBER);
     }
     if (U.paused) {
         shade(0, 480);

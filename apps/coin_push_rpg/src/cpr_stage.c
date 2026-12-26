@@ -9,50 +9,205 @@ static const Palette biomes[] = {{0x1475b4, 0xffedb2, 0x63578e, 0x8ee148, 0x2cda
                                  {0x251858, 0xff767a, 0x564570, 0xa45cbb, 0xf47298},
                                  {0x100e44, 0x8653c5, 0x483772, 0x756eff, 0x3df9ff},
                                  {0x06315c, 0x47ede3, 0x126196, 0x25cece, 0x6dfff1}};
+static Vec offset(Vec p, float x, float y, float z) {
+    return vec(p.x + x, p.y + y, p.z + z);
+}
 static Vec pad(int side, int pos) {
     int row = pos / 2;
-    int x = (pos % 2 ? 240 : 180) + (row == 1 ? 0 : row == 2 ? -8 : 4);
-    return anchor(side ? 854 - x : x, 169 + row * 98 + (pos % 2) * 18,
-                  18 + row * 129 + (pos % 2) * 22);
+    int x = (pos % 2 ? 225 : 163) + (row == 1 ? 6 : row == 2 ? -7 : 0);
+    return anchor(side ? 854 - x : x, 166 + row * 87 + pos % 2 * 15, 28 + row * 119 + pos % 2 * 21);
 }
 static void pine(Vec p, float s, Color color) {
-    block(p, 8, 8, s * 28, 0x904432);
-    for (int i = 0; i < 3; i++)
-        crystal(vec(p.x, p.y, p.z + s * (15 + i * 17)), s * (26 - i * 5), s * (24 - i * 4), s * 42,
-                0, 6, mix(color, 0xeeffc8, 41 * i));
+    beam(p, offset(p, 0, 0, 58 * s), 6 * s, 0x864835);
+    for (int i = 0; i < 4; i++) {
+        Vec t = offset(p, -i * s, 0, (18 + i * 16) * s);
+        float r = (29 - i * 5) * s;
+        crystal(t, r, r * .91f, 6 * s, .94f, 6, mix(color, INK, 95));
+        crystal(offset(t, 0, 0, 6 * s), r * .94f, r * .86f, 31 * s, i == 3 ? 0 : .25f, 6,
+                mix(color, 0xcafbe9, 29 * i));
+    }
 }
-static void terrace(int side, int pos, int scene) {
-    Palette t = biomes[scene];
-    Vec p = pad(side, pos);
-    int dir = side ? 1 : -1;
-    float r = pos % 2 ? 47 : 58;
-    for (int i = 0; i < 5; i++) {
-        float x = p.x + (i - 2) * r * .46f;
-        crystal(vec(x, p.y + 18 + (i % 3) * 7, p.z - 191), r * .39f, 39, 174, .68f + .11f * (i % 4),
-                6, mix(t.rock, 0x191549, 37 * (i % 4)));
+static void tree(Vec p, float s, Color c) {
+    Vec fork = offset(p, 6 * s, 0, 42 * s);
+    beam(p, fork, 7 * s, 0x773b39);
+    for (int i = -1; i <= 1; i++) {
+        Vec q = offset(fork, i * 24 * s, i * 6 * s, (!i ? 32 : i > 0 ? 10 : 5) * s);
+        beam(offset(fork, 0, 0, -12 * s), q, 4 * s, 0x9e5644);
+        gem(q, 32 * s, 23 * s, (i ? 21 : 26) * s, mix(c, 0x153861, 43 * (i + 1)));
+        gem(offset(q, -7 * s, -5 * s, 13 * s), 21 * s, 17 * s, 14 * s, mix(c, 0xe5ffbb, 42));
     }
-    crystal(vec(p.x, p.y, p.z - 32), r * .85f, 56, 23, 1.19f, 6, mix(t.rock, WHITE, 37));
-    crystal(vec(p.x, p.y, p.z - 11), r, 62, 11, .95f, 6, t.grass);
-    crystal(vec(p.x, p.y, p.z + .15f), 24, 19, 1, .94f, 6, mix(t.grass, 0x092047, 124));
-    if (!(pos % 2)) {
-        Vec tree = vec(p.x + dir * 34, p.y - 47, p.z - 3);
-        if (scene == 0 || scene == 2)
-            pine(tree, 1.05f, scene ? 0x8cdbff : 0x19986a);
-        else if (scene == 3) {
-            block(tree, 32, 34, 73, t.rock);
-            crystal(vec(tree.x, tree.y, tree.z + 73), 29, 26, 51, 0, 6, 0x713060);
-            block(vec(tree.x, tree.y + 18, tree.z + 43), 6, 3, 18, AMBER);
-        } else {
-            for (int i = 0; i < 3; i++) {
-                Vec q = vec(tree.x + 12 * i, tree.y + 9 * i, tree.z);
-                crystal(q, 12, 13, 32 + i * 18, .67f, 6, t.trim);
-                crystal(vec(q.x, q.y, q.z + 32 + i * 18), 8, 9, 23, 0, 6, WHITE);
-            }
+}
+static void deadwood(Vec p, float s) {
+    Vec joint = offset(p, -12 * s, -2, 32 * s), tip = offset(joint, 21 * s, 0, 37 * s);
+    beam(p, joint, s * 9, 0x633940);
+    beam(joint, tip, s * 6, 0x733f40);
+    beam(tip, offset(tip, -5 * s, 2, 27 * s), s * 3, 0x492d3b);
+    for (int i = -1; i <= 1; i += 2) {
+        Vec a = i < 0 ? joint : tip, b = offset(a, i * 26 * s, 0, 9 * s);
+        beam(a, b, 4 * s, 0x562e3c);
+        beam(b, offset(b, 4 * s, 0, 24 * s), s * 2.6f, 0x6e3641);
+        beam(b, offset(b, 18 * i * s, 2, 13 * s), s * 1.9f, 0x483040);
+        beam(p, offset(p, i * s * 17, 8, 3 * s), 4 * s, 0x9a5644);
+    }
+}
+static void flowers(Vec p, float s) {
+    for (int i = 0; i < 3; i++) {
+        Vec q = offset(p, (i - 1) * s * 9, 4 * i, (i == 1 ? 22 : 13 + i) * s);
+        beam(p, q, 1.15f * s, 0x71b74e);
+        facet(p, offset(p, (i - 1) * 19 * s, 3, 12 * s), offset(p, 3, 6, 5 * s), 0x13a581);
+        for (int j = 0; j < 4; j++) {
+            float x = cpr_sine(j * 90 + 20) * 3 * s, z = cpr_sine(j * 90 + 110) * 3 * s;
+            gem(offset(q, x, 0, z), 2.7f * s, 2 * s, 2.8f * s, j & 1 ? 0xffaf20 : 0xffec56);
         }
+        gem(offset(q, 0, 3, 0), 2 * s, 1, 2 * s, 0x981737);
     }
-    for (int k = 0; k < 4; k++) {
-        Vec q = vec(p.x + dir * (k * 9 - 13), p.y + 32 + k % 2 * 10, p.z);
-        crystal(q, 6, 6, 4 + k % 3 * 4, .3f, 6, k % 2 ? t.trim : mix(t.grass, INK, 81));
+}
+static void shards(Vec p, float s, Color c) {
+    for (int i = -1; i <= 1; i++) {
+        Vec a = offset(p, i * 13 * s, i * 7, 0),
+            b = offset(a, i * 7 * s, 0, (i ? 19 + 6 * i : 34) * s);
+        beam(a, b, 9 * s, c);
+        Vec tip = offset(b, i * s * 5, 0, 14 * s);
+        facet(offset(b, -9 * s, 0, 0), offset(b, 0, 9 * s, 0), tip, mix(c, WHITE, 171));
+        facet(offset(b, 9 * s, 0, 0), offset(b, 0, 9 * s, 0), tip, c);
+    }
+}
+static void fossil(Vec p) {
+    Color ivory = 0xf4d6ae;
+    beam(p, offset(p, 129, -8, 15), 6, 0xd2a589);
+    for (int i = 0; i < 7; i++) {
+        Vec a = offset(p, 18 * i, 0, 2 * i), b = offset(a, 7, 10, 17 + i * 2),
+            q = offset(b, -7, 1, 18 + i * 2);
+        gem(a, 8, 9, 9, ivory);
+        beam(a, b, 4.7f, ivory);
+        beam(b, q, 3.6f, ivory);
+        facet(offset(q, -4, 0, 0), offset(q, 4, 0, 0), offset(q, -17, -5, 15), WHITE);
+    }
+    Vec h = offset(p, 135, 6, 22);
+    gem(h, 30, 25, 24, ivory);
+    gem(offset(h, -7, 20, 5), 10, 7, 11, 0x512f3b);
+    gem(offset(h, 22, 4, -8), 21, 19, 9, 0xeac7aa);
+    for (int j = 0; j < 4; j++)
+        crystal(offset(h, 10 + j * 8, 17, -27), 1, 2, 14, 4, 4, ivory);
+    beam(offset(h, 3, 4, 14), offset(h, -26, 1, 37), 5, ivory);
+}
+// A fractured cap and three uneven rock strata share their boundary
+// vertices. Recess the foot to leave a dark seam below each ledge.
+static void ledge(Vec p, float w, float d, float h, int seed, Color stone, Color cap) {
+    Vec a[10], b[10];
+    for (int k = 0; k < 10; k++) {
+        int t = 36 * k + seed * 7;
+        float s = .87f + .035f * ((k * 13 + seed * 7) % 6);
+        a[k] = offset(p, w * cpr_sine(t) * s, d * cpr_sine(t + 90) * s, 0);
+    }
+    for (int k = 0; k < 10; k++)
+        facet(a[k], p, a[(k + 1) % 10], mix(cap, WHITE, (k * 57 + seed * 17) % 54));
+    for (int row = 0; row < 3; row++) {
+        for (int k = 0; k < 10; k++) {
+            int j = (seed * 13 + k * 7 + row * 23) % 9;
+            b[k] = offset(a[k], (j - 4) * w * .029f, (4 - j) * d * .049f,
+                          row == 0   ? -9 - j * 1.4f
+                          : row == 1 ? -h * (.35f + j * .033f)
+                                     : -h * .68f);
+        }
+        for (int k = 0; k < 10; k++) {
+            int j = (k + 1) % 10;
+            Color c = row ? mix(stone, 0x100d32, 18 + row * 41) : mix(cap, stone, 96);
+            facet(a[k], a[j], b[k], mix(c, 0x9491cf, (k * 41 + seed * 37) % 91));
+            facet(b[k], a[j], b[j], mix(c, INK, (k * 29 + seed * 23) % 86));
+        }
+        for (int k = 0; k < 10; k++)
+            a[k] = b[k];
+    }
+}
+static void hoard(Vec p, int stacks) {
+    for (int i = 0; i < stacks; i++) {
+        int n = (int[]){7, 13, 4, 9, 3}[i];
+        Vec a = offset(p, ((i % 3) - 1) * 27 + (i / 3) * 12, i / 3 * 27, i / 3);
+        for (int k = 0; k < n; k++)
+            medallion(offset(a, 1.5f * cpr_sine(k * 29), 0, 5 * k), 13, 5, 0, GOLD, 47 * k + i);
+        if (i == 1 || i == 3)
+            medallion(offset(a, 3, 3, 5 * n), 13, 5, 63, GOLD, 39);
+    }
+    medallion(offset(p, -30, 31, 0), 12, 5, 22, GOLD, 99);
+}
+static void canyon(int side, int scene) {
+    int dir = side ? -1 : 1;
+    Palette t = biomes[scene];
+    int arcade = scene == 5;
+    float retreat = arcade ? M.view * 5.4f : 0;
+    Color rock = arcade ? 0x575f99 : t.rock;
+    Color grass = arcade ? 0x55ded3 : mix(t.grass, t.rock, 83);
+    for (int i = 0; i < 5; i++) {
+        Vec p = anchor(side ? 863 - i * 53 : -9 + i * 53, 46 + (i * 47 + side * 71) % 156,
+                       -285 + i * 12);
+        ledge(p, 133, 106, 664, i + side * 7, rock, mix(grass, t.haze, 96));
+        if (i % 2)
+            pine(p, 1.8f, arcade ? 0x138085 : t.grass);
+    }
+    for (int i = 0; i < 4; i++) {
+        int x = (i & 1 ? 185 : 47) + (side ? 11 : -8);
+        Vec p = anchor(side ? 854 - x : x, 83 + 35 * i + (side ? 31 : 0), -146 + i * 35);
+        ledge(p, i & 1 ? 110 : 173, 80, 357, i + 9, rock, grass);
+        if (i == 1 || i == 2) {
+            if (scene == 1 || scene == 3)
+                deadwood(p, 1.32f);
+            else
+                pine(p, i == 1 ? 1.4f : 1, scene == 2 ? 0x9ccde6 : 0x127669);
+            flowers(offset(p, -34 * dir, 21, 0), 1.1f);
+        } else
+            shards(p, .91f, t.trim);
+    }
+    if (arcade) {
+        Vec spruce = anchor(side ? 705 + M.view * 3 : 183 - M.view * 3, side ? 196 : 149, 47);
+        ledge(spruce, 70, 47, 145, 3 + side, rock, grass);
+        pine(spruce, side ? 1.27f : 1.19f, 0x137673);
+        pine(offset(spruce, dir * 34, 16, 0), .64f, 0x0e6665);
+        flowers(offset(spruce, -dir * 18, 19, 2), 1);
+        for (int i = 0; i < 6; i++) {
+            float x = (float[]){46, 166, 74, 184, 108, 12}[i] - retreat;
+            Vec p =
+                anchor(side ? 854 - x : x,
+                       (int[]){244, 285, 344, 382, 423, 472}[i] + (side ? (i % 2 ? 7 : -23) : 0),
+                       32 + i * 62);
+            float w = (float[]){153, 116, 151, 61, 113, 137}[i];
+            ledge(p, w, 72, 178, i + side * 5, 0x7776ae, mix(grass, WHITE, i % 3 * 27));
+            if (i == 1 || i == 3 || i == 5)
+                hoard(p, i == 3 && !side ? 5 : side && i == 1 ? 4 : 2);
+            else if (i == 2 || i == 0)
+                tree(p, i == 0 ? 1.07f : .82f, 0x50e3ac);
+            else
+                deadwood(p, .63f);
+            flowers(offset(p, dir * (i == 3 ? 40 : 47), 33, 1), .9f);
+            flowers(offset(p, -dir * 40, 26, 0), .69f);
+        }
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        Vec a = pad(side, i * 2);
+        ledge(offset(a, -dir * 56, 0, 0), 163, 87, 226, i + side * 4, rock, grass);
+        ledge(pad(side, i * 2 + 1), 58, 57, 183, 2 + i, rock, grass);
+        if (!i) {
+            if (side)
+                deadwood(offset(a, 29, -10, 0), 1.24f);
+            else
+                tree(offset(a, 1, -33, 0), 1.1f,
+                     scene == 1   ? 0xff8624
+                     : scene == 2 ? 0xb4e1ff
+                                  : t.grass);
+        }
+        shards(offset(a, -dir * (side ? 112 : 67), 33, 0), .7f, t.trim);
+        if (!side)
+            flowers(offset(a, -16, 43, 0), .68f);
+    }
+    Vec foot = anchor(side ? 768 : 78, 451, 389);
+    ledge(foot, 155, 102, 207, side + 7, rock, mix(t.rock, t.trim, 74));
+    if (side) {
+        fossil(offset(foot, -107, 2, 13));
+        deadwood(offset(foot, 51, -20, 0), 1.21f);
+    } else {
+        shards(offset(foot, 81, 7, 0), 1.34f, t.trim);
+        flowers(offset(foot, 115, 36, 0), .94f);
     }
 }
 static void pin_mesh(const Pin *pin) {
@@ -60,6 +215,7 @@ static void pin_mesh(const Pin *pin) {
     if (pin->type == WEDGE) {
         Vec a = vec(x-r, 23, z), b = vec(x+r, 23, z), tip = vec(x, 23, z+r);
         facet(a, b, tip, 0xfdad67);
+        facet(a, b, vec(x, 32, z + 4), 0xc57142);
         facet(a, vec(x, 32, z+4), tip, 0xffdd94);
         facet(b, vec(x, 32, z+4), tip, 0xa64934);
         block(vec(x, 16, z-4), 2*r, 19, 5, 0x793641);
@@ -69,91 +225,93 @@ static void pin_mesh(const Pin *pin) {
             medallion(vec(x, 21, z), r * .55f, 3, 90, GOLD, 0);
     }
 }
-static void cabinet(Palette t, int arcade) {
-    Color body = arcade ? 0x394266 : 0x793f3d;
-    block(vec(180, -12, 0), 394, 22, 390, body);
-    for (int j = 0; j < 7; j++)
-        for (int i = 0; i < 5; i++) {
-            int x = 36 + i * 72;
-            block(vec(x, 0, j * 56), 71, 7, 55, mix(body, INK, (i * 71 + j * 37) % 56));
+static void cabinet(int arcade) {
+    Color body = arcade ? 0x68618a : 0xa75141;
+    block(vec(180, -17, -50), 410, 24, 530, body);
+    // Irregular diagonal seams across the full height of the backing.
+    for (int j = 0; j < 6; j++) {
+        int z = j * 95 - 130;
+        Vec a = vec(-12, -3, z), b = vec(372, -3, z + 133), c = vec(372, -3, z + 228),
+            d = vec(-12, -3, z + 95);
+        Color c1 = mix(body, INK, j % 2 ? 18 : 40);
+        facet(a, c, b, c1);
+        facet(d, c, a, mix(c1, body, 139));
+        if (!arcade) {
+            beam(vec(-11, 0, z + 3), vec(371, 0, z + 136), 1.6f, 0x63323a);
+            beam(vec(-11, 0, z + 6), vec(371, 0, z + 139), 1, 0xb85e48);
+            int x = (j * 93) % 190;
+            facet(vec(x, 0, z + 26 + x * .35f), vec(x + 170, 0, z + 82 + x * .35f),
+                  vec(x + 100, 0, z + 68 + x * .35f), 0x99503e);
         }
+    }
     for (int dir = -1; dir <= 1; dir += 2) {
-        int x = 180 + dir * (arcade ? 202 : 192);
-        block(vec(x, 2, 0), 26, 44, 383, body);
-        for (int k = 0; k < 8; k++) {
-            block(vec(x, 20, k * 50 + 4), 26, 19, 46, mix(body, WHITE, 46));
-            block(vec(x, 31, k * 50 + 12), 5, 4, 26, t.trim);
+        int x = 180 + dir * 197;
+        for (int j = 0; j < 5; j++) {
+            int z = j * 91;
+            Vec a = vec(x - dir * 14, 8, z), b = vec(x - dir * 14, 8, z + 91),
+                c = vec(x + dir * 29, 35, z + 28), d = vec(x + dir * 49, 16, z + 106);
+            facet(a, b, c, arcade ? 0x3a3458 : 0x653235);
+            facet(b, d, c, arcade ? 0x777096 : 0xab593d);
+            facet(c, d, vec(x + dir * 100, 17, z), arcade ? 0x555374 : 0x893c34);
         }
-        block(vec(x - dir * 13, 19, 12), 4, 18, 359, AMBER);
-        // Recess the side drains below the playing surface.
+        if (!arcade) {
+            beam(vec(x - dir * 13, 12, 0), vec(x - dir * 13, 12, 429), 5, 0xd58a4a);
+            for (int i = 0; i < 7; i++)
+                medallion(vec(x, 18, 17 + 61 * i), 6, 5, 90, COPPER, i * 29);
+        }
         block(vec(x, 179, -106), 24, 364, 70, 0x17142f);
-        block(vec(x + dir * 15, 180, -95), 7, 365, 102, body);
+        if (!arcade)
+            block(vec(x + dir * 15, 180, -95), 7, 365, 102, body);
         block(vec(x, 75, -4), 22, 150, 29, body);
     }
-    block(vec(180, 180, -26), 360, 360, 26, 0x3b364e);
+    block(vec(180, 180, -26), 360, 360, 26, 0x241e42);
     for (int i = 0; i < 12; i++)
-        block(vec(15 + 30 * i, 182, -2), 29, 355, 2.3f, i % 2 ? 0x495776 : 0x485070);
-    block(vec(180, 360, -55), 360, 3, 54, 0x16142d);
+        block(vec(15 + 30 * i, 182, -2), 29, 355, 2.3f, i % 2 ? 0x4d4683 : 0x524a89);
+    block(vec(180, 360, -71), 360, 3, 70, 0x26192f);
+    block(vec(180, 360, -12), 360, 4, 9, 0x5c4070);
     block(vec(180, 360, -4), 360, 4, 4, AMBER);
     block(vec(180, 32, 0), 331, 52, 19, 0x354769);
     for (int i = 0; i < (arcade ? CPR_GUIDES : CPR_PINS); i++)
         pin_mesh(arcade ? &cpr_guides[i] : &cpr_pins[i]);
-    if (arcade) {
-        block(vec(180, 7, 148), 246, 9, 146, AMBER);
-        block(vec(180, 12, 152), 238, 4, 138, 0x201d41);
-        for (int i = 0; i < 8; i++)
-            for (int j = 0; j < 2; j++)
-                medallion(vec(j ? 296 : 64, 15, 159 + i * 18), 3, 3, 90, SILVER, 0);
-        for (int i = 0; i <= 8; i++) {
-            int x = 45 * i;
-            block(vec(x, 26, CPR_LANE_Z-12), 7, 31, 24, 0xbcd4ed);
-            block(vec(x-1, 42, CPR_LANE_Z-12), 2, 1, 24, WHITE);
-            medallion(vec(x, 39, CPR_LANE_Z+11), 4, 6, 90, SILVER, 0);
+    if (!arcade)
+        return;
+    block(vec(180, 7, 142), 254, 12, 156, 0x191432);
+    block(vec(180, 14, 145), 249, 7, 153, 0xd2c5ee);
+    block(vec(180, 18, 148), 242, 6, 147, 0x3b2944);
+    block(vec(180, 21, 151), 227, 4, 141, 0xffad38);
+    block(vec(180, 23, 155), 219, 3, 133, 0x451629);
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 2; j++) {
+            gem(vec(j ? 297 : 63, 23, 155 + i * 19), 4, 4, 4, 0xffeeff);
+            gem(vec(78 + 29 * i, 23, j ? 295 : 149), 3, 4, 3, 0xffedfb);
         }
+    for (int i = 0; i <= 8; i++) {
+        int x = 45 * i;
+        beam(vec(x, 26, CPR_LANE_Z - 15), vec(x, 39, CPR_LANE_Z + 13), 4.6f, 0xbab8d4);
+        medallion(vec(x, 39, CPR_LANE_Z + 11), 4, 6, 90, SILVER, 0);
     }
 }
 void cpr_terrain(int scene) {
     Palette t = biomes[scene];
-    /* Preserve the original gradient phase while omitting the opaque HUD. */
-    for (int y = VIEW_Y; y < 258; ++y)
-        rect(132, y, 590, 1, mix(t.sky, t.haze, y * 256 / 258));
-    for (int y = 258; y < VIEW_Y + VIEW_H; ++y)
-        rect(132, y, 590, 1, mix(t.haze, t.sky, (y - 258) * 256 / 222));
-    for (int j = 0; j < 100; j++)
-        spark((j * 149) % 854, (j * 31) % 221, 1 + j % 3, mix(t.haze, WHITE, 120));
-    oval(651, 85, 34, 34, scene == 3 ? 0xff3d5e : 0xfff2bb);
-    for (int i = 0; i < 32; i++) {
-        Vec q = anchor(78 + i * 23, 275, -412 + i % 3 * 57);
-        crystal(q, 100, 110, 157 + i * 97 % 196, 0, 6, mix(t.rock, t.haze, 84 + 37 * (i % 4)));
+    grad(0, 0, CPR_W, 183, t.sky, t.haze);
+    grad(0, 183, CPR_W, CPR_H - 183, t.rock, 0x110e29);
+    for (int i = 0; i < 38; i++) {
+        Vec q = anchor(i * 24 - 12, 263, -412 + i % 3 * 57);
+        crystal(q, 100, 110, 157 + i * 97 % 196, 0, 6, mix(t.rock, t.haze, 72 + 34 * (i % 4)));
     }
-    for (int side = 0; side < 2; side++) {
-        for (int i = 0; i < 6; i++)
-            terrace(side, i, scene);
-        if (scene == 5) {
-            for (int col = 0; col < 3; col++) {
-                // Keep the decorative columns outside the real gutters
-                // as the lens moves in for a close-up.
-                int x = 156 + col * 29 - M.view * (3 + col);
-                Vec p = anchor(side ? 854 - x : x, 331 + 23 * col, 226 + 43 * col);
-                crystal(vec(p.x, p.y, p.z - 89), 37, 44, 89, 1, 6, 0x1f88a4);
-                int layers = col == 1 ? 36 : col ? 20 : 28;
-                for (int j = 0; j < layers; j++)
-                    medallion(vec(p.x + 2 * cpr_sine(j * 20), p.y, p.z + j * 8), 29, 8, 0,
-                              j % 6 ? GOLD : GIANT, 39 * j);
-            }
-        }
-    }
-    cabinet(t, scene == 5);
+    canyon(0, scene);
+    canyon(1, scene);
+    cabinet(scene == 5);
 }
 void cpr_mechanism(void) {
     float face = cpr_front(&D);
-    block(vec(180, face * .5f, 0), 330, face, CPR_SHELF, 0x60678c);
+    block(vec(180, face * .5f, 0), 330, face, CPR_SHELF, 0x342649);
     for (int j = 0; j < 7; j++) {
         float x = 42 + 46 * j;
-        block(vec(x, face * .5f, CPR_SHELF), 44, face - 7, .25f, 0x828fb3);
+        block(vec(x, face * .5f, CPR_SHELF), 44, face - 7, .25f, 0x6551a2);
         for (int i = -1; i <= 1; i += 2)
             facet(vec(x + i * 14, face * .55f, 20), vec(x, face * .55f + 16, 20),
-                  vec(x, face * .55f + 4, 20), 0xabc6e9);
+                  vec(x, face * .55f + 4, 20), 0x997ec9);
     }
     block(vec(180, face - 4, CPR_SHELF), 331, 8, 1, 0xffcd57);
     for (int i = 0; i < 9; i++)
@@ -164,8 +322,8 @@ void cpr_mechanism(void) {
     int x = M.aim;
     float lean = M.swing ? 7 * cpr_sine(M.arm + 90) : 0;
     for (int i = -1; i <= 1; i += 2) {
-        Vec a = vec(x + i * 37 - lean, 28, CPR_RELEASE + 8);
-        Vec b = vec(x + i * 14, 28, CPR_RELEASE - 31);
+        Vec a = vec(x + i * 37 - lean, 28, CPR_RELEASE + 25);
+        Vec b = vec(x + i * 14, 28, CPR_RELEASE - 33);
         Vec ridge = vec(a.x + i * 12, 31, a.z);
         facet(a, ridge, b, 0xe4edf8);
         facet(ridge, vec(b.x + i * 3, 25, b.z), b, 0x96a2bc);
@@ -210,7 +368,7 @@ void cpr_mechanism(void) {
             float z = a->z;
             if (a->state == STATE_DECK && a->y < 65 && tilt && z >= CPR_SHELF)
                 z = cpr_clip(z - a->radius * cpr_sine(tilt), CPR_SHELF, z);
-            medallion(vec(a->x, a->y, z), a->radius, a->thickness, tilt, a->kind, a->spin);
+            cpr_disc(vec(a->x, a->y, z), a, tilt);
         }
     }
     if (U.clang)
@@ -220,240 +378,504 @@ void cpr_mechanism(void) {
             crystal(p, 2, 2, 6, 0, 4, i % 2 ? WHITE : AMBER);
         }
 }
-static Vec offset(Vec p, float x, float y, float z) { return vec(p.x + x, p.y + y, p.z + z); }
 Vec cpr_shield_center(int slot) { return offset(pad(0, slot), 0, 0, 31); }
-static void hero(Vec p, int id, int thrust) {
-    Color c = U.hit[id] ? WHITE : classes[id], dark = mix(c, INK, 128);
-    int robe = id == 2 || id == 3 || id == 9;
-    for (int j = -1; j <= 1; j += 2)
-        block(offset(p, 8 * j, 0, 0), 12, 15, 14, 0x302845);
-    p.x += thrust;
-    p.z += 1.6f * cpr_sine(G.frame * 4 % 360 + id * 50);
-    crystal(offset(p, 0, 0, 9), robe ? 21 : 15, 13, 23, robe ? .52f : 1.1f, 6, c);
-    block(offset(p, 0, 0, 16), 29, 23, 5, dark);
-    block(offset(p, 4, 13, 16), 7, 3, 5, AMBER);
-    block(offset(p, -14, 1, 19), 11, 17, 11, dark);
-    block(offset(p, 15, 1, 20), 11, 17, 12, c);
-    crystal(offset(p, 1, 0, 31), 19, 17, 22, .97f, 6, dark);
-    block(offset(p, 6, 14, 34), 23, 5, 13, 0x211c39);
-    for (int j = 0; j < 2; j++)
-        block(offset(p, j ? 13 : 3, 17, 38), 4, 3, 6, 0x9dffff);
-    crystal(offset(p, 0, 0, 46), 22, 21, 7, .92f, 6, c);
-    if (robe || id == 4)
-        crystal(offset(p, 0, 0, 51), 17, 16, 27, 0, 6, id == 3 ? 0x793568 : c);
-    else {
-        crystal(offset(p, 0, 0, 51), 18, 16, 9, .53f, 6, c);
-        if (id == 5)
-            for (int j = -1; j <= 1; j += 2)
-                beam(offset(p, j * 6, 1, 54), offset(p, j * 12, 0, 83), 6, WHITE);
-        else
-            beam(offset(p, -10, 0, 54), offset(p, -16, 0, 69), 6, id == 8 ? ICE : AMBER);
-    }
-    if (id == 0 || id == 10) {
-        block(offset(p, -9, 18, 9), 24, 7, 27, AMBER);
-        block(offset(p, -9, 22, 12), 19, 3, 22, c);
-        medallion(offset(p, -9, 24, 24), 8, 3, 90, id ? GOLD : ORB, 0);
-    }
-    Vec grip = offset(p, 17, 9, 25),
-        tip = offset(p, 24 + thrust, 10, (id == 6 ? 71 : 51) - thrust * 2);
-    beam(offset(grip, -4, 0, -9), tip, 3, AMBER);
-    if (robe || id == 5) {
-        crystal(tip, 8, 8, 13, .33f, 6, id == 3 ? PEACH : ICE);
-        if (id == 2)
-            block(offset(tip, 0, 1, 4), 21, 6, 5, WHITE);
-    } else if (id == 1 || id == 8) {
-        block(tip, 21, 12, 14, id == 8 ? AMBER : ICE);
-        if (id == 1)
-            facet(offset(tip, 8, 1, -6), offset(tip, 17, 1, 9), offset(tip, 8, 1, 19), WHITE);
-    } else if (id == 4) {
-        beam(tip, offset(grip, -7, 1, 1), 2, MINT);
-        beam(offset(grip, -7, 1, 1), offset(grip, 5, 0, -13), 2, MINT);
-    } else {
-        beam(offset(grip, 0, 0, 6), tip, id == 11 ? 7 : 4, id == 7 ? LILAC : WHITE);
-        block(offset(grip, 0, 0, 6), 16, 5, 4, AMBER);
-        crystal(tip, 5, 4, 9, 0, 4, ICE);
+// The banks are well off the optical axis. Shear local coordinates
+// towards the lens so small face details sit on the front of the helmet.
+static Vec local(Vec p, float x, float y, float z) {
+    return offset(p, x + (p.x < 180 ? .26f : -.29f) * y, y, z);
+}
+static void spike(Vec a, Vec b, float r, Color c) {
+    Vec l = offset(a, -r, 0, 0), m = offset(a, 0, r, 0), h = offset(a, r, 0, 0);
+    facet(l, m, b, mix(c, WHITE, 63));
+    facet(m, h, b, mix(c, INK, 51));
+    facet(h, l, b, c);
+}
+static void blade(Vec a, Vec b, float w, Color c) {
+    float dx = b.x - a.x, dz = b.z - a.z, k = w / cpr_root(dx * dx + dz * dz + 1);
+    Vec l = offset(a, -dz * k, 0, dx * k), r = offset(a, dz * k, 0, -dx * k),
+        m = offset(a, 0, w, 0);
+    facet(l, m, b, WHITE);
+    facet(m, r, b, c);
+    beam(offset(a, -dz * k * 1.6f, 0, dx * k * 1.6f), offset(a, dz * k * 1.6f, 0, -dx * k * 1.6f),
+         2, AMBER);
+}
+static void boots(Vec p, Color c) {
+    crystal(offset(p, 0, 0, 1), 24, 19, 1, .98f, 12, 0x30203d);
+    for (int j = -1; j <= 1; j += 2) {
+        Vec foot = offset(p, 8 * j, 3 * j, 5);
+        beam(foot, offset(p, j * 5, 0, 20), 5.8f, 0x382841);
+        gem(offset(foot, 2, 3, 0), 7, 9, 5, 0x53415b);
+        crystal(offset(foot, 0, 0, 2), 6, 6, 7, .84f, 6, c);
+        crystal(offset(foot, 0, 0, 8), 6, 6, 2, 1, 6, AMBER);
     }
 }
-static void head(Vec p, Color c, float r) {
-    crystal(p, r, r * .84f, r * 1.34f, .81f, 6, c);
-    block(offset(p, -.36f * r, .62f * r, .25f * r), r * 1.45f, r * .7f, r * .56f, mix(c, INK, 131));
-    for (int j = 0; j < 2; j++) {
-        float u = (j ? .11f : -.69f) * r;
-        block(offset(p, u, r, .36f * r), .27f * r, .1f * r, .31f * r, 0xfff9a5);
-        if (r >= 25) {
-            block(offset(p, u - .04f * r, 1.07f * r, .39f * r), .09f * r, .05f * r, .24f * r,
-                  0x3e1430);
-            float dir = j ? 1.f : -1.f;
-            beam(offset(p, u - dir * .2f * r, 1.08f * r, .63f * r),
-                 offset(p, u + dir * .24f * r, 1.08f * r, .83f * r), r * .07f, INK);
+static void helmet(Vec p, int id, Color c) {
+
+    int open = id == 2 || id == 3 || id == 4 || id == 5 || id == 9;
+    Color hair = id == 3 ? 0xce322d : id == 4 ? 0xa3f373 : id == 9 ? 0x86d7ff : 0xffdf85;
+    gem(local(p, 1, -2, 46), 19, 16, 19, open ? hair : c);
+    gem(local(p, 3, 8, 43), 15, 10, 13, open ? 0xffce9d : 0x211735);
+    for (int d = -1; d <= 1; d += 2) {
+        Vec eye = local(p, 5 + d * 6, 19, 44);
+        beam(eye, offset(eye, d * 4, 0, 1.7f), 1.8f, open ? 0x361b2d : 0x56f6ff);
+        if (open)
+            gem(offset(eye, 1, 0, -2), 1.8f, 1.4f, 2.7f, INK);
+        Vec ear = local(p, 1 + d * 15, 8, 49);
+        spike(ear, offset(ear, -6, 3, -19), 5, open ? hair : c);
+        if (id == 1 || id == 10 || id == 11) {
+            Vec base = local(p, d * 12, 2, 55), knee = offset(base, d * 9, 0, 5);
+            beam(base, knee, 4, AMBER);
+            spike(knee, offset(knee, d * (id == 1 ? -4 : 6), 0, id == 10 ? 17 : 12), 4, WHITE);
+        }
+        if (id == 5) {
+            Vec t = local(p, d * 9, 2, 67);
+            gem(t, 5, 5, 16, WHITE);
+            gem(offset(t, 0, 4, 0), 2.7f, 2, 12, PINK);
+        }
+        if (id == 8) {
+            gem(local(p, 4 + d * 7, 18, 45), 7, 5, 7, 0xba6725);
+            gem(local(p, 4 + d * 7, 22, 45), 5, 3, 5, d == 1 ? ICE : 0x7ae5d0);
+        }
+        if (id == 2 || id == 9) {
+            spike(local(p, d * 10, 4, 55), local(p, d * 16, 3, 68), 6, id == 2 ? AMBER : ICE);
+            gem(local(p, d * 15, -6, 36), 7, 8, 15, hair);
         }
     }
-    for (int j = -1; j <= 1; j += 2)
-        crystal(offset(p, j * .5f * r, 0, r), .32f * r, .36f * r, .93f * r, 0, 4, AMBER);
+    if (id == 3) {
+        gem(local(p, 0, 0, 55), 26, 22, 5, 0x713269);
+        crystal(local(p, -3, 0, 56), 17, 15, 12, .59f, 6, 0xa9374a);
+        spike(local(p, -3, 0, 68), local(p, -21, 0, 74), 9, 0xff7540);
+    } else if (id == 4 || id == 7) {
+        Vec tip = local(p, -6, 1, 68);
+        spike(local(p, 0, 0, 52), tip, 18, c);
+        for (int d = -1; d <= 1; d += 2)
+            beam(local(p, d * 17, 13, 40), local(p, 1, 17, 58), 4, c);
+        if (id == 7)
+            gem(local(p, 3, 16, 38), 14, 6, 6, 0x793ab1);
+    } else if (open) {
+        for (int i = -1; i <= 1; i++)
+            spike(local(p, 9 * i, 12, 57), local(p, 9 * i + 5, 18, 48 + i * 3), 6, hair);
+        gem(local(p, 2, 14, 57), 6, 5, 6, id == 9 ? ICE : AMBER);
+    } else {
+        gem(local(p, 0, 1, 55), 19, 16, 10, c);
+        beam(local(p, -13, 14, 51), local(p, 17, 14, 51), 2.6f, AMBER);
+        if (id != 8)
+            spike(local(p, 5, 20, 54), local(p, 5, 21, 37), 4, c);
+        if (id == 0 || id == 6 || id == 11) {
+            Color plume = id == 6 ? ICE : id == 11 ? AMBER : 0xe73d57;
+            gem(local(p, -3, 1, 65), 7, 5, 7, plume);
+            spike(local(p, -6, 0, 68), local(p, -26, 0, 54), 6, plume);
+        }
+    }
+}
+static void armament(Vec p, int id, int thrust, Color c) {
+    Vec grip = local(p, 21, 11, 27), off = local(p, -14, 12, 25);
+    Vec tip = offset(grip, 9 + thrust, 0, 31 - 2 * thrust);
+    if (id == 1 || id == 4 || id == 8)
+        off = local(p, 11, 17, 20);
+    for (int d = -1; d <= 1; d += 2) {
+        Vec arm = local(p, d * 15, 3, 30), hand = d > 0 ? grip : off;
+        beam(arm, hand, 5.3f, 0x784049);
+        gem(arm, 9, 10, 8, c);
+        gem(offset(arm, 0, 0, 4), 9, 8, 5, mix(c, WHITE, 87));
+        gem(hand, 6, 6, 6, 0xb57648);
+    }
+    if (id == 0 || id == 10) {
+        Vec a = local(p, -14, 20, 24);
+        gem(a, 16, 8, 19, AMBER);
+        gem(offset(a, 0, 5, 0), 13, 6, 16, id == 10 ? 0xa22836 : 0x336bbc);
+        spike(offset(a, 0, 11, 9), offset(a, 0, 12, -13), 7, AMBER);
+        gem(offset(a, 2, 13, 2), 5, 3, 5, c);
+    }
+    if (id == 4) {
+        Vec n = local(p, 15, 14, 26);
+        for (int d = -1; d <= 1; d += 2) {
+            Vec a = offset(grip, 5, 0, d * 14), b = offset(grip, -5, 0, d * 26);
+            beam(grip, a, 2.4f, AMBER);
+            beam(a, b, 2.2f, 0xc38d3f);
+            beam(n, b, .84f, WHITE);
+        }
+        beam(n, offset(n, 25, 0, 1), 1.4f, MINT);
+        blade(offset(n, 24, 0, 1), offset(n, 32, 0, 1), 2, MINT);
+    } else if (id == 1 || id == 8) {
+        beam(off, tip, 2.6f, AMBER);
+        for (int d = -1; d <= 1; d += 2) {
+            Vec a = offset(tip, 10 * d, 0, 1);
+            gem(a, 8, 6, id == 8 ? 10 : 7, id == 8 ? 0xd08344 : 0x8798ba);
+            if (id == 1) {
+                Vec l = offset(a, 6 * d, 1, 13), r = offset(a, 2 * d, 1, -13);
+                facet(tip, l, r, ICE);
+                facet(offset(a, 11 * d, 0, 0), l, r, WHITE);
+            } else
+                gem(offset(a, 0, 6, 0), 4, 3, 5, ICE);
+        }
+    } else if (id == 2 || id == 3 || id == 5 || id == 9) {
+        beam(offset(grip, -5, 0, -19), tip, 2.6f, AMBER);
+        if (id == 2) {
+            beam(offset(tip, -10, 0, 0), offset(tip, 10, 0, 0), 3.3f, WHITE);
+            beam(offset(tip, 0, 0, -8), offset(tip, 0, 0, 12), 3.3f, WHITE);
+        } else if (id == 5)
+            medallion(tip, 10, 4, 90, GOLD, 4);
+        else
+            for (int j = -1; j <= 1; j++)
+                spike(offset(tip, j * 4, 0, -5), offset(tip, j * 9, 0, j ? 10 : 18), 5,
+                      id == 3 ? j ? 0xff5420 : AMBER : ICE);
+        gem(offset(tip, 0, 4, 0), 4, 4, 5, id == 3 ? AMBER : WHITE);
+    } else {
+        if (id == 6) {
+            beam(offset(grip, -4, 0, -23), tip, 2.2f, AMBER);
+            blade(tip, offset(tip, 4, 0, 20), 6, ICE);
+        } else {
+            beam(grip, offset(grip, 3, 0, 7), 2.4f, AMBER);
+            blade(offset(grip, 3, 0, 7), offset(tip, 4, 0, id == 11 ? 13 : 3), id == 11 ? 7 : 5,
+                  id == 7 ? LILAC : ICE);
+            if (id == 7)
+                blade(off, offset(off, -17, 0, 23), 4, LILAC);
+        }
+    }
+}
+static void hero(Vec p, int id, int thrust) {
+    Color c = U.hit[id] ? WHITE : classes[id], dark = mix(c, 0x1b102e, 117);
+    boots(p, dark);
+    p.x += thrust;
+    p.z += 1.7f * cpr_sine(G.frame * 4 % 360 + id * 50);
+    int robe = id == 2 || id == 3 || id == 9;
+    Vec tail = offset(p, -29 - thrust, -7, 10 + 5 * cpr_sine(G.frame * 5 % 360 + id * 28));
+    for (int j = 0; j < 3; j++)
+        facet(offset(p, -10 + j * 6, -8, 36), offset(tail, 10 * j, -j * 4, j % 2 * 5),
+              offset(tail, 10 * j + 13, 0, 0), j == 1 ? c : dark);
+    crystal(offset(p, 0, 0, 10), robe ? 20 : 14, 13, 14, .63f, 6, dark);
+    gem(offset(p, 0, 0, 26), 15, 12, 14, c);
+    for (int d = -1; d <= 1; d += 2)
+        beam(local(p, d * 10, 9, 31), local(p, 0, 13, 23), 2.3f, AMBER);
+    crystal(offset(p, 0, 0, 15), 14, 13, 4, .98f, 6, 0x562c3b);
+    gem(local(p, 1, 13, 17), 5, 3, 4, AMBER);
+    helmet(p, id, c);
+    armament(p, id, thrust, c);
+}
+static void snarl(Vec p, float r, Color c) {
+    gem(p, r, r * .84f, r * .83f, c);
+    Color bone = mix(c, WHITE, 171);
+    Vec jaw = local(p, -r * .38f, r * .62f, -r * .31f);
+    gem(jaw, .79f * r, .62f * r, .46f * r, 0x481331);
+    gem(offset(jaw, -r * .22f, 0, r * .21f), .8f * r, .65f * r, .25f * r, c);
+    for (int d = -1; d <= 1; d += 2) {
+        Vec eye = local(p, (d * .41f - .21f) * r, r * .97f, .12f * r);
+        beam(eye, offset(eye, d * r * .32f, 0, r * .22f), .11f * r, 0xffec86);
+        beam(offset(eye, 0, 0, .16f * r), offset(eye, d * r * .45f, 0, r * .53f), .12f * r,
+             mix(c, INK, 86));
+        Vec h = local(p, d * r * .54f, 0, r * .61f);
+        spike(h, offset(h, (d * .54f + .32f) * r, -r * .36f, r * .85f), r * .23f, bone);
+        Vec tooth = local(jaw, d * r * .37f, r * .68f, 0);
+        spike(tooth, offset(tooth, -r * .09f, 0, -r * .42f), .12f * r, WHITE);
+    }
 }
 static void wing(Vec p, int dir, float reach, Color c) {
-    Vec tip = offset(p, reach * dir, -9, 75 + 7 * cpr_sine(G.frame * 4 % 360));
-    Vec root = offset(p, 0, 0, 8);
-    beam(root, tip, 4, AMBER);
-    for (int j = 0; j < 3; j++) {
-        Vec q = offset(p, dir * (reach + 6 - j * 16), 2, 23 - j * 18);
-        facet(root, tip, q, mix(c, j == 1 ? INK : PEACH, 88));
-        beam(tip, q, 2, AMBER);
-        tip = q;
+    float span = reach * dir;
+    Vec elbow = offset(p, span * .53f, -7, 65 + 6 * cpr_sine(G.frame * 4 % 360));
+    Vec outer = offset(elbow, span * .56f, -9, 29);
+    beam(p, elbow, 6, c);
+    spike(elbow, outer, 7, mix(c, WHITE, 163));
+    Vec last = p;
+    for (int j = 0; j < 4; j++) {
+        Vec q = offset(p, span * (.34f + j * .23f), -4, 8 * j - 12 + (j == 3 ? 19 : 0));
+        Vec notch = offset(q, -.1f * span, -3, 17);
+        facet(elbow, last, notch, mix(c, 0x33123b, 139));
+        facet(elbow, notch, q, mix(c, 0x9f184f, 98));
+        beam(elbow, q, 2.1f, c);
+        last = q;
+    }
+    facet(elbow, outer, last, mix(c, INK, 100));
+}
+static void claw(Vec p, float r, Color c) {
+    gem(p, r, r * .94f, r * .72f, c);
+    for (int j = -1; j <= 1; j++) {
+        Vec a = local(p, j * r * .48f, r * .67f, 0);
+        spike(a, offset(a, -r * .24f, r * .57f, -r * .64f), r * .21f, 0xfff0cf);
+    }
+}
+static void beetle(Vec p, float s, Color c) {
+    for (int d = -1; d <= 1; d += 2)
+        for (int j = 0; j < 4; j++) {
+            Vec knee = offset(p, d * (31 + j * 3) * s, (j - 2) * 12 * s, (34 - j * 3) * s);
+            Vec foot = offset(knee, d * (6 + j * 3) * s, (j - 1) * 8 * s, -(34 - j * 3) * s);
+            beam(offset(p, 0, 0, 19 * s), knee, 4 * s, c);
+            spike(knee, foot, 4 * s, mix(c, INK, 132));
+        }
+    gem(offset(p, 10, -12, 35 * s), 28 * s, 24 * s, 24 * s, c);
+    for (int j = -1; j <= 1; j++)
+        spike(offset(p, 11 + j * 13 * s, -7, 50 * s), offset(p, 15 + j * 19 * s, -9, 68 * s), 7 * s,
+              0xf18cfc);
+    snarl(local(p, -9 * s, 14 * s, 24 * s), 19 * s, mix(c, INK, 64));
+}
+static void minion(Vec p, int i, Color c) {
+    crystal(p, 36, 19, 2, .86f, 12, 0x2f223f);
+    float wave = cpr_sine(G.frame * 6 % 360 + i * 57);
+    if (i == 0)
+        beetle(p, .86f, c);
+    else if (i == 1) {
+        gem(offset(p, 0, 0, 23), 19, 17, 23, 0xfd5822);
+        for (int d = -1; d <= 1; d++) {
+            Vec q = offset(p, d * 14, 0, 34);
+            spike(q, offset(q, 9 + wave * 6, 0, d ? 22 : 38), 10, d ? 0xff7136 : AMBER);
+            if (d)
+                claw(offset(p, d * 25, 6, 17 + wave * 4), 10, c);
+        }
+        snarl(offset(p, -4, 5, 32 + wave * 3), 21, c);
+        gem(local(p, -3, 22, 15), 7, 6, 10, 0xffed61);
+    } else {
+        for (int j = 0; j < 6; j++) {
+            Vec q = offset(p, 32 - j * 10 + wave * j, 0, 9 + j * j * 1.5f);
+            gem(q, 12 + j, 15, 11 + j, c);
+            if (j > 1)
+                spike(q, offset(q, 14, 0, 21), 6, 0x89eb54);
+        }
+        snarl(offset(p, -20 + wave * 5, 2, 49), 20, c);
     }
 }
 static void beast(Vec p, int id, Color c) {
     float sway = 4 * cpr_sine(G.frame * 3 % 360);
-    p.z += sway;
-    if (id == 8) {
-        crystal(p, 45, 31, 39, .62f, 6, c);
-        for (int i = 0; i < 9; i++) {
-            Vec q = offset(p, (i % 3 - 1) * 34 + sway + (i / 3 - 1) * 8, 18 - 21 * (i / 3),
-                           42 + 43 * (i / 3) + i % 2 * 8);
-            beam(offset(p, 0, -20, 19), q, 8, c);
-            head(q, i % 2 ? 0x7e6bec : c, 15);
+    Color dark = mix(c, INK, 106), armor = mix(c, WHITE, 93);
+    crystal(p, 82, 53, 3, .96f, 12, 0x2a1c36);
+    if (id == 2) {
+        beetle(p, 1.58f, c);
+        Vec base = offset(p, 35, -21, 38), arch = offset(base, 39, 0, 74);
+        beam(base, arch, 14, c);
+        beam(arch, offset(arch, -33, 10, 28), 11, ICE);
+        spike(offset(arch, -33, 10, 28), offset(arch, -53, 12, 0), 12, WHITE);
+        for (int d = -1; d <= 1; d += 2) {
+            Vec a = local(p, d * 54, 38, 46 + sway);
+            claw(a, 23, c);
+            for (int j = -1; j <= 1; j += 2)
+                spike(offset(a, 13 * j, 9, 9), offset(a, 6 * j, 11, 44), 11, ICE);
         }
         return;
+    }
+    if (id == 8) {
+        gem(offset(p, 0, 0, 29), 68, 41, 36, dark);
+        for (int j = -1; j <= 1; j += 2)
+            claw(local(p, 44 * j, 34, 16), 19, c);
+        for (int i = 0; i < 9; i++) {
+            int row = i / 3, col = i % 3 - 1;
+            Vec a = offset(p, col * 25, 0, 32),
+                b = offset(p, col * 51 + (row - 1) * 25, 32 - row * 31, 65 + row * 41 + col * 6);
+            Vec q = offset(b, sway * cpr_sine(i * 47) + sway, -4,
+                           4 * cpr_sine(G.frame * 4 % 360 + i * 41));
+            Vec joint = offset(q, 10, -5, -22);
+            beam(a, joint, 11, c);
+            gem(joint, 11, 10, 12, c);
+            beam(joint, q, 9, armor);
+            snarl(q, i & 1 ? 18 : 16, i & 1 ? armor : c);
+        }
+        return;
+    }
+    if (id == 3) {
+        // Night queen: a floating mantle with two scalloped, feathered fans.
+        Vec waist = offset(p, 0, 0, 64);
+        for (int d = -1; d <= 1; d += 2) {
+            Vec hinge = offset(waist, 33 * d, -14, 52 + sway);
+            for (int j = 0; j < 6; j++) {
+                Vec quill = offset(hinge, d * (76 - 8 * j), 0, 40 - j * 23);
+                Vec joint = offset(hinge, d * 23, 1, 6 - j * 7);
+                facet(hinge, quill, joint, mix(c, LILAC, 21 * j));
+                spike(joint, quill, 8, mix(c, 0x491339, 24 * j));
+            }
+            beam(waist, hinge, 7, armor);
+            claw(local(p, d * 44, 24, 76 + sway * d), 13, armor);
+            beam(hinge, local(p, d * 44, 24, 76 + sway * d), 7, dark);
+        }
+        crystal(offset(p, 0, 0, 17), 48, 30, 55, .41f, 6, dark);
+        for (int j = -2; j <= 2; j++)
+            spike(local(waist, j * 8, 16, 4), local(p, j * 22, 31, 7 + j * j * 5), 12, c);
+        gem(offset(waist, 0, 0, 21), 30, 21, 31, c);
+        snarl(offset(waist, 0, 8, 56), 26, armor);
+        for (int j = -2; j <= 2; j++)
+            spike(local(waist, 10 * j, 9, 71), local(waist, j * 17, 0, 104 - j * j * 4), 7, AMBER);
+        medallion(local(p, 0, 31, 82), 14, 5, 90, RUBY, 0);
+        return;
+    }
+    if (id == 4) {
+        // A suspended, many-armed sentinel orbiting a single luminous eye.
+        Vec heart = offset(p, 0, 0, 91 + sway);
+        for (int j = 0; j < 12; j++) {
+            int a = j * 30 + (int)(G.frame % 360);
+            Vec q = offset(heart, 70 * cpr_sine(a), -22, 70 * cpr_sine(a + 90));
+            Vec b = offset(heart, 70 * cpr_sine(a + 30), -22, 70 * cpr_sine(a + 120));
+            beam(q, b, 2, 0xffce87);
+            gem(q, 5, 6, 7, j % 2 ? ICE : AMBER);
+        }
+        for (int d = -1; d <= 1; d += 2)
+            for (int j = 0; j < 2; j++) {
+                Vec wrist = local(heart, d * (89 - j * 19), 11, 32 - j * 80 + d * sway);
+                Vec elbow = offset(wrist, 6 * d, -31, j ? 32 : -41);
+                beam(heart, elbow, 10, dark);
+                beam(elbow, wrist, 9, c);
+                claw(wrist, 18, armor);
+            }
+        gem(heart, 49, 36, 57, c);
+        for (int j = -2; j <= 2; j++) {
+            spike(local(heart, j * 17, 15, 28), local(heart, j * 30, 0, 59 + j * j * 5), 13, armor);
+            spike(local(heart, j * 13, 18, -34), local(heart, j * 19, 0, -85 + j * j * 9), 12,
+                  dark);
+        }
+        gem(local(heart, 0, 29, 0), 42, 22, 29, 0x311742);
+        gem(local(heart, 0, 47, 0), 28, 13, 23, 0xe552ec);
+        gem(local(heart, 0, 59, 0), 9, 6, 22, 0xffe898);
+        return;
+    }
+    if (id == 7 || id == 6) {
+        for (int d = -1; d <= 1; d += 2)
+            wing(offset(p, d * 17, -30, 77), d, id == 7 ? 91 : 78, c);
+        Vec root = offset(p, 25, -5, 35), tail = offset(p, 90, -6, 42 + sway);
+        beam(root, tail, 14, c);
+        spike(tail, offset(tail, 20, 3, 43), 12, armor);
     }
     for (int d = -1; d <= 1; d += 2) {
-        block(offset(p, d * 22, 6, 0), 28, 36, 24, mix(c, INK, 111));
-        if (id == 6 || id == 3 || id == 4 || id == 7)
-            wing(offset(p, 0, -22, 65), d, 61, c);
-        if (id == 2)
-            for (int i = 0; i < 3; i++)
-                beam(offset(p, 0, i * 12, 33), offset(p, 57 * d, 12 * i + 17, 5), 6, c);
+        Vec foot = offset(p, d * 33, 17, 15);
+        beam(foot, offset(p, d * 23, 0, 54), 19, dark);
+        claw(foot, 22, c);
     }
-    crystal(offset(p, 0, 0, 18), 47, 40, 53, .74f, 6, c);
-    crystal(offset(p, -6, 19, 23), 32, 27, 42, .66f, 6, mix(c, WHITE, 116));
-    if (id == 7) {
-        for (int j = 0; j < 4; j++)
-            block(offset(p, -6, 46, 24 + j * 9), 37, 4, 3, 0xf99722);
-        beam(offset(p, 0, -10, 38), offset(p, 49, -27, 55), 13, AMBER);
-        beam(offset(p, 49, -27, 55), offset(p, 59, -23, 91), 7, AMBER);
-        beam(offset(p, 0, -2, 57), offset(p, -19, 7, 103), 22, c);
-        head(offset(p, -18, 9, 88), c, 32);
-        block(offset(p, -43, 34, 78), 44, 34, 21, 0xffae23);
+    p.z += sway;
+    gem(offset(p, 0, 0, 63), 52, 42, 54, c);
+    for (int j = 0; j < 5; j++) {
+        Vec t = local(p, -4, 39, 35 + j * 11);
+        gem(t, 26 + j * 2, 12, 10, j % 2 ? armor : mix(c, 0xffbe64, 114));
+        if (id == 5 || id == 1)
+            for (int d = -1; d <= 1; d += 2)
+                gem(offset(t, d * 19, 9, 0), 3, 3, 3, id == 5 ? ICE : AMBER);
+    }
+    for (int d = -1; d <= 1; d += 2) {
+        Vec shoulder = offset(p, d * 40, 9, 84), fist = local(p, d * 60, 30, 44 + d * sway);
+        beam(shoulder, fist, 18, dark);
+        gem(shoulder, 24, 23, 21, armor);
         for (int j = 0; j < 3; j++)
-            crystal(offset(p, -57 + j * 13, 52, 70), 4, 4, 11, .04f, 4, WHITE);
-        block(offset(p, -45, 26, 67), 41, 32, 8, 0x951c36);
-    } else {
-        head(offset(p, 0, 1, 67), c, 38);
-        for (int d = -1; d <= 1; d += 2)
-            crystal(offset(p, 43 * d, 8, 33), 19, 22, 46, 1.07f, 6, mix(c, WHITE, 40));
+            spike(offset(shoulder, d * j * 8, 0, 11),
+                  offset(shoulder, d * (9 + j * 12), 0, 35 - j * 5), 7, c);
+        claw(fist, id == 5 ? 31 : 21, c);
         if (id == 0)
-            for (int j = -1; j <= 1; j++)
-                pine(offset(p, j * 26, -7, 101), .71f, 0x20bd63);
-        if (id == 1) {
-            for (int i = -1; i <= 1; i += 2) {
-                beam(offset(p, 37 * i, 29, 43), offset(p, 43 * i, 30, 71), 4, PEACH);
-                block(offset(p, 12 * i, 43, 28), 6, 9, 23, 0xffb438);
-            }
+            pine(offset(shoulder, 0, 0, 10), .66f, 0x26ab68);
+        if (id == 1 || id == 5) {
+            crystal(offset(fist, 0, 0, 11), 25, 24, 15, .96f, 6, 0x514465);
+            gem(local(fist, 0, 23, 15), 6, 4, 7, id == 1 ? PEACH : ICE);
         }
-        if (id == 5) {
-            for (int j = 0; j < 3; j++)
-                block(offset(p, -3, 43, 27 + 12 * j), 53, 8, 7, 0xc4c7df);
-        }
-        if (id == 3) {
-            for (int j = -1; j <= 1; j += 2)
-                crystal(offset(p, 27 * j, 18, 71), 12, 11, 54, .2f, 6, 0xff72bb);
-            medallion(offset(p, -4, 49, 58), 14, 5, 90, RUBY, 0);
-        }
-        if (id == 1 || id == 5)
-            for (int j = -1; j <= 1; j++)
-                block(offset(p, j * 16, 0, 107), 13, 24, 18, c);
-        if (id == 2) {
-            for (int j = -1; j <= 1; j += 2) {
-                crystal(offset(p, 44 * j, 31, 25), 16, 16, 24, .8f, 6, 0x61c6fd);
-                for (int k = -1; k <= 1; k += 2)
-                    crystal(offset(p, 44 * j + k * 9, 31, 48), 8, 8, 21, 0, 6, WHITE);
-            }
-            beam(offset(p, 0, -21, 50), offset(p, 47, -26, 137), 10, c);
-            crystal(offset(p, 46, -26, 135), 14, 14, 24, 0, 6, ICE);
-        }
-        if (id == 4)
-            medallion(offset(p, 0, 47, 50), 22, 5, 90, PRISM, 0);
     }
+    Vec crown = offset(p, id == 7 ? -32 : -6, 10, id == 7 ? 126 : 112);
+    beam(offset(p, 0, 0, 83), crown, 28, c);
+    snarl(crown, id == 7 ? 37 : 34, c);
+    if (id == 7) {
+        Vec muzzle = local(crown, -34, 24, -10);
+        gem(muzzle, 28, 22, 13, c);
+        gem(offset(muzzle, -2, 1, -19), 24, 19, 6, 0xd76926);
+        for (int j = 0; j < 4; j++)
+            spike(local(muzzle, -19 + j * 10, 16, -3), local(muzzle, -22 + j * 10, 18, -16), 4,
+                  WHITE);
+        for (int j = 0; j < 4; j++)
+            spike(offset(crown, 12 + j * 7, -3, 25 - j * 11),
+                  offset(crown, 39 + j * 10, -5, 46 - j * 12), 8, AMBER);
+    } else if (id == 0) {
+        tree(offset(crown, 0, -12, 14), .69f, 0x92eb51);
+    } else if (id == 1) {
+        gem(local(p, 0, 52, 60), 20, 9, 24, 0xff7623);
+        gem(local(p, 0, 61, 60), 11, 6, 15, 0xffdf4b);
+    } else if (id == 6) {
+        for (int d = -1; d <= 1; d += 2) {
+            Vec horn = offset(crown, d * 37, -3, 31);
+            beam(offset(crown, d * 21, 0, 15), horn, 8, 0x4d1936);
+            spike(horn, offset(horn, -12 * d, 2, 29), 7, 0xff7848);
+        }
+        medallion(local(p, 0, 51, 68), 14, 7, 90, RUBY, 0);
+    } else
+        shards(offset(crown, 0, 0, 23), .73f, ICE);
 }
 static Vec enemy(int k, int boss) {
-    return boss >= 0 ? anchor(655, 291, 166)
-                     : anchor(k == 1 ? 632 : 663, 177 + k * 98, 51 + 126 * k);
+    return boss >= 0 ? anchor(703, 344, 301)
+                     : anchor(k == 1 ? 640 : 663, 182 + 87 * k, 64 + 121 * k);
 }
-void cpr_actors(void) {
+Screen cpr_target(int i) {
+    int boss = cpr_boss();
+    return screen_at(offset(enemy(i, boss), 0, 10, boss < 0 ? 66 : 157));
+}
+static void strike(Vec p, int id, int age) {
+    int ranged = id == 2 || id == 3 || id == 4 || id == 5 || id == 9;
+    Vec a = local(p, 27, 33, 34);
+    if (ranged) {
+        Vec tip = offset(a, 6, 0, 19);
+        for (int j = 0; j < 5; j++) {
+            int t = j * 72 + age * 9;
+            spike(tip, offset(tip, 12 * cpr_sine(t), 0, 12 * cpr_sine(t + 90)), 2, classes[id]);
+        }
+        gem(tip, 4, 5, 5, WHITE);
+    } else {
+        Vec prev = offset(a, -6, 0, 30);
+        for (int j = 1; j <= 7; j++) {
+            int t = 21 * j + age * 3;
+            Vec tip = offset(a, 15 * cpr_sine(t) - 3, 0, 30 * cpr_sine(t + 90));
+            facet(prev, tip, offset(tip, -5, 0, 3), j < 5 ? WHITE : classes[id]);
+            beam(prev, tip, 1.05f, WHITE);
+            prev = tip;
+        }
+    }
+}
+static void hit_star(Vec p, Color c, int t) {
+    for (int j = 0; j < 8; j++) {
+        int angle = j * 45 + 12;
+        float r = (j % 2 ? 24 : 12) - t * .38f;
+        Vec tip = offset(p, r * cpr_sine(angle), 2, r * cpr_sine(angle + 90));
+        facet(offset(p, -3, 0, -2), tip, offset(p, 3, 0, 2), j % 2 ? WHITE : c);
+    }
+}
+unsigned cpr_actors(void) {
     if (P.mode == ARCADE)
-        return;
-    int boss = cpr_boss(), attack[HEROES] = {0};
-    for (int i = 0; i < 24; i++)
-        if (U.fx[i].life >= 20)
-            attack[U.fx[i].id] = (U.fx[i].life - 19) * 9 / 13;
-    for (int i = 0; i < PARTY; i++) {
-        int id = P.team[i];
-        if (id < HEROES && P.hero[id].hp)
-            hero(pad(0, i), id, attack[id]);
-    }
-    for (int i = 0; i < MONSTERS; i++)
-        if (B.hp[i]) {
-            Vec p = enemy(i, boss);
-            Color hues[] = {0x88d345, 0xff5735, 0x8adfff, 0xc73a9d, 0xa462ff,
-                            0xaca7b8, 0xee363c, 0xffbb21, 0x9c57e9};
-            Color c = U.enemy_hit[i] ? WHITE : hues[boss < 0 ? (i * 2 + P.stage) % 7 : boss];
-            if (boss >= 0)
-                beast(p, boss, c);
-            else {
-                p.z += 3 * cpr_sine(G.frame * 6 % 360 + i * 57);
-                crystal(p, 32, 25, 26, .69f, 6, mix(c, INK, 84));
-                head(offset(p, 0, 0, 16), c, 25);
-                for (int j = -1; j <= 1; j += 2)
-                    crystal(offset(p, j * 28, 8, 6), 11, 9, 19, .85f, 6, c);
-            }
-        }
-    int count = 0;
-    for (int i = 0; i < 24 && count < 6; i++) {
-        Effect f = U.fx[i];
-        int pos = cpr_in_team(f.id);
-        if (!f.life || pos < 0)
-            continue;
-        count++;
-        Vec a = offset(pad(0, pos), 19, 6, 31),
-            b = offset(enemy(f.target, boss), -20, 20, boss < 0 ? 33 : 70);
-        Color c = classes[f.id];
-        if (f.life > 11) {
-            float t = (32 - f.life) / 21.f;
-            Vec q = vec(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + 300 * t * (1 - t),
-                        a.z + (b.z - a.z) * t + 490 * t * (1 - t));
-            beam(offset(q, -34, -12, -6), q, f.ultimate ? 6 : 3, c);
-            crystal(q, f.ultimate ? 13 : 8, 8, 13, .28f, 6, c);
-            crystal(offset(q, 1, 7, 1), 5, 5, 9, .25f, 4, 0xfffbb5);
-            if (f.id == 3 || f.id == 1) {
-                facet(offset(q, -49, 4, 13), offset(q, 3, 5, -6), offset(q, 7, 5, 14), 0xff7229);
-                facet(offset(q, -31, 7, 2), offset(q, 3, 8, -4), offset(q, 6, 8, 11), AMBER);
-            }
-            if (f.id == 6 || f.ultimate)
-                beam(offset(q, -56, 0, 11), offset(q, -31, 0, -6), 2, ICE);
-        } else {
-            for (int j = 0; j < 5; j++) {
-                float r = 4 * (12 - f.life);
-                Vec q = offset(b, r * cpr_sine(j * 72), 32, r * cpr_sine(j * 72 + 90));
-                crystal(q, 6, 5, 14, 0, 4, j & 1 ? WHITE : c);
-            }
-        }
-    }
-    if (U.flashing) {
-        Vec q = anchor(180 + U.flashing * 38, 140, 243);
-        beam(q, offset(q, 83, -30, 4), 7, PINK);
-        crystal(q, 10, 9, 17, 0, 6, PEACH);
-    }
-    if (U.lightning)
-        for (int j = 0; j < 3; j++) {
-            Vec p = enemy(j, boss), q = offset(p, -22, 24, 110);
-            beam(offset(p, 7, 24, 227), q, 6, ICE);
-            beam(q, offset(p, 4, 19, 17), 5, WHITE);
-        }
+        return 0;
+    int boss = cpr_boss(), attack[HEROES] = {0}, hits[MONSTERS] = {0};
     unsigned shields = 0;
+    for (int i = 0; i < 24; i++) {
+        Effect f = U.fx[i];
+        if (f.id < HEROES && f.life >= 20 && f.life > attack[f.id])
+            attack[f.id] = f.life;
+        if (f.life >= 16 && f.life > hits[f.target])
+            hits[f.target] = f.life;
+    }
     for (int i = 0; i < PARTY; i++) {
         int id = P.team[i];
-        if (id < HEROES && P.hero[id].hp && P.hero[id].shield)
+        if (id >= HEROES || !P.hero[id].hp)
+            continue;
+        Vec p = pad(0, i);
+        hero(p, id, attack[id] ? 8 - (32 - attack[id]) * 2 / 3 : 0);
+        if (attack[id])
+            strike(p, id, 32 - attack[id]);
+        if (P.hero[id].shield)
             shields |= 1u << i;
     }
-    if (shields)
-        cpr_shields(shields);
+    for (int i = 0; i < MONSTERS; i++) {
+        Vec p = enemy(i, boss);
+        if (B.hp[i]) {
+            static const Color hues[] = {0x88d345, 0xff5735, 0x8adfff, 0xe450af, 0xa462ff,
+                                         0xaca7b8, 0xee363c, 0xffbd2c, 0x9c57e9};
+            Color c = boss < 0 ? (Color[]){0xa044ef, 0xff5e2c, 0x57e99c}[i] : hues[boss];
+            if (U.enemy_hit[i]) {
+                c = mix(c, WHITE, U.enemy_hit[i] * 56);
+                p.x += 2 * U.enemy_hit[i];
+            }
+            if (boss >= 0)
+                beast(p, boss, c);
+            else
+                minion(p, i, c);
+        }
+        Vec point = local(p, -16, boss >= 0 ? 95 : 51, boss >= 0 ? 86 : 32);
+        if (hits[i]) {
+            hit_star(point, AMBER, hits[i] - 16);
+            if (B.burn || B.frost)
+                for (int j = -1; j <= 1; j++) {
+                    Vec a = offset(point, j * 10, 0, -19);
+                    spike(a, offset(a, j * 7, 0, j ? 19 : 29), 4, B.frost ? ICE : PEACH);
+                }
+        }
+        if (U.lightning && B.hp[i]) {
+            Vec q = offset(point, -9, 0, 33);
+            beam(offset(point, 8, 0, 69), q, 2, ICE);
+            beam(q, point, 2, WHITE);
+        }
+    }
+    return shields;
 }

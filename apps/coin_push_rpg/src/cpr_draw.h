@@ -27,9 +27,13 @@ static inline int wheel_angle(void) {
 }
 static inline int wheel_slot(void) { return wheel_angle() / 45; }
 extern const Color quality[5], classes[HEROES];
-/* Opaque HUD covers x<132, x>=722, y<37 and (adventure only) y>=430. Round out to eight
- * lanes for masked rasterization, without dropping the visible border. */
-enum { VIEW_X = 128, VIEW_Y = 37, VIEW_W = 600, VIEW_H = CPR_H - VIEW_Y };
+enum { VIEW_X = 0, VIEW_Y = 0, VIEW_W = 854, VIEW_H = 480 };
+_Static_assert(VIEW_W == CPR_W && VIEW_H == CPR_H, "full landscape canvas required");
+void plate(int x, int y, int w, int h, int cut, Color edge, Color face);
+void stud(int x, int y);
+void tint(int x, int y, int w, int h, Color color, int opacity);
+void caption(int x, int y, const char *s, Color color, int scale, int alpha);
+const char *decimal(char buf[12], int n);
 #ifdef CPR_BOARD_G32S107
 enum { CPR_SCENE_PITCH = CPR_LAND_STRIDE };
 extern unsigned cpr_hud;
@@ -63,5 +67,6 @@ void cpr_machine(void);
 void cpr_reels(void);
 void emblem(int x, int y, int type);
 void portrait(int x, int y, int id);
+extern int cpr_instances, cpr_die_triangles;
 extern int cpr_batches, cpr_triangles, cpr_bakes, cpr_errors;
 #endif

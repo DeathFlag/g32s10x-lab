@@ -2,33 +2,51 @@
 
 static const Color tokens[] = {0xff8746, 0xc2deff, 0xffd044};
 static void coin(int x, int y, int r, Color c) {
-    oval(x, y + 1, r, r, mix(c, INK, 128));
-    oval(x, y - 1, r, r, c);
-    oval(x, y - 1, r - 2, r - 2, mix(c, INK, 84));
-    rect(x - 1, y + 1 - r, 2, r * 2 - 3, WHITE);
+    oval(x, y + 1, r, r, 0x4b2022);
+    oval(x, y - 1, r, r, mix(c, WHITE, 118));
+    oval(x, y, r - 1, r - 1, c);
+    oval(x, y, r - 3, r - 3, mix(c, 0x68202c, 92));
+    oval(x + 1, y + 1, r - 4, r - 4, c);
+    line(x - r + 3, y - 2, x - 2, y - r + 2, 1, WHITE);
 }
 void portrait(int x, int y, int id) {
-    Color c = classes[id];
-    oval(x, y, 13, 13, mix(c, INK, 100));
-    rect(x - 12, y - 7, 24, 11, c);
-    rect(x - 9, y, 20, 8, INK);
-    rect(x - 5, y + 1, 3, 4, ICE);
-    rect(x + 4, y + 1, 3, 4, ICE);
-    rect(x - 3, y - 13, 6, 12, WHITE);
-    if (id % 3 == 0)
-        rect(x - 9, y - 12, 18, 3, c);
-    else if (id % 3 == 1) {
-        line(x - 11, y - 4, x - 15, y - 12, 3, AMBER);
-        line(x + 11, y - 4, x + 15, y - 12, 3, AMBER);
+    Color c = classes[id], dark = mix(c, 0x231332, 145);
+    int mage = id == 2 || id == 3 || id == 9;
+    oval(x, y + 1, 14, 14, dark);
+    oval(x, y - 2, 12, 11, c);
+    oval(x + 2, y + 3, 10, 8, mage || id == 5 ? 0xffdda1 : 0x281933);
+    for (int j = -1; j <= 1; j += 2) {
+        int u = x + 2 + j * 4;
+        line(u - j * 2, y + 3, u + j * 2, y + 1, 2, mage || id == 5 ? INK : ICE);
+        line(x + 2 + j * 8, y - 2, x + j * 11, y + 9, 4, c);
+        if (id == 1 || id == 11 || id == 10)
+            line(x + j * 8, y - 7, x + j * 14, y - 14, 3, AMBER);
+        if (id == 5) {
+            oval(x + j * 6, y - 11, 4, 7, WHITE);
+            oval(x + j * 6, y - 11, 2, 5, PINK);
+        }
+    }
+    line(x - 9, y - 4, x + 9, y - 5, 3, mix(c, WHITE, 90));
+    if (id == 0 || id == 6 || id == 10)
+        line(x + 1, y - 12, x + 2, y + 5, 3, WHITE);
+    else if (id == 3 || id == 4 || id == 7) {
+        line(x - 11, y - 1, x + 1, y - 12, 4, dark);
+        line(x + 1, y - 12, x + 12, y - 2, 4, dark);
+    } else if (id == 8) {
+        oval(x - 3, y, 4, 4, AMBER);
+        oval(x + 7, y, 4, 4, ICE);
     } else
-        spark(x, y - 8, 5, AMBER);
+        spark(x + 1, y - 7, 3, AMBER);
 }
 void emblem(int x, int y, int type) {
     switch (type) {
     case 0:
-        oval(x, y, 11, 7, 0xf68b25);
-        oval(x, y - 3, 10, 4, AMBER);
-        oval(x, y - 5, 5, 4, WHITE);
+        for (int j = 0; j < 12; j++) {
+            int w = 6 + j / 3;
+            rect(x - w, y + j - 6, w * 2, 1, j < 4 ? 0xffef8c : 0xffac23);
+            rect(x + w - 4, y + j - 6, 4, 1, 0xcd5a12);
+        }
+        rect(x - 10, y + 6, 20, 2, 0x904016);
         break;
     case 1:
         oval(x, y + 2, 9, 8, 0xd3772e);
@@ -50,8 +68,10 @@ void emblem(int x, int y, int type) {
         spark(x - 3, y, 2, WHITE);
         break;
     case 4:
-        oval(x, y, 9, 9, 0x8aa9fb);
+        oval(x, y + 1, 9, 10, 0x8aa9fb);
         oval(x - 1, y - 2, 7, 6, 0xe0f4ff);
+        oval(x + 3, y + 2, 3, 2, ICE);
+        oval(x - 3, y + 5, 2, 2, 0x748def);
         spark(x - 3, y - 3, 3, WHITE);
         break;
     case 5:
@@ -68,7 +88,8 @@ void emblem(int x, int y, int type) {
         for (int j = -10; j <= 10; j++) {
             int w = 10 - (j < 0 ? -j : j);
             rect(x - w, y + j, w + 1, 1, LILAC);
-            rect(x, y + j, w + 1, 1, 0x984cfa);
+            rect(x, y + j, w + 1, 1, 0x287ae8);
+            rect(x - w, y + j, w, 1, ICE);
         }
         spark(x - 3, y - 2, 3, WHITE);
     }
@@ -86,244 +107,247 @@ static void led(int x, int y, int n, int places, Color c) {
         }
     }
 }
+// Limit a value to four glyphs on the narrowest plates. decimal() writes
+// the terminator at offset 11, leaving one extra byte for the suffix.
+static const char *short_amount(char buf[13], int n) {
+    int divisor = n >= 1000000 ? 1000000 : n >= 10000 ? 1000 : 1;
+    const char *value = decimal(buf, n / divisor);
+    if (divisor != 1) {
+        buf[11] = divisor == 1000 ? 'K' : 'M';
+        buf[12] = 0;
+    }
+    return value;
+}
 static void magazine(void) {
-    int height = P.mode == ARCADE ? 116 : 97;
-    rect(0, 0, 132, height, 0x101931);
-    rect(129, 0, 3, height, 0x4b5b88);
     if (P.mode == ARCADE) {
-        center(65, 9, "目标 1,000,000", AMBER);
-        bar(8, 32, 114, 8, M.bank, 1000000, MINT);
-        label(11, 47, "币库", MUTED);
-        number(49, 47, M.bank, WHITE);
-        center(65, 81, M.bank >= 1000000 ? "目标达成" : "1 IN / 1 OUT", MINT);
+        plate(3, 3, 269, 36, 10, 0x697287, 0x26334a);
+        label(14, 8, "目标", WHITE);
+        label(50, 8, "1,000,000", AMBER);
+        bar(13, 25, 130, 7, M.bank, 1000000, MINT);
+        coin(164, 21, 11, AMBER);
+        number(181, 13, M.bank, AMBER);
         return;
-    } else {
-        center(64, 6,
-               P.mode == ADVENTURE ? regions[P.stage / 5]
-               : P.mode == TOWER   ? "无尽星塔"
-                                   : "首领挑战",
-               MINT);
-        if (P.mode == ADVENTURE) {
-            int x = number(label(28, 27, "关卡 ", WHITE), 27, 1 + P.stage / 5, AMBER);
-            number(label(x, 27, "-", AMBER), 27, 1 + P.stage % 5, AMBER);
-        } else if (P.mode == TOWER)
-            number(label(12, 27, "层数 ", WHITE), 27, P.floor, AMBER);
-        else
-            center(64, 27, bosses[cpr_boss()], AMBER);
-        rect(10, 50, 110, 1, STEEL);
     }
-    int y = P.mode == ARCADE ? 70 : 54;
-    label(9, y, "弹匣", ICE);
-    label(number(70, y, M.loaded, AMBER), y, "/13", WHITE);
-    for (int i = 0; i < MAG; i++) {
-        oval(10 + i * 9, y + 25, 4, 5, STEEL);
-        if (i < M.loaded)
-            coin(10 + i * 9, y + 25, 4, tokens[M.ammo[i]]);
-    }
-    bar(7, y + 33, 115, 5, M.loaded == MAG ? 16 : M.reload,
+    plate(4, 3, 271, 37, 10, 0xb36c35, 0x7e4029);
+    plate(8, 6, 93, 29, 7, 0xf4b45b, 0x673526);
+    if (P.mode == ADVENTURE) {
+        int x = number(label(17, 13, "关卡 ", WHITE), 13, 1 + P.stage / 5, AMBER);
+        number(label(x, 13, "-", AMBER), 13, 1 + P.stage % 5, AMBER);
+    } else if (P.mode == TOWER) {
+        char buf[13];
+        int x = label(15, 13, "层", WHITE);
+        label(x, 13, P.floor < 10000000 ? decimal(buf, P.floor) : short_amount(buf, P.floor), AMBER);
+    } else
+        center(55, 13, "首领挑战", WHITE);
+    label(number(107, 13, M.loaded, AMBER), 13, "/13", WHITE);
+    plate(154, 6, 115, 26, 5, 0x99563c, 0x251528);
+    for (int i = 0; i < M.loaded; i++)
+        coin(166 + i * 7, 19, 9, tokens[M.ammo[i]]);
+    bar(156, 31, 110, 4, M.loaded == MAG ? 16 : M.reload,
         16 - 4 * P.talent[AUTO] - P.talent[NOZZLE], ICE);
 }
-static void left_background(int top, int bottom) {
-    rect(0, top, 132, bottom - top, 0x101931);
-    rect(129, top, 3, bottom - top, 0x4b5b88);
-}
 static void left(void) {
-    Color on = 0x4dff9c;
+    Color on = 0x45ffc1;
     if (P.mode == ARCADE) {
-        left_background(116, TICKET_Y);
         const char *title[] = {"JP1", "JP2", "JP3", "ALL"};
-
         for (int i = 0; i < 4; i++) {
-            int base = 146 + 65 * i;
-            int hot = (U.prize_time && i == M.lamp) || (i == 3 && U.shock);
-            Color c = i == 3 ? PINK : i == 2 ? AMBER : i == 1 ? LILAC : ICE;
-            for (int j = -28; j <= 28; j++) {
-                int w = 58 - (j < 0 ? -j : j) / 2;
-                rect(65 - w, base + j, w * 2, 1, hot ? WHITE : c);
-                if (j > -26 && j < 26)
-                    rect(68 - w, base + j, w * 2 - 6, 1, mix(INK, c, hot ? 157 : 38));
-            }
-            big(65, base - 25, title[i], hot ? WHITE : c);
+            int y = 53 + 57 * i, hot = (U.prize_time && i == M.lamp) || (i == 3 && U.shock);
+            Color c = i == 3 ? 0xe859ff : 0xffac25;
+            plate(5, y, 149, 47, 14, hot ? WHITE : 0xccc8ea, 0x403a54);
+            plate(9, y + 4, 141, 38, 11, mix(c, WHITE, 110), c);
+            caption(32, y + 15, title[i], i == 3 ? WHITE : 0xfff6b2, 1, 32);
             if (M.pools[i] < 100000)
-                led(M.pools[i] < 10000 ? 35 : 27, base + 6, M.pools[i],
-                    M.pools[i] < 10000 ? 4 : 5, hot ? WHITE : on);
-            else
-                number(29, base + 6, M.pools[i], on);
-            for (int j = 0; j < 5; j++)
-                for (int d = -1; d <= 1; d += 2)
-                    oval(65 + d * (52 - (j > 2 ? j - 2 : 2 - j) * 5), base + (j - 2) * 10, 2, 2,
-                         j == (int)(G.frame / 6 % 5) ? WHITE : c);
-        }
-    } else
-        for (int i = 0; i < PARTY; i++) {
-            if (!(cpr_hud & (HUD_CARD0 << i)))
-                continue;
-            int id = P.team[i], a = PARTY_Y + CARD_H * i;
-            left_background(a, i == PARTY - 1 ? TICKET_Y : a + CARD_H);
-            rect(5, a, 119, 43, 0x1c2947);
-            if (id == HEROES) {
-                center(65, a + 14, i < cpr_limit_party() ? "空余站位" : "研究扩编", MUTED);
-                continue;
+                led(59, y + 12, M.pools[i], M.pools[i] < 10000 ? 4 : 5, hot ? WHITE : on);
+            else {
+                plate(49, y + 8, 85, 29, 6, 0x493943, 0x1a1224);
+                number(55, y + 15, M.pools[i], on);
             }
-            Hero *h = &P.hero[id];
-            rect(5, a, 3, 43, classes[id]);
-            portrait(25, a + 22, id);
-            coin(35, a + 35, 5, tokens[i % 3]);
-            label(44, a + 2, hero_names[id], WHITE);
-            bar(43, a + 20, 75, 6, h->hp, cpr_hp(id), U.hit[id] ? PINK : on);
-            if (h->shield)
-                bar(43, a + 18, 75, 3, h->shield, cpr_hp(id), ICE);
-            int k = number(45, a + 27, h->pay, AMBER);
-            number(label(k, a + 27, "/", MUTED), a + 27, cpr_wage(id), WHITE);
-            for (int j = 0; j < 3; j++)
-                rect(97 + 7 * j, a + 32, 5, 6, j < h->combo ? AMBER : STEEL);
-            if (h->shield)
-                spark(114, a + 10, 4, ICE);
+            if (M.pools[i] < 10000)
+                oval(136, y + 23, 4, 4, (int)(G.frame / 6 % 5) == i ? WHITE : 0x663846);
         }
+        return;
+    }
+    for (int i = 0; i < PARTY; i++) {
+        int id = P.team[i], y = PARTY_Y + i * CARD_H;
+        if (id == HEROES) {
+            plate(8, y + 7, 116, 32, 9, 0x935e40, 0x4a2e32);
+            center(66, y + 15, i < cpr_limit_party() ? "+ 空席" : "研究扩编", WHITE);
+            continue;
+        }
+        Hero *h = &P.hero[id];
+        Color rim = U.hit[id] ? 0xff5644 : quality[rarity[id]];
+        plate(18, y + 2, 114, 43, 10, 0xb87744, 0x713e2b);
+        line(48, y + 21, 125, y + 20, 1, 0xd88544);
+        label(51, y + 5, hero_names[id], h->hp ? WHITE : MUTED);
+        bar(42, y + 22, 91, 9, h->hp, cpr_hp(id), 0xfa3456);
+        if (h->shield)
+            bar(46, y + 32, 79, 5, h->shield, cpr_hp(id), ICE);
+        for (int k = 0; k < 3; k++)
+            rect(90 + 10 * k, y + 38, 8, 3, k < h->combo ? AMBER : 0x281727);
+        oval(25, y + 21, 21, 21, 0x3a1b26);
+        oval(25, y + 20, 20, 20, mix(rim, AMBER, 128));
+        oval(25, y + 21, 18, 18, 0x291c33);
+        portrait(25, y + 21, id);
+        if (!h->hp)
+            tint(10, y + 6, 31, 31, INK, 21);
+        int k = U.pulse[id], x = 57, wage = cpr_wage(id);
+        char pay[6];
+        int m = 0;
+        if (h->pay > 9)
+            pay[m++] = (char)('0' + h->pay / 10);
+        pay[m++] = (char)('0' + h->pay % 10);
+        pay[m++] = '/';
+        if (wage > 9)
+            pay[m++] = (char)('0' + wage / 10);
+        pay[m++] = (char)('0' + wage % 10);
+        pay[m] = 0;
+        int r = 4 + 9 * m / 2;
+        if (k)
+            oval(x, y + 39, r + 1 + k / 4, 12 + k / 8, mix(AMBER, WHITE, k * 10));
+        oval(x, y + 39, r, 12, k ? WHITE : 0xffcf60);
+        oval(x, y + 39, r - 2, 10, k ? 0xffcc23 : 0xb46611);
+        caption(x, y + 30, pay, k ? AMBER : WHITE, 1, 32);
+        if (k > 6)
+            spark(x + r - 1, y + 29, 3, WHITE);
+        oval(85, y + 39, 4, 4, tokens[i % 3]);
+    }
 }
 static void ticket_dispenser(void) {
-    Color on = 0x4dff9c;
-    left_background(TICKET_Y, CPR_H);
-    if (P.mode == ARCADE) {
-        center(64, 399, "BONUS SPIN", AMBER);
-        if (M.arcade_spins < 10000)
-            led(34, 425, M.arcade_spins, 4, on);
-        else
-            number(30, 425, M.arcade_spins, on);
+    if (P.mode == ARCADE)
         return;
-    }
-    box(6, TICKET_Y, 117, 95, 0x366172, 0x102931);
-    center(65, 384, "TICKET", on);
-    led(34, 405, M.issued, 4, on);
+    int y = TICKET_Y + 6;
+    plate(2, y, 133, 70, 11, 0xbf8050, 0x643742);
+    plate(6, y + 4, 125, 60, 8, 0xe6b369, 0x462332);
+    caption(44, y + 6, "TICKET", AMBER, 1, 32);
     for (int i = 0; i < 10; i++)
-        rect(11 + 11 * i, 436, 9, 7, i < M.ticket ? on : 0x21524a);
-    rect(20, 450, 90, 6, 0x030716);
-    if (U.paper) {
-        int h = cpr_limit(2 * (57 - U.paper), 2, 27);
-        int y = 451 + (U.paper < 14 ? 2 * (14 - U.paper) : 0);
-        rect(28, y, 74, h, WHITE);
-        for (int j = 0; j < 9; j++)
-            rect(30 + 8 * j, y + h - 2, 4, 1, PEACH);
-        if (h >= 16)
-            center(65, y + 1, "TICKET", 0x21524a);
-    }
+        rect(12 + i * 7, y + 22, 5, 4, i < M.ticket ? MINT : 0x84624f);
+    led(16, y + 33, M.issued, 4, 0x28ffb7);
+    plate(86, y + 27, 39, 20, 5, AMBER, 0x170e1c);
+    int h = U.paper ? cpr_limit(9 + (57 - U.paper) * 2, 10, 54) : 29;
+    rect(94, y + 37, 23, h, 0xffe3a4);
+    for (int j = 2; j < h; j += 5)
+        rect(97, y + 37 + j, 17, 2, 0xc17946);
+    for (int i = 0; i < 4; i++)
+        rect(96 + i * 6, y + 36 + h, 3, 2, 0xffe3a4);
+    stud(115, y + 14);
 }
 static void funds(void) {
-    rect(722, 0, 132, 108, 0x101931);
-    rect(722, 0, 3, 108, 0x4b5b88);
     if (P.mode == ARCADE) {
-        box(734, 9, 109, 86, ICE, M.camera ? 0x254693 : 0x2865b0);
-        rect(763, 26, 36, 25, WHITE);
-        oval(781, 38, 9, 9, 0x126496);
-        oval(781, 38, 4, 4, ICE);
-        for (int i = 0; i < 12; i++)
-            rect(801 + i, 36 - i, 1, 6 + 2*i, WHITE);
-        center(788, 66, M.camera ? "V 全景" : "V 特写", WHITE);
+        plate(768, 43, 81, 51, 12, 0xa3dcff, 0x2673e4);
+        oval(792, 68, 12, 12, WHITE);
+        oval(792, 68, 8, 8, 0x16306b);
+        oval(790, 66, 4, 4, ICE);
+        for (int j = 0; j < 7; j++)
+            rect(801 + j, 65 - j, 1, 6 + 2 * j, WHITE);
+        center(827, 60, M.camera ? "全景" : "特写", WHITE);
         return;
     }
-    const int v[] = {P.gold, P.gems, P.tickets, P.dust};
-    const char *name[] = {"金币", "宝石", "扭蛋", "星尘"};
-    for (int i = 0; i < 4; i++) {
-        int y = 10 + i * 23;
-        label(732, y, name[i], MUTED);
-        number(772, y, v[i], i == 0 ? AMBER : i == 1 ? LILAC : i == 2 ? MINT : ICE);
+    plate(646, 42, 203, 28, 9, 0xbf7548, 0x4a2b34);
+    coin(662, 56, 8, AMBER);
+    number(675, 48, P.gold, AMBER);
+    for (int i = -6; i <= 6; i++) {
+        int w = 7 - (i < 0 ? -i : i);
+        rect(759 - w, 56 + i, w, 1, WHITE);
+        rect(759, 56 + i, w, 1, LILAC);
     }
+    number(770, 48, P.gems, LILAC);
+}
+static void monster_face(int x, int y, int r, Color c, int type) {
+    oval(x, y + 2, r, r, 0x35152d);
+    oval(x, y, r, r, 0xd59263);
+    oval(x, y, r - 3, r - 3, 0x4b213b);
+    for (int d = -1; d <= 1; d += 2) {
+        line(x + d * r / 2, y - 5, x + d * r, y - r, 5, 0x8c5253);
+        line(x + d * r / 2, y - 5, x + d * r, y - r - 2, 2, WHITE);
+    }
+    oval(x, y, r - 6, r - 6, c);
+    oval(x - 2, y + 4, r - 8, r / 2, 0x321831);
+    for (int d = -1; d <= 1; d += 2) {
+        line(x - 2 + 3 * d, y + 3, x - 2 + d * (r / 2), y - 2, 3, 0xffe868);
+        line(x + d * 5, y + r / 2 - 1, x + d * 6, y + r / 2 + 2, 2, WHITE);
+    }
+    if (type % 3 == 1)
+        spark(x - 2, y - 9, 4, AMBER);
+    else
+        line(x - 6, y - r + 5, x - 2, y - 4, 4, mix(c, WHITE, 111));
 }
 static void right(void) {
-    rect(722, 108, 132, 200, 0x101931);
-    rect(722, 108, 3, 200, 0x4b5b88);
-    if (P.mode != ARCADE) {
-        int boss = cpr_boss();
+    if (P.mode == ARCADE)
+        return;
+    int boss = cpr_boss();
+    if (boss >= 0) {
         const char *tags[] = {"高甲", "狂暴", "夺金", "再生"};
-        for (int i = 0; i < MONSTERS; i++) {
-            if (i && boss >= 0)
-                break;
-            int y = 108 + i * 44;
-            rect(731, y, 116, 40, 0x31213a);
-            label(732, y + 3,
-                  boss >= 0 ? bosses[boss]
-                  : i == 0  ? "尖角兽"
-                  : i == 1  ? "炎魔"
-                            : "守卫",
-                  PINK);
-            if (boss >= 5)
-                label(814, y + 3, tags[boss - 5], AMBER);
-            if (boss < 0)
-                number(802, y + 3, B.hp[i], WHITE);
-            bar(736, y + 25, 106, 9, B.hp[i], B.max, PINK);
-            if (boss >= 0) {
-                number(737, 155, B.hp[0], WHITE);
-                number(label(737, 176, "/", MUTED), 176, B.max, MUTED);
-                center(789, 202,
-                       B.angry    ? "狂暴"
-                       : B.frost  ? "冰封"
-                       : B.poison ? "中毒"
-                       : B.burn   ? "灼烧"
-                                  : "首领",
-                       AMBER);
-            }
+        plate(639, 78, 209, 59, 12, 0xaf6149, 0x65202b);
+        monster_face(641, 106, 32,
+                     boss == 7   ? AMBER
+                     : boss == 5 ? MUTED
+                     : boss == 8 ? LILAC
+                                 : 0xd14749,
+                     boss);
+        label(678, 83, bosses[boss], WHITE);
+        label(798, 83,
+              B.angry     ? "狂暴"
+              : B.frost   ? "冰封"
+              : B.poison  ? "中毒"
+              : B.burn    ? "灼烧"
+              : boss >= 5 ? tags[boss - 5]
+                          : "首领",
+              AMBER);
+        bar(674, 101, 164, 18, B.hp[0], B.max, 0xcc183b);
+        if (B.max < 100000000) {
+            int x = number(680, 102, B.hp[0], WHITE);
+            number(label(x, 102, "/", MUTED), 102, B.max, WHITE);
+        } else {
+            char buf[13];
+            int x = label(680, 102, short_amount(buf, B.hp[0]), WHITE);
+            label(label(x, 102, "/", MUTED), 102, short_amount(buf, B.max), WHITE);
         }
-        center(789, 247, B.rest ? "休整中" : "敌方蓄力", MUTED);
-        bar(734, 268, 110, 6, B.charge, 300, PEACH);
-        if (M.combo_time) {
-            int x = number(745, 288, M.combo, AMBER);
-            label(x + 3, 288, "COMBO", AMBER);
-        }
+        bar(680, 122, 149, 6, B.charge, 300, PEACH);
     } else {
-        center(788, 116, "八路收集", ICE);
-        for (int i = 0; i < 8; i++) {
-            int x = 746 + (i % 2) * 57, y = 153 + i / 2 * 31;
-            oval(x, y, 13, 13, M.collection & (1 << i) ? AMBER : STEEL);
-            emblem(x, y, i);
-            number(x + 15, y - 8, M.lanes[i], WHITE);
+        for (int i = 0; i < MONSTERS; i++) {
+            int y = 91 + i * 79;
+            plate(740, y, 109, 46, 9, 0xa55246, 0x631f2c);
+            monster_face(741, y + 21, 20, (Color[]){0x8a46da, 0xfa5d32, 0x51dc8f}[i], i);
+            number(765, y + 4, B.hp[i], WHITE);
+            bar(761, y + 22, 79, 10, B.hp[i], B.max, 0xfb3354);
+            bar(765, y + 34, 68, 5, B.charge, 300, PEACH);
         }
-        center(788, 275, "集齐赢 ALL", MINT);
     }
 }
 static void inventory(void) {
-    rect(722, 308, 132, CPR_H - 308, 0x101931);
-    rect(722, 308, 3, CPR_H - 308, 0x4b5b88);
-    if (P.mode == ARCADE) {
-        center(788, 318, "点击台面投币", AMBER);
-        box(731, 356, 116, 30, STEEL, NAVY);
-        center(789, 363, M.muted ? "声音  关" : "声音  开", WHITE);
-        box(731, 398, 116, 56, STEEL, D.rail ? 0x188dbc : NAVY);
-        center(789, 417, "护栏 W", ICE);
-        bar(740, 442, 96, 5, 1200 - M.cooldown, 1200, ICE);
+    if (P.mode == ARCADE)
         return;
-    }
-    center(789, 315, "大奖蓄能", AMBER);
-    bar(734, 336, 110, 10, M.jp, 100, AMBER);
-    box(731, 356, 116, 30, STEEL, NAVY);
-    center(789, 363, M.muted ? "声音  关" : "声音  开", WHITE);
-    oval(760, 419, 23, 23, WHITE);
-    for (int i = 0; i < 22; i++) {
-        int a = (int)cpr_root(484 - i * i);
-        rect(760 - a, 419 - i, 2 * a + 1, 1, PINK);
-    }
-    rect(737, 417, 46, 5, INK);
-    oval(760, 419, 9, 9, INK);
-    oval(760, 419, 5, 5, WHITE);
-    box(796, 401, 44, 39, PEACH, 0x924031);
-    rect(807, 397, 22, 6, AMBER);
-    rect(799, 413, 38, 5, AMBER);
-    rect(813, 413, 10, 12, WHITE);
-    label(736, 451, "x", WHITE);
-    number(746, 451, cpr_limit(P.tickets, 0, 9999), AMBER);
-    center(819, 451, "背包", WHITE);
+    for (int i = 0; i < 2; i++)
+        plate(734 + i * 59, 414, 55, 59, 12, 0xf1c36a, 0x86512f);
+    oval(761, 436, 16, 16, 0xc9553b);
+    oval(761, 433, 15, 14, WHITE);
+    oval(756, 427, 6, 4, 0xffffff);
+    label(739, 452, "x", WHITE);
+    number(748, 452, cpr_limit(P.tickets, 0, 9999), AMBER);
+    plate(809, 420, 23, 16, 4, AMBER, 0x4f2733);
+    plate(801, 426, 39, 34, 6, 0xe29945, 0xa75329);
+    rect(803, 437, 35, 5, 0x572632);
+    rect(816, 435, 9, 12, AMBER);
+    rect(819, 438, 3, 6, WHITE);
+    if (U.new_gear)
+        oval(840, 422, 5, 5, PINK);
 }
 static void award_screen(int y) {
     static const char *titles[] = {"COIN", "TOWER", "JP1", "JP2", "JP3", "ALL", "CHASE", "DROP"};
-    rect(343, y - 48, 168, 97, 0x590e33);
-    for (int i = 0; i < 24; i++) {
-        int a = i * 15 + (int)(G.frame % 360);
-        line(427, y, 427 + (int)(80 * cpr_sine(a)), y + (int)(44 * cpr_sine(a + 90)), 4, 0xb52b39);
-    }
-    label(360, y - 38, "Award", WHITE);
-    center(472, y - 38, titles[M.award], AMBER);
-    number(label(365, y - 13, "Get  ", WHITE), y - 13, M.award_total, AMBER);
-    coin(377, y + 21, 9, AMBER);
-    digits(398, y + 5, M.payout_queue, M.payout_queue < 1000000 ? 2 : 1, WHITE);
+    for (int j = -54; j <= 54; j++)
+        for (int x = 0; x <= 88; x++) {
+            int v = j < 0 ? -j : j;
+            int t = x > v ? (8 * v / (x + 1)) : (8 * x / (v + 1));
+            Color c = t & 1 ? 0x8e1632 : 0x541525;
+            rect(427 + x, y + j, 1, 1, c);
+            if (x)
+                rect(427 - x, y + j, 1, 1, c);
+        }
+    caption(427, y - 52, titles[M.award], 0xffea9d, 2, 32);
+    char buf[12];
+    caption(427, y - 16, decimal(buf, M.award_total), AMBER, 2, 32);
+    coin(369, y + 34, 10, AMBER);
+    caption(438, y + 25, decimal(buf, M.payout_queue), WHITE, 1, 32);
 }
 static void mini_screen(int y) {
     if (M.game == CHASE) {
@@ -339,12 +363,12 @@ static void mini_screen(int y) {
     } else {
         for (int i = 0; i < 3; i++) {
             int x = 375 + 52*i;
-            box(x-22, y-46, 44, 73, M.ball_lane == i ? AMBER : STEEL, NAVY);
+            plate(x - 22, y - 51, 44, 77, 8, M.ball_lane == i ? AMBER : 0x9b543a, 0x542336);
             center(x, y-45, i == 0 ? "x1" : i == 1 ? "x2" : "x3", WHITE);
             oval(x-6, y-7, 4, 4, ICE);
             oval(x+6, y-7, 4, 4, ICE);
             if (M.ball_lane == i && M.balls < 5)
-                coin(x, y-27 + M.ball_y / 8, 6, AMBER);
+                coin(x, y - 24 + M.ball_y / 9, 6, AMBER);
         }
         number(label(394, y+29, "Get ", WHITE), y+29, M.get, AMBER);
     }
@@ -357,7 +381,11 @@ void cpr_reels(void) {
         oval(p.x, p.y, 13, 12, M.collection & (1 << i) ? AMBER : INK);
         emblem(p.x, p.y, i);
     }
-    int y = screen_at(vec(180, 14, 223)).y;
+    int y = screen_at(vec(180, 22, 221)).y;
+    if (M.arcade_spins && y > 91) {
+        char buf[12];
+        caption(427, y - 83, decimal(buf, M.arcade_spins), AMBER, 1, 32);
+    }
     if (y + 50 < VIEW_Y)
         return;
     if (!M.spinning && !M.line_time && (M.display_time || M.payout_queue)) {
@@ -369,114 +397,161 @@ void cpr_reels(void) {
         return;
     }
     for (int j = 0; j < 9; j++) {
-        int x = 427 + (j % 3 - 1) * 48, v = y + (j / 3 - 1) * 27 - 7;
-        box(x - 23, v - 13, 46, 26, M.spinning > 18 ? AMBER : 0x6e4266, 0x461d3b);
+        int x = 427 + (j % 3 - 1) * 48, v = y + (j / 3 - 1) * 27 - 14;
+        box(x - 23, v - 13, 46, 26, M.spinning > 18 ? AMBER : 0xb56832, 0x76251c);
         emblem(x, v, M.slots[j]);
     }
     for (int i = 0; i < 8; i++)
         if (M.lines & (1 << i)) {
             int x = i < 3 ? 379 : i < 6 ? 427 + (i - 4) * 48 : i == 6 ? 379 : 475;
-            int v = y - 34 + (i < 3 ? i * 27 : 0);
-            int u = i < 3 ? 475 : i < 6 ? x : 854 - x, w = i < 3 ? v : y + 20;
+            int v = y - 41 + (i < 3 ? i * 27 : 0);
+            int u = i < 3 ? 475 : i < 6 ? x : 854 - x, w = i < 3 ? v : y + 13;
             line(x, v, u, w, 4, 0xff9d14);
             line(x, v, u, w, 1, WHITE);
         }
     for (int i = 0; i < 8; i++) {
-        int x = 353 + i*20;
-        number(x, y+32, M.lanes[i], M.collection & (1 << i) ? AMBER : MUTED);
+        int x = 343 + i * 22;
+        int lit = M.collection & (1 << i);
+        Color c = (Color[]){AMBER, PEACH, PINK, MINT, WHITE, LILAC, 0xe88136, ICE}[i];
+        oval(x + 8, y + 34, 8, 6, lit ? AMBER : 0x231328);
+        oval(x + 8, y + 34, 6, 5, c);
+        if (i == 1 || i == 3)
+            rect(x + 6, y + 27, 5, 4, c);
+        if (i == 2 || i == 4)
+            for (int j = -1; j <= 1; j += 2)
+                rect(x + 7 + j * 2, y + 33, 2, 3, i == 2 ? WHITE : 0x82a4ff);
+        if (i == 5 || i == 7)
+            spark(x + 8, y + 34, 3, WHITE);
+        if (i == 0 || i == 6)
+            rect(x + 2, y + 34, 13, 2, i == 6 ? AMBER : WHITE);
+        char buf[12];
+        caption(x + 8, y + 40, decimal(buf, M.lanes[i]), M.collection & (1 << i) ? AMBER : WHITE, 1,
+                32);
     }
 }
 static void rewards(void) {
     if (P.mode == ARCADE)
         return;
-    rect(254, 430, 346, 50, 0x603627);
-    rect(254, 430, 346, 3, 0xd58845);
-    const char *labels[] = {"雷击", "震台", "鼓舞", "狂暴", "币雨"};
-    for (int i = 0; i < 5; i++) {
-        int x = 259 + i * 55, lit = i == M.spin_index && (M.spinning || U.flash_gate);
-        box(x, 434, 52, 44, lit ? WHITE : 0xd0894a, lit ? 0xae4929 : 0x412335);
-        char s[] = "B";
-        s[0] = "BONUS"[i];
-        center(x + 26, 436, s, lit ? WHITE : AMBER);
-        center(x + 26, 455, labels[i], WHITE);
+    for (int j = 0; j < 76; j++) {
+        int n = j / 5;
+        rect(242 + n, 404 + j, 340 - 2 * n, 1,
+             j < 4         ? 0xe5a257
+             : j % 11 == 3 ? 0x7e412f
+                           : 0x522535);
+        rect(246 + n, 408 + j, 332 - 2 * n, 1, j % 8 == 0 ? 0x884528 : 0x693030);
     }
-    led(547, 443, cpr_limit(M.spins + !!M.spinning, 0, 99), 2, 0x56ffac);
+    plate(349, 398, 122, 29, 10, 0xc47a35, 0x532335);
+    caption(410, 393, "BONUS", AMBER, 2, 32);
+    for (int i = 0; i < 5; i++) {
+        int x = 260 + 57 * i, lit = i == M.spin_index && (M.spinning || U.flash_gate);
+        Color c = (Color[]){0x5365d9, 0xa45527, 0x218e97, 0xa33457, 0xa26321}[i];
+        plate(x, 426, 56, 47, 5, lit ? WHITE : 0xe49b30, lit ? 0xef742e : c);
+        int u = x + 28;
+        oval(u, 440, 10, 10, mix(c, INK, 90));
+        if (i == 0 || i == 3) {
+            line(u + 3, 432, u - 4, 440, 3, WHITE);
+            line(u - 4, 440, u + 4, 440, 3, AMBER);
+            line(u + 4, 440, u - 3, 448, 3, WHITE);
+        } else if (i == 1) {
+            line(u - 6, 434, u + 6, 446, 3, WHITE);
+            line(u - 6, 446, u + 6, 434, 3, AMBER);
+        } else if (i == 2)
+            spark(u, 440, 7, MINT);
+        else
+            coin(u, 440, 8, AMBER);
+        center(u, 452, ((const char *[]){"雷击", "震台", "鼓舞", "狂暴", "币雨"})[i], WHITE);
+    }
+    for (int i = 0; i < 6; i++) {
+        int x = i < 3 ? 276 + 25 * i : 490 + 24 * (i - 3);
+        oval(x, 416, 5, 5, M.jp * 6 > 100 * i ? AMBER : 0x331724);
+        oval(x - 1, 414, 2, 2, M.jp * 6 > 100 * i ? WHITE : 0xac6542);
+    }
+    for (int j = 0; j < 47; j++) {
+        int dx = j / 7;
+        rect(553 - dx, 427 + j, 51, 1, 0xffb421);
+        if (j > 3 && j < 43)
+            rect(557 - dx, 427 + j, 43, 1, 0x753322);
+    }
+    led(561, 439, cpr_limit(M.spins + !!M.spinning, 0, 99), 2, 0x45ffc1);
+    stud(255, 414);
+    stud(570, 414);
+}
+static void impacts(void) {
+    // Coalesce simultaneous hits by victim and crit class. A six-person
+    // volley can never generate an unreadable stack of overlapping glyphs.
+    int amount[MONSTERS][2] = {{0}}, life[MONSTERS][2] = {{0}};
+    for (int j = 0; j < 24; j++) {
+        Effect f = U.fx[j];
+        if (!f.life)
+            continue;
+        int k = !!f.critical;
+        int *sum = &amount[f.target][k];
+        *sum += cpr_limit(f.amount, 0, 999999999 - *sum);
+        if (life[f.target][k] < f.life)
+            life[f.target][k] = f.life;
+    }
+    for (int i = 0; i < MONSTERS; i++)
+        for (int k = 0; k < 2; k++) {
+            int n = amount[i][k], t = life[i][k];
+            if (!t)
+                continue;
+            Screen p = cpr_target(i);
+            int boss = cpr_boss() >= 0;
+            int x = p.x + (k ? 22 : -31);
+            int y = p.y - (32 - t) / 2 - (k ? 35 : 26);
+            char buf[13];
+            const char *value = short_amount(buf, n);
+            if (boss) {
+                x = p.x + (k ? 29 : -32);
+                y = (k ? 148 : 157) - (32 - t) / 3;
+            } else {
+                // Four glyphs at 1x and 2x require 54 pixels between centres,
+                // plus both one-pixel outlines and a gap on the middle ledge.
+                int normal = cpr_limit(p.x - 31, 615, 625);
+                x = k ? cpr_limit(p.x + 22, normal + 57, 683) : normal;
+            }
+            caption(x, y, value, k ? 0xff7329 : 0xfffaff, k ? 2 : 1, cpr_limit(t * 4, 1, 32));
+        }
+    if (M.combo_time) {
+        char buf[12];
+        caption(579, 38, decimal(buf, M.combo), 0xffc335, M.combo < 1000 ? 2 : 1, 32);
+        caption(579, 65, "COMBO", AMBER, 1, 32);
+    }
 }
 void cpr_machine(void) {
-    if (P.mode != ARCADE && (M.trigger_lock || !M.loaded)) {
-        Screen lock = screen_at(vec(M.aim, 36, CPR_RELEASE - 55));
-        oval(lock.x, lock.y-4, 6, 7, PEACH);
-        oval(lock.x, lock.y-4, 3, 4, INK);
-        rect(lock.x-9, lock.y-3, 18, 13, PEACH);
-        rect(lock.x-1, lock.y, 3, 6, INK);
-        bar(lock.x-14, lock.y+12, 28, 4, 14-M.trigger_lock, 14, ICE);
+    if (U.tab)
+        return;
+    if (P.mode != ARCADE && (M.trigger_lock || M.loaded < MAG || P.gold < multipliers[M.multi])) {
+        int supply = !M.trigger_lock && M.loaded && P.gold >= multipliers[M.multi];
+        tint(404, 9, 46, 35, 0x36162a, 16);
+        if (supply) {
+            coin(427, 22, 10, AMBER);
+            spark(437, 14, 4, WHITE);
+        } else {
+            oval(427, 18, 8, 9, WHITE);
+            oval(427, 18, 5, 6, 0x633040);
+            plate(415, 17, 24, 16, 3, 0xffe1ac, PEACH);
+            rect(425, 21, 4, 7, 0x4b2332);
+        }
+        int duration = 14 - 2 * P.talent[NOZZLE] - P.cleared / 5;
+        bar(411, 38, 32, 4, M.trigger_lock ? duration - M.trigger_lock : M.reload,
+            M.trigger_lock ? duration : 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE], ICE);
     }
     Screen g = screen_at(vec(cpr_gate(&D), 32, CPR_GATE_Z));
-    Color gate = U.flash_gate ? WHITE : AMBER;
-    center(g.x + 1, g.y - 15, "BONUS", INK);
-    center(g.x, g.y - 16, "BONUS", gate);
-    center(g.x + 1, g.y - 2, "SPIN", INK);
-    center(g.x, g.y - 3, "SPIN", MINT);
-    if (U.clang) {
-        Screen q = screen_at(vec(U.cx, 42, U.cz));
-        int x = cpr_limit(q.x + 24, 309, 546), y = q.y - 38 + U.clang;
-        y = cpr_limit(y, VIEW_Y, 380);
-        center(x + 1, y + 2, "Clang!", INK);
-        center(x, y, "Clang!", WHITE);
-    }
+    caption(g.x, g.y - 16, "BONUS", U.flash_gate ? WHITE : AMBER, 1, 32);
+    caption(g.x, g.y - 3, "SPIN", WHITE, 1, 32);
     if (P.mode != ARCADE) {
-        int displayed = 0;
-        for (int j = 0; j < 24 && displayed < 4; j++) {
-            Effect f = U.fx[(U.next + 24 - j) % 24];
-            if (!f.life || f.life > 19)
-                continue;
-            int x = 564 + (displayed % 2) * 75, y = 53 + displayed / 2 * 22;
-            rect(x - 2, y - 1, 72, 18, 0x21203d);
-            if (f.critical)
-                x = label(x, y, f.amount < 1000000 ? "暴击" : "!", PINK);
-            else if (f.ultimate)
-                x = label(x, y, f.amount < 1000000 ? "绝技" : "*", ICE);
-            if (f.amount >= 1000) {
-                x = number(x, y, f.amount / 1000, AMBER);
-                if (f.amount < 10000)
-                    x = number(label(x, y, ".", AMBER), y, f.amount / 100 % 10, AMBER);
-                label(x, y, "K", AMBER);
-            } else
-                number(x, y, f.amount, WHITE);
-            displayed++;
-        }
-        for (int i = 0; i < CPR_MAX; i++)
-            if (U.flights[i].life) {
-                int j = U.flights[i].life, slot = cpr_in_team(U.flights[i].id[0]);
-                if (slot >= 0) {
-                    int x = 126 + (96 + U.flights[i].x) * j / 28;
-                    int y = 117 + slot * CARD_H;
-                    y += (413 - y) * j / 28 - (28 - j) * j / 4;
-#ifdef CPR_BOARD_G32S107
-                    /* Repaint only the opaque cards intersected by this spark. */
-                    if (x - 4 < 132)
-                        cpr_hud |= cpr_card_at(y - 4) | cpr_card_at(y + 4);
-#endif
-                    spark(x, y, 4, AMBER);
-                }
-            }
-        if (M.wheel) {
-            box(365, 222, 124, 24, AMBER, INK);
-            center(427, 226, prizes[wheel_slot()], AMBER);
+        impacts();
+        if (M.wheel && (!U.banner || U.notice == prizes[WHEEL])) {
+            plate(677, 371, 158, 29, 10, AMBER, 0x541e32);
+            center(756, 377, prizes[wheel_slot()], WHITE);
         }
     }
-    if (cpr_hud & HUD_MAG)
-        magazine();
-    if (cpr_hud & HUD_PARTY)
-        left();
-    if (cpr_hud & HUD_TICKET)
-        ticket_dispenser();
-    if (cpr_hud & HUD_FUNDS)
-        funds();
-    if (cpr_hud & HUD_STATUS)
-        right();
-    if (cpr_hud & HUD_BAG)
-        inventory();
-    if (cpr_hud & HUD_REWARDS)
-        rewards();
+    magazine();
+    left();
+    ticket_dispenser();
+    funds();
+    right();
+    inventory();
+    rewards();
 }

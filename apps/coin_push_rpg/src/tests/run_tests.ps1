@@ -119,8 +119,17 @@ void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
         if ($LASTEXITCODE) { throw 'RV32 board compilation with mock SDK failed' }
         Write-Host '[PASS] RV32 board objects with mock SDK and graphics565 headers'
         $objects = (Get-ChildItem -Filter '*.o').FullName
-        & llvm-size --totals @objects | Select-Object -Last 1
-        if ($LASTEXITCODE) { throw 'RV32 board object size check failed' }
+        $sizes = (& llvm-size --totals @objects | Select-Object -Last 1).Trim() -split '\s+'
+        if ($LASTEXITCODE -or $sizes[-1] -ne '(TOTALS)') { throw 'RV32 board object size check failed' }
+        # Static terrain and the die atlas are already in BSS. Also reserve
+        # the configured heap and three physical RGB565 swapchain surfaces.
+        $config = Get-Content -LiteralPath "$app/g32s107_evb_cpr_defconfig" -Raw
+        if ($config -notmatch 'CONFIG_G32S10_V1_MEM_SIZE=0x2000000\b' -or
+            $config -notmatch 'CONFIG_OS_FREERTOS_TOTAL_HEAP_SIZE=(\d+)') { throw 'APS256 config missing' }
+        $heap = [long]$Matches[1]
+        $used = [long]$sizes[0] + [long]$sizes[1] + [long]$sizes[2] + $heap + 3 * 480 * 854 * 2
+        if ($used -ge 32MB) { throw "APS256 overflow ($used bytes)" }
+        Write-Host "[PASS] RV32 text=$($sizes[0]) data=$($sizes[1]) bss=$($sizes[2]) with heap and display pages=$used/33554432 bytes (before SDK link)"
     } finally { Pop-Location }
 } finally {
     if (Test-Path -LiteralPath $temp) {

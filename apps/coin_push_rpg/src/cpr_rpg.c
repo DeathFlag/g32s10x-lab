@@ -281,10 +281,8 @@ void cpr_mode(int mode, int index) {
     cpr.ui.banner = 0;
     for (int i = 0; i < 24; i++)
         cpr.ui.fx[i].life = 0;
-    for (int i = 0; i < CPR_MAX; i++)
-        cpr.ui.flights[i].life = 0;
     for (int i = 0; i < HEROES; i++)
-        cpr.ui.hit[i] = cpr.ui.heal[i] = 0;
+        cpr.ui.hit[i] = cpr.ui.heal[i] = cpr.ui.pulse[i] = 0;
     for (int i = 0; i < MONSTERS; i++)
         cpr.ui.enemy_hit[i] = 0;
     cpr.ui.flashing = 0;
@@ -295,17 +293,29 @@ static int first(void) {
             return i;
     return -1;
 }
-static void damage(int i, int amount) {
-    if (i >= 0 && B.hp[i] > 0) {
-        B.hp[i] = cpr_limit(B.hp[i] - amount, 0, B.max);
-        cpr.ui.enemy_hit[i] = 4;
-    }
+// HEROES as source denotes a local environmental hit (storm, burn or poison).
+static void damage(int target, int dmg, int id, int crit, int ult) {
+    if (target < 0 || B.hp[target] <= 0)
+        return;
+    B.hp[target] = cpr_limit(B.hp[target] - dmg, 0, B.max);
+    cpr.ui.enemy_hit[target] = 4;
+    cpr.ui.next = (cpr.ui.next + 1) % 24;
+    // Keep each live member of a volley distinct, even on a ring wrap.
+    unsigned used = 0;
+    for (int i = 0; i < 24; i++)
+        if (i != cpr.ui.next && cpr.ui.fx[i].life)
+            used |= 1u << cpr.ui.fx[i].cell;
+    int cell = id == HEROES ? PARTY + target : cpr_in_team(id);
+    while (used & (1u << cell))
+        cell = (cell + 1) % 24;
+    cpr.ui.fx[cpr.ui.next] = (Effect){id, target, dmg, 32, crit, ult, cell};
 }
 void cpr_clear_wave(void) {
     if (P.mode == ARCADE || B.rest)
         return;
     for (int i = 0; i < MONSTERS; i++)
-        damage(i, cpr_boss() < 0 ? B.max : B.max / (P.mode == CHALLENGE ? 10 : 4) + 1);
+        damage(i, cpr_boss() < 0 ? B.max : B.max / (P.mode == CHALLENGE ? 10 : 4) + 1, HEROES, 0,
+               0);
 }
 static void shield(int id, int amount) {
     Hero *h = P.hero + id;
@@ -384,28 +394,17 @@ static void attack(int id, int target) {
     }
     if (boss == 5)
         dmg = dmg / (id == 1 ? 3 : 8) + 1;
-    damage(target, dmg);
+    damage(target, dmg, id, crit, ult);
     if (id == 3 || (ult && id == 11))
         for (int j = 0; j < MONSTERS; j++)
             if (j != target)
-                damage(j, dmg);
-    cpr.ui.next = (cpr.ui.next + 1) % 24;
-    // Reserve the caption through impact and fade. Expiration of an older hit
-    // must not move a still-visible number to a different row.
-    unsigned used = 0;
-    for (int i = 0; i < 24; i++)
-        if (i != cpr.ui.next && cpr.ui.fx[i].life)
-            used |= 1u << cpr.ui.fx[i].cell;
-    int cell = cpr_in_team(id);
-    while (used & (1u << cell))
-        cell = (cell + 1) % 24;
-    cpr.ui.fx[cpr.ui.next] = (Effect){id, target, dmg, 32, crit, ult, cell};
+                damage(j, dmg, id, crit, ult);
     cpr.ui.sound |= S_HIT | (crit ? S_CRIT : 0);
 }
-static void payroll(int amount, int x, int material) {
+static void payroll(int amount, int material) {
     if (P.mode == ARCADE || B.rest || first() < 0)
         return;
-    int recipients[PARTY], count = 0;
+    int count = 0;
     for (int i = 0; i < cpr_limit_party(); i++) {
         int id = P.team[i];
         if (id == HEROES)
@@ -417,7 +416,8 @@ static void payroll(int amount, int x, int material) {
         // fall back to paying the surviving party.
         if (material >= 0 && i % 3 != material)
             continue;
-        recipients[count++] = id;
+        ++count;
+        cpr.ui.pulse[id] = 18;
         int wage = cpr_wage(id);
         h->pay = cpr_limit(h->pay + (amount + P.town[3]) * (cpr.m.rage ? 2 : 1), 0, wage * 3);
         while (h->pay >= wage && first() >= 0) {
@@ -425,25 +425,17 @@ static void payroll(int amount, int x, int material) {
             attack(id, first());
         }
     }
-    if (!count && material >= 0) {
-        payroll(amount, x, -1);
-        return;
-    }
-    if (count) {
-        Interface *ui = &cpr.ui;
-        int n = ui->flight;
-        ui->flight = (n + 1) % CPR_MAX;
-        ui->flights[n].x = x;
-        ui->flights[n].life = 28;
-        ui->flights[n].id[0] = recipients[ui->recipient % count];
-        ui->flights[n].id[1] = count > 1 ? recipients[(ui->recipient + 1) % count] : HEROES;
-        ui->recipient = (ui->recipient + 1) % count;
-    }
+    if (!count && material >= 0)
+        payroll(amount, -1);
 }
 
-void cpr_pay(int amount, int x) { payroll(amount, x, -1); }
+void cpr_pay(int amount, int x) {
+    (void)x;
+    payroll(amount, -1);
+}
 void cpr_pay_material(int kind, int tier, int x) {
-    payroll(tier, x, kind <= GOLD ? kind : -1);
+    (void)x;
+    payroll(tier, kind <= GOLD ? kind : -1);
 }
 
 static void victory(void) {
@@ -497,9 +489,9 @@ void cpr_battle(void) {
     if (cpr.frame % 30 == 0) {
         if (B.burn)
             for (int i = 0; i < MONSTERS; i++)
-                damage(i, 10 + T[MIGHT] * 4);
+                damage(i, 10 + T[MIGHT] * 4, HEROES, 0, 0);
         if (B.poison)
-            damage(first(), (B.max / 800 + 1) * B.poison);
+            damage(first(), (B.max / 800 + 1) * B.poison, HEROES, 0, 0);
     }
     if (!cpr_enemy_count()) {
         victory();

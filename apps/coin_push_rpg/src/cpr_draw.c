@@ -106,25 +106,25 @@ void shade(int y, int h) {
             const Pixel8 bias = {tint, tint, tint, tint, tint, tint, tint, tint};
             for (; n >= 8; n -= 8, p += 8) {
                 Pixel8 *v = (Pixel8 *)p;
-                *v = ((*v >> 3) & 0x18e3) + bias;
+                *v = ((*v >> 1) & 0x7bef) + bias;
             }
         }
 #endif
 #if defined(__GNUC__) || defined(__clang__)
         if (n && ((uintptr_t)p & 2u)) {
-            *p = ((*p >> 3) & 0x18e3) + tint;
+            *p = ((*p >> 1) & 0x7bef) + tint;
             ++p;
             --n;
         }
         for (; n >= 2; n -= 2, p += 2) {
             uint32_t v;
             __builtin_memcpy(&v, __builtin_assume_aligned(p, 4), 4);
-            v = ((v >> 3) & 0x18e318e3u) + tint * 0x10001u;
+            v = ((v >> 1) & 0x7bef7befu) + tint * 0x10001u;
             __builtin_memcpy(__builtin_assume_aligned(p, 4), &v, 4);
         }
 #endif
         for (int i = 0; i < n; ++i)
-            p[i] = ((p[i] >> 3) & 0x18e3) + tint;
+            p[i] = ((p[i] >> 1) & 0x7bef) + tint;
     }
 }
 void grad(int x, int y, int w, int h, Color a, Color b) {
@@ -202,6 +202,45 @@ void oval(int x, int y, int w, int h, Color c) {
         if (i)
             rect(x - r, y + i, r * 2 + 1, 1, c);
     }
+}
+// A brushed bevel with a cast bottom edge and clipped corners.
+void plate(int x, int y, int w, int h, int cut, Color edge, Color face) {
+    for (int j = 0; j < h; j++) {
+        int d = j < h / 2 ? j : h - 1 - j;
+        int n = d < cut ? cut - d : 0;
+        Color c = j == 0 ? mix(edge, WHITE, 145) : j < h / 2 ? edge : mix(edge, 0x260f1a, 85);
+        rect(x + n, y + j + 3, w - 2 * n, 1, 0x21152b);
+        rect(x + n, y + j, w - 2 * n, 1, c);
+        if (d < 3)
+            continue;
+        int u = n + (n ? 2 : 3);
+        Color f = j == 3 ? mix(face, WHITE, 126) : mix(face, 0x180d23, 100 * j / h);
+        rect(x + u, y + j, w - 2 * u, 1, f);
+        if (j == h - 4)
+            rect(x + u, y + j, w - 2 * u, 1, mix(face, INK, 151));
+    }
+}
+void stud(int x, int y) {
+    oval(x, y + 1, 3, 3, 0x401523);
+    oval(x, y, 3, 3, 0xd99140);
+    rect(x - 2, y - 2, 3, 2, 0xffefad);
+}
+void tint(int x, int y, int w, int h, Color c, int opacity) {
+    int end = cpr_limit(x + w, 0, CPR_W), bottom = cpr_limit(y + h, 0, CPR_H);
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    uint32_t v = rgb(c);
+    v = (v | (v << 16)) & 0x07e0f81fu;
+    for (int j = y; j < bottom; j++)
+        for (int i = x; i < end; i++) {
+            uint16_t *px = fb + j * pitch + i;
+            uint32_t a = *px;
+            a = (a | (a << 16)) & 0x07e0f81fu;
+            uint32_t val = (a + (((v - a) * opacity) >> 5)) & 0x07e0f81fu;
+            *px = (uint16_t)(val | val >> 16);
+        }
 }
 void box(int x, int y, int w, int h, Color edge, Color face) {
     rect(x + 4, y, w - 8, h, edge);
@@ -294,7 +333,7 @@ void big(int x, int y, const char *s, Color c) {
     text(x + 2, y + 3, s, INK, 2, 1);
     text(x, y, s, c, 2, 1);
 }
-static const char *decimal(char buf[12], int n) {
+const char *decimal(char buf[12], int n) {
     int i = 11;
     buf[i] = 0;
     do {
@@ -313,6 +352,38 @@ void digits(int x, int y, int n, int scale, Color c) {
     text(x + 2, y + 2, p, INK, scale, 1);
     text(x, y, p, c, scale, 1);
 }
+// ASCII combat captions. Dilate each row by one pixel before painting
+// the face so adjacent strokes don't knock out each other's outlines.
+void caption(int x, int y, const char *s, Color color, int scale, int alpha) {
+    int width = 0;
+    for (const char *p = s; *p; p++)
+        width += 9 * scale;
+    x -= width / 2;
+    for (int pass = 0; pass < 2; pass++) {
+        int border = 1 - pass;
+        for (int i = 0; s[i]; i++) {
+            const Glyph *g = &cpr_font[(unsigned char)s[i] - 32];
+            for (int j = 0; j < 16; j++) {
+                unsigned bits = g->rows[j];
+                while (bits) {
+                    int k = 0;
+                    while (!(bits & (0x8000u >> k)))
+                        k++;
+                    int end = k;
+                    while (bits & (0x8000u >> end))
+                        bits &= ~(0x8000u >> end++);
+                    int u = x + (9 * i + k) * scale - border, v = y + j * scale - border;
+                    int w = (end - k) * scale + 2 * border, h = scale + 2 * border;
+                    Color c = pass ? color : 0x220f25;
+                    if (alpha >= 32)
+                        rect(u, v, w, h, c);
+                    else
+                        tint(u, v, w, h, c, alpha);
+                }
+            }
+        }
+    }
+}
 void cpr_surface(uint16_t *pixels, int stride) {
     fb = pixels;
     pitch = stride;
@@ -322,10 +393,21 @@ void cpr_capture_terrain(uint16_t *out, const uint16_t *in, int stride) {
         copy_pixels(out + y * VIEW_W, in + (VIEW_Y + y) * stride + VIEW_X, VIEW_W);
 }
 void cpr_restore(uint16_t *out, const uint16_t *in, int stride, int narrow) {
-    int x = narrow ? MACHINE_LEFT : 132;
-    int width = narrow ? MACHINE_RIGHT - MACHINE_LEFT : 590;
-    for (int y = 0; y < (P.mode == ARCADE ? VIEW_H : 430 - VIEW_Y); ++y)
-        copy_pixels(out + (VIEW_Y + y) * stride + x, in + y * VIEW_W + (x - VIEW_X), width);
+    int x = narrow ? MACHINE_LEFT : VIEW_X;
+    int width = narrow ? MACHINE_RIGHT - MACHINE_LEFT : VIEW_W;
+    for (int y = 0; y < VIEW_H; ++y) {
+        uint16_t *dst = out + y * stride;
+        const uint16_t *src = in + y * VIEW_W;
+        copy_pixels(dst + x, src + x, width);
+#ifdef CPR_BOARD_G32S107
+        if (narrow) {
+            if ((y < 48 && (cpr_hud & HUD_MAG)) || (y >= 48 && y < 294 && (cpr_hud & HUD_PARTY)))
+                copy_pixels(dst, src, MACHINE_LEFT);
+            if ((y < 104 && (cpr_hud & (HUD_TOP | HUD_FUNDS))) || (y >= 384 && (cpr_hud & HUD_BAG)))
+                copy_pixels(dst + MACHINE_RIGHT, src + MACHINE_RIGHT, VIEW_W - MACHINE_RIGHT);
+        }
+#endif
+    }
 }
 void cpr_restore_depth(uint16_t *out, const uint16_t *in, int narrow) {
     if (!narrow) {
@@ -341,17 +423,17 @@ void cpr_restore_depth(uint16_t *out, const uint16_t *in, int narrow) {
 unsigned cpr_hud = HUD_ALL;
 static const uint16_t *retained;
 
-/* Cache the displayed width of the three 47-pixel control bars. Timers
- * advance every tick, but their 45 interior pixels change much less often. */
+/* Cache the displayed width of the three 33-pixel control bars. Timers
+ * advance every tick, but their 31 interior pixels change much less often. */
 static int control_pixels(int value, int total) {
-    return 45 * cpr_limit(value, 0, total) / total;
+    return 31 * cpr_limit(value, 0, total) / total;
 }
 
 /* Compare exact display inputs, keeping independently animated regions separate. */
 static unsigned hud_changes(void) {
-    static int old_mag[8 + MAG], old_cards[PARTY][8], old_status[14], old_funds[6];
+    static int old_mag[8 + MAG], old_cards[PARTY][9], old_status[14], old_funds[6];
     static int old_lamps[8], old_ticket[5];
-    static int old_bag[6], old_top[5], old_bottom[6], old_rewards[3];
+    static int old_bag[6], old_top[6], old_bottom[6], old_rewards[3];
     int mag[8 + MAG] = {P.mode, P.stage, P.floor, cpr_boss(), P.mode == ARCADE ? M.bank : 0,
                         M.loaded, M.reload, 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE]};
     for (int i = 0; i < M.loaded; ++i)
@@ -372,7 +454,7 @@ static unsigned hud_changes(void) {
         int limit = cpr_limit_party();
         for (int i = 0; i < PARTY; ++i) {
             int id = P.team[i];
-            int card[8] = {id, i < limit};
+            int card[9] = {id, i < limit};
             if (id != HEROES) {
                 Hero *h = &P.hero[id];
                 card[1] = h->hp;
@@ -382,6 +464,7 @@ static unsigned hud_changes(void) {
                 card[5] = !!U.hit[id];
                 card[6] = cpr_hp(id);
                 card[7] = cpr_wage(id);
+                card[8] = U.pulse[id];
             }
             if (__builtin_memcmp(old_cards[i], card, sizeof card)) {
                 __builtin_memcpy(old_cards[i], card, sizeof card);
@@ -406,7 +489,7 @@ static unsigned hud_changes(void) {
     }
     int bag[6] = {M.jp, M.muted, P.tickets, P.mode, P.mode == ARCADE && D.rail,
                   P.mode == ARCADE ? M.cooldown : 0};
-    int top[5] = {M.automatic, M.swing, M.fast, (int)cpr_hints(), U.new_gear};
+    int top[6] = {M.automatic, M.swing, M.fast, (int)cpr_hints(), U.new_gear, M.muted};
     int quake = 540 - 90 * P.talent[QUAKE];
     int rail = U.rail_total ? U.rail_total : 480 + 120 * P.talent[RAIL];
     int bottom[6] = {M.multi, !!U.shake, !!D.rail, control_pixels(quake - M.quake, quake),
@@ -437,7 +520,7 @@ static unsigned hud_changes(void) {
 
 unsigned cpr_render_cached(uint16_t *pixels) {
     unsigned changes = hud_changes();
-    bool overlay = U.paused || U.tab;
+    bool overlay = U.paused || U.tab || (P.mode == ARCADE && U.banner);
     cpr_hud = retained == pixels && !overlay ? changes : HUD_ALL;
     retained = overlay ? NULL : pixels;
     cpr_scene(pixels, CPR_LAND_STRIDE);

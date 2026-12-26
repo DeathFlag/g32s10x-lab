@@ -563,10 +563,9 @@ static void tick_once(void) {
     for (int i = 0; i < 24; i++)
         if (U.fx[i].life)
             U.fx[i].life--;
-    for (int i = 0; i < CPR_MAX; i++)
-        if (U.flights[i].life)
-            U.flights[i].life--;
     for (int i = 0; i < HEROES; i++) {
+        if (U.pulse[i])
+            --U.pulse[i];
         if (U.hit[i])
             U.hit[i]--;
         if (U.heal[i])

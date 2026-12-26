@@ -81,6 +81,11 @@ static void payroll(void) {
     CHECK(P.hero[0].shield > 0);
     CHECK(B.burn > 0);
     CHECK(B.hp[2] < hp);
+    int victims = 0;
+    for (int k = 0; k < 24; k++)
+        if (U.fx[k].life)
+            victims |= 1 << U.fx[k].target;
+    CHECK(victims == 7);
     CHECK(!M.spinning && M.ticket == 3);
     for (int id = 0; id < HEROES; id++) {
         funded();
@@ -433,6 +438,10 @@ static void modes(void) {
 static uint16_t fb[CPR_H][CPR_W + 2];
 static void controls(void) {
     cpr_game_init(24);
+    CHECK(VIEW_X == 0 && VIEW_Y == 0 && VIEW_W == 854 && VIEW_H == 480);
+    CHECK(cpr_drop_zone(427, 0) && cpr_drop_zone(427, 395));
+    CHECK(!cpr_drop_zone(427, 448) && !cpr_drop_zone(40, 198));
+    CHECK(!cpr_drop_zone(820, 20) && !cpr_drop_zone(710, 280));
     int first = M.ammo[0], next = M.ammo[1], base = D.count;
     cpr_game_key('b');
     cpr_game_touch(DOWN, 300, 140);
@@ -450,11 +459,11 @@ static void controls(void) {
     int before = P.gold;
     tap(154, 451);
     CHECK(P.gold == before - 3);
-    tap(170, 20);
+    tap(590, 20);
     CHECK(M.automatic);
-    tap(265, 20);
+    tap(663, 20);
     CHECK(M.swing);
-    tap(354, 20);
+    tap(735, 20);
     CHECK(M.fast);
     unsigned f = G.frame;
     advance(2);
@@ -463,17 +472,23 @@ static void controls(void) {
     tap(630, 450);
     tap(690, 453);
     CHECK(M.quake && M.cooldown);
-    tap(783, 369);
+    tap(786, 20);
+    CHECK(U.tab == 1);
+    tap(684, 24);
+    tap(685, 81);
     CHECK(M.muted);
-    tap(704, 20);
+    tap(834, 20);
     f = G.frame;
     advance(20);
     CHECK(G.frame == f);
-    tap(704, 20);
+    tap(834, 20);
     advance(1);
     CHECK(G.frame == f + 1);
+    tap(786, 20);
+    CHECK(U.tab == 1);
+    tap(324, 24);
     for (int i = 0; i < 5; i++) {
-        tap(412 + 58 * i, 20);
+        tap(236 + 88 * i, 20);
         int phase = D.phase, charge = B.charge;
         advance(10);
         CHECK(U.tab == i + 1 && D.phase != phase && B.charge != charge);
@@ -486,22 +501,22 @@ static void controls(void) {
     CHECK(U.target == 3);
     tap(550, 120);
     CHECK(P.mode == CHALLENGE && P.challenge == 3);
-    tap(410, 16);
+    tap(782, 16);
     tap(283, 131);
     CHECK(U.selected == 1);
     tap(229, 310);
     CHECK(P.hero[1].star);
     tap(184, 370);
     CHECK(P.team[0] == 1);
-    tap(470, 20);
+    tap(324, 20);
     tap(317, 372);
     CHECK(U.page == 1);
     tap(480, 372);
     CHECK(P.recycle == 1);
-    tap(524, 15);
+    tap(412, 15);
     tap(247, 179);
     CHECK(P.talent[AUTO]);
-    tap(585, 18);
+    tap(500, 18);
     tap(247, 169);
     CHECK(P.town[0]);
     tap(688, 80);
@@ -903,7 +918,11 @@ static void save_in_chute(void) {
     int edge = screen_at(vec(CPR_WIDTH, CPR_EDGE, 0)).x;
     CHECK(screen_at(vec(180, CPR_WALL_Y, CPR_RELEASE)).y <= 45);
     int shelf = screen_at(vec(180, CPR_WALL_Y, CPR_SHELF)).y;
-    CHECK(shelf >= 290 && shelf <= 310);
+    CHECK(shelf >= 310 && shelf <= 320);
+    CHECK(cpr_drop_zone(427, 0) && cpr_drop_zone(427, 479));
+    CHECK(!cpr_drop_zone(55, 192) && !cpr_drop_zone(788, 48) && !cpr_drop_zone(800, 422));
+    int lip = screen_at(vec(180, CPR_EDGE, 0)).y;
+    CHECK(lip >= 465 && lip < CPR_H);
     tap(788, 48);
     advance(1);
     CHECK(D.fallen == 1 && D.leaked == 2 && M.bank == 832 && (U.sound & S_WIN));
@@ -923,6 +942,7 @@ static void save_in_chute(void) {
     CHECK(!D.count && M.bank == 832 && M.view == 24);
     paint();
     CHECK(screen_at(vec(CPR_WIDTH, CPR_EDGE, 0)).x > between);
+    CHECK(!cpr_drop_zone(151, 249) && cpr_drop_zone(192, 249));
     cpr_game_key('v');
     advance(24);
     CHECK(!M.camera && !M.view && !D.count);
@@ -967,11 +987,15 @@ static void frames(void) {
         memset(fb, 0, sizeof fb);
         paint();
         int bakes = cpr_bakes;
-        CHECK(cpr_triangles >= 1800 && cpr_triangles <= 4500 && !cpr_errors);
+        // Each instanced coin reuses at least the 12-triangle face fan.
+        // Keep the original cap on newly submitted geometry per steady frame.
+        CHECK(cpr_instances >= 130 && cpr_triangles + 12 * cpr_instances >= 1800 &&
+              cpr_triangles <= 4500 && !cpr_errors);
         memcpy(prior, fb, sizeof fb);
         memset(fb, 0xff, sizeof fb);
         paint();
         CHECK(!changed(0, 0, CPR_W, CPR_H) && cpr_bakes == bakes);
+        CHECK(cpr_die_triangles == 0);
         CHECK(fb[479][854] == 0xffff);
         advance(10);
         paint();
@@ -1041,7 +1065,7 @@ static void feedback(void) {
     P.gold = 0;
     cpr_drop(4);
     CHECK(U.new_gear && cpr_hints() == 2);
-    tap(472, 19);
+    tap(822, 440);
     CHECK(!U.new_gear);
     CHECK(cpr_equip(0, 0));
     CHECK(!cpr_hints());
@@ -1064,17 +1088,17 @@ static void feedback(void) {
     M.cooldown /= 2;
     D.rail /= 2;
     paint();
-    CHECK(changed(607, 468, 47, 5) > 50);
-    CHECK(changed(668, 437, 47, 5) > 50);
-    CHECK(changed(668, 468, 47, 5) > 50);
+    CHECK(changed(614, 462, 33, 5) >= 45);
+    CHECK(changed(671, 436, 33, 5) >= 45);
+    CHECK(changed(671, 462, 33, 5) >= 45);
     U.sound = 0;
     for (int k = 0; k < 4; k++) {
         cpr_collect(k, 1, 180, 1);
         CHECK(U.sound & (S_COIN << k));
         CHECK(U.sound / S_COUNT == k + 1);
     }
-    CHECK(U.flights[0].life == 28 && U.flights[0].x == 180);
-    CHECK(U.flights[0].id[0] == 0 && U.flights[0].id[1] == HEROES);
+    CHECK(U.pulse[0] == 18 && U.pulse[3] == 18 && U.pulse[2] == 18);
+    CHECK(!U.pulse[4]);
     advance(1);
     CHECK(U.sound & S_REEL);
     cpr_game_init(212);
@@ -1119,6 +1143,40 @@ static void labels_and_hits(void) {
     }
     paint();
     CHECK(!cpr_errors && cpr_triangles < 4500);
+    // With identical cabinet state every attack phase must leave the
+    // central playfield untouched, including a simultaneous six-hero ult.
+    for (int group = 0; group < 2; ++group) {
+        if (group) {
+            cpr_mode(ADVENTURE, 0);
+            for (int i = 0; i < PARTY; i++) {
+                CHECK(cpr_recruit(i + PARTY));
+                CHECK(cpr_swap(i + PARTY, i));
+            }
+        }
+        U.lightning = 23;
+        for (int i = 0; i < 24; i++)
+            U.fx[i].life = 0;
+        paint();
+        memcpy(prior, fb, sizeof fb);
+        for (int t = 32; t >= 1; --t) {
+            for (int i = 0; i < PARTY; i++)
+                U.fx[i] = (Effect){P.team[i], group ? i / 2 : 0, 9876, t, i % 2, 1, i};
+            paint();
+            CHECK(!changed(280, 0, 266, 394));
+        }
+        CHECK(changed(620, 135, 189, 205) > 0);
+    }
+    // The highest tower encounter has a nine-digit health cap. Neither
+    // digit string should escape its plate onto the cliff at the edge.
+    P.floor = 99999999;
+    cpr_mode(TOWER, 0);
+    CHECK(B.max >= 100000000);
+    paint();
+    memcpy(prior, fb, sizeof fb);
+    B.hp[0] = 1;
+    paint();
+    CHECK(!changed(839, 101, 15, 18));
+    CHECK(changed(680, 101, 149, 18));
 }
 static void benchmark(int crowded) {
     funded();
@@ -1142,7 +1200,8 @@ static void benchmark(int crowded) {
     }
     paint();
     printf("854x480 dynamic triangles=%d, batches=%d\n", cpr_triangles, cpr_batches);
-    CHECK(!cpr_errors && cpr_triangles > 2000 && cpr_triangles <= 4500);
+    CHECK(!cpr_errors && cpr_instances >= 130 && cpr_triangles + 12 * cpr_instances > 2000 &&
+          cpr_triangles <= 4500);
     enum { BATCH = 100, SAMPLES = 10 };
     double sum = 0, worst = 0;
     for (int k = 0; k < SAMPLES; k++) {

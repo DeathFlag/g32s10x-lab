@@ -1,4 +1,4 @@
-#include "cpr_draw.h"
+#include "cpr_scene.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -24,7 +24,8 @@ static void snap(const char *name) {
     FILE *f = fopen(name, "wb");
 #endif
     assert(f && !cpr_errors);
-    printf("%s: %d tris, %d coins\n", name, cpr_triangles, D.count);
+    printf("%s: %d live tris, %d bake tris, %d instances, %d coins\n", name, cpr_triangles,
+           cpr_die_triangles, cpr_instances, D.count);
     if (f) {
         for (int y = 0; y < CPR_H; ++y)
             fwrite(pixels + y * CPR_SCENE_PITCH, sizeof(uint16_t), CPR_W, f);
@@ -60,7 +61,7 @@ static void formation(int mode, int index, int group) {
 int main(void) {
 #ifdef CPR_BOARD_G32S107
     cpr_prepare_scenes(pixels);
-    assert(cpr_bakes == 6 && !cpr_errors);
+    assert(cpr_bakes == 1 && !cpr_errors);
 #endif
     formation(ADVENTURE, 11, 0);
     cpr.m.swing = 0;
@@ -178,9 +179,21 @@ int main(void) {
     for (int t = 0; t < 300 && !D.fallen; ++t)
         advance(1);
     assert(D.fallen);
-    advance(7);
+    advance(2);
+    int index = 0;
+    while (index < D.count &&
+           (D.coins[index].state != STATE_DROPPING || D.coins[index].chute != FRONT))
+        ++index;
+    assert(index < D.count);
+    Coin *falling = &D.coins[index];
+    Screen overhang = screen_at(vec(falling->x, falling->y, falling->z));
+    assert(overhang.y > screen_at(vec(180, CPR_EDGE, 0)).y && overhang.y < CPR_H);
+    int angle = falling->tilt;
     snap("29_overhang");
-    advance(6);
+    advance(3);
+    Screen drop = screen_at(vec(falling->x, falling->y, falling->z));
+    assert(falling->state == STATE_DROPPING && falling->tilt > angle);
+    assert(drop.y > overhang.y && drop.y < CPR_H);
     snap("30_abyss");
     return 0;
 }

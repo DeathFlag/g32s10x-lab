@@ -7,7 +7,7 @@
 /* Physical padding only. Six visible pixels occupy the final 16-pixel tile. */
 #define CPR_LAND_STRIDE ((CPR_W + 15) & ~15)
 /* Tile-aligned, half-open active band of the arcade machine. */
-enum { MACHINE_LEFT = 208, MACHINE_RIGHT = 656 };
+enum { MACHINE_LEFT = 160, MACHINE_RIGHT = 704 };
 enum {
     CPR_W = 854,
     CPR_H = 480,
@@ -20,13 +20,23 @@ enum {
     MAG = 13
 };
 enum {
-    HUD_MAG = 1, HUD_TICKET = 2, HUD_STATUS = 4, HUD_BAG = 8,
-    HUD_TOP = 16, HUD_BOTTOM = 32, HUD_FUNDS = 64, HUD_REWARDS = 128,
-    HUD_SIDES = 256, HUD_CARD0 = 512, HUD_PARTY = ((1 << PARTY) - 1) * HUD_CARD0,
+    HUD_MAG = 1,
+    HUD_TICKET = 2,
+    HUD_STATUS = 4,
+    HUD_BAG = 8,
+    HUD_TOP = 16,
+    HUD_BOTTOM = 32,
+    HUD_FUNDS = 64,
+    HUD_REWARDS = 128,
+    HUD_SIDES = 256,
+    HUD_CARD0 = 512,
+    HUD_PARTY = ((1 << PARTY) - 1) * HUD_CARD0,
     HUD_ALL = (HUD_CARD0 << PARTY) - 1,
-    PARTY_Y = 97, CARD_H = 46, TICKET_Y = 380
+    PARTY_Y = 48,
+    CARD_H = 54,
+    TICKET_Y = 382
 };
-/* A 16-pixel tile or a 9-pixel spark intersects at most two cards. The
+/* A 16-pixel tile intersects at most two floating cards. The
  * last card also owns the gap down to the ticket dispenser. */
 static inline unsigned cpr_card_at(int y) {
     if (y < PARTY_Y || y >= TICKET_Y)
@@ -118,10 +128,7 @@ typedef struct {
     int banner, sound, shock, flashing;
     const char *notice;
     Effect fx[24];
-    struct {
-        int x, id[2], life;
-    } flights[CPR_MAX];
-    int next, flight, recipient;
+    int next, pulse[HEROES];
     int hit[HEROES], heal[HEROES], healed[HEROES], enemy_hit[MONSTERS];
     int quake_total, rail_total, new_gear;
 } Interface;

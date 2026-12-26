@@ -89,7 +89,7 @@ class SerialReplay:
             r = r.replace("mode=0", f"mode={self.mode}").replace("demo=0", f"demo={self.demo}")
             if self.peak:
                 r = r.replace("jp_frames=0", "jp_frames=40")
-        elif cmd in ("touch down 410 15", "touch up 410 15"):
+        elif cmd in ("touch down 786 15", "touch up 786 15"):
             if "down" in cmd:
                 self.tab ^= 1
             r = f"CPR touch ok tab={self.tab}"

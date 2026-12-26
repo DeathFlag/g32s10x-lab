@@ -228,8 +228,8 @@ def verify(ser, expected, out, full, reset, report):
 
     # Verify shell injection with a reversible drawer open/close.
     for tab in ("1", "0"):
-        result = control(ser, "touch down 410 15")
-        released = control(ser, "touch up 410 15")
+        result = control(ser, "touch down 786 15")
+        released = control(ser, "touch up 786 15")
         require(result["tab"] == released["tab"] == tab, "Hero tab did not follow simulated tap")
     demo = control(ser, "demo 1")
     require(demo["demo"] == "1", "Cruise disabled")

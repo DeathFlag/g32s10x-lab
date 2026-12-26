@@ -211,8 +211,7 @@ static void cpr_render_thread(void *unused)
         return;
     }
     restore_game();
-    /* Complete the six static color/depth bakes before starting the game
-     * clock. Stage transitions then only switch the selected cache entry. */
+    /* Bake only the restored cabinet before starting the game clock. */
     cpr_prepare_scenes(s_land_fb);
     if (cpr_errors) {
         IM_LOGE("CPR terrain preparation failed errors=%d", cpr_errors);
