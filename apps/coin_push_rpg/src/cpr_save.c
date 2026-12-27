@@ -221,6 +221,7 @@ static void body(Stream *s) {
     if (s->in) {
         d->count = 0;
         d->arcade = p->mode == ARCADE;
+        cpr_restore_baffle();
     }
     for (int i = 0; i < CPR_MAX; i++) {
         Coin empty = {0};

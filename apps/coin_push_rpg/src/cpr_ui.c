@@ -228,7 +228,7 @@ void cpr_game_touch(int event, int x, int y) {
     } else if (cpr_drop_zone(x, y)) {
         U.held = 1;
         U.drag = P.mode == ARCADE || y < 406;
-        if (U.drag && !M.swing)
+        if (U.drag)
             M.aim = cpr_limit(180 + (x - 427) * 8 / 7, 25, 335);
         cpr_shoot();
     } else if (P.mode == ARCADE) {

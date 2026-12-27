@@ -1,6 +1,7 @@
 /* Run the production board units against page-accurate, fault-injected media.
  * Include them here to step the actual worker deterministically without threads. */
 #include "check.h"
+#include "cpr_scene.h"
 #include <limits.h>
 #include <time.h>
 #include <stdarg.h>
@@ -449,7 +450,10 @@ static void test_page_reuse(void)
     for (int pass = 0; pass < 2; ++pass) {
         cpr_game_init(2107);
         cpr.m.automatic = 1;
+        Coin saved_coin = {0};
         for (int i = 0; i < STEPS; ++i) {
+            if (i == 131 || i == 139)
+                D.coins[0] = saved_coin;
             if (i == 15 || i == 23)
                 cpr_game_key('1');
             if (i == 40 || i == 44)
@@ -482,13 +486,16 @@ static void test_page_reuse(void)
             /* Deliberately project a high stack into the retained tower
              * bands. On the next frame both color and Z must be restored. */
             if (i == 130 || i == 138) {
-                Coin *coin = &cpr.table.coins[0];
-                coin->x = i == 130 ? 0 : 360;
-                coin->y = 357;
-                coin->z = 520;
+                Coin *coin = &D.coins[0];
+                saved_coin = *coin;
+                Vec p = anchor(i == 130 ? 142 : 720, 186, 357);
+                coin->x = p.x;
+                coin->y = p.y;
+                coin->z = p.z;
+                Screen pixel = screen_at(p);
+                CHECK(pixel.y >= 180 && pixel.y <= 190 &&
+                      (i == 130 ? pixel.x < MACHINE_LEFT : pixel.x >= MACHINE_RIGHT));
             }
-            if (i == 131 || i == 139)
-                cpr.table.coins[0].x = 180;
             unsigned rot = (i / 47) % 2 ? 270 : 90;
             CHECK(!cpr_display_set_rotation(rot));
             if (!pass) {
@@ -711,6 +718,47 @@ static void test_die_atlas(void)
     }
 }
 
+/* Replay moving shadows, both hinge extremes, glass contacts and spouts
+ * without a full redraw between cached frames (which resets retention). */
+static void test_moving_machine(void)
+{
+    enum { FRAMES = 30 };
+    static uint16_t expected[FRAMES][CPR_W * CPR_H];
+    for (int arcade = 0; arcade <= 1; ++arcade) {
+        for (int pass = 0; pass < 2; ++pass) {
+            cpr_game_init(9081);
+            if (arcade)
+                cpr_mode(ARCADE, 0);
+            cpr_reward(arcade ? JACKPOT : RAIN);
+            int hits = 0, airborne = 0;
+            for (int i = 0; i < FRAMES; ++i) {
+                if (i == 0)
+                    cpr_game_touch(DOWN, 564, 140);
+                if (i == 11)
+                    cpr_game_touch(MOVE, 290, 140);
+                if (i == 25)
+                    cpr_game_touch(UP, 290, 140);
+                cpr_game_tick();
+                hits |= D.blade_hits;
+                for (int j = 0; j < D.count; ++j)
+                    if (D.coins[j].state == STATE_FALLING && D.coins[j].bonus)
+                        airborne |= D.coins[j].vx > 0 ? 1 : 2;
+                if (!pass) {
+                    cpr_game_render(expected[i], CPR_W);
+                    continue;
+                }
+                unsigned hud = cpr_render_cached(s_land_fb);
+                CHECK(!cpr_errors && (!i || hud != HUD_ALL));
+                for (int y = 0; y < CPR_H; ++y)
+                    CHECK(!memcmp(expected[i] + y * CPR_W,
+                                  s_land_fb + y * CPR_LAND_STRIDE, CPR_W * 2));
+            }
+            CHECK(hits && airborne == 3);
+        }
+    }
+    printf("moving machine: 2 x 30 consecutive cached frames match full RGB565 redraw\n");
+}
+
 /* Run the real two-tick path, including a late waterfall and lip spill,
  * instead of timing a frozen board. Record references before replay so
  * full rendering cannot invalidate the retained framebuffer mid-test. */
@@ -835,6 +883,7 @@ int main(void)
     test_shields();
     test_page_reuse();
     test_die_atlas();
+    test_moving_machine();
     live_benchmark();
     printf("cpr_board PASS: %u assertions, v1/v2 rejection, v3 A/B power cuts, GT911 90/270, stride, RLE\n", checks);
     return 0;

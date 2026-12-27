@@ -225,6 +225,70 @@ static void pin_mesh(const Pin *pin) {
             medallion(vec(x, 21, z), r * .55f, 3, 90, GOLD, 0);
     }
 }
+static void panel(Vec a, Vec b, Vec c, Vec d, Color color) {
+    facet(a, b, c, color);
+    facet(a, c, d, color);
+}
+// Splay the two jambs towards the viewer. u runs along the side wall,
+// v measures depth out of the tunnel towards the centre of the machine.
+static Vec spout(int side, float u, float v, float z) {
+    return vec(180 + side * (189 + .65f*u - .76f*v),
+               CPR_SPOUT_Y + .76f*u + .65f*v, z);
+}
+static void payout_arch(int side, int arcade) {
+    Color stone = arcade ? 0x8789b0 : 0xbc6841;
+    Color trim = arcade ? 0xace6ff : 0xffcb73;
+    Color edge = arcade ? 0x424060 : 0x6a352f;
+    Vec center = spout(side, 0, -7, CPR_SPOUT_Z);
+    Vec last[4];
+    for (int i = -1; i <= 9; ++i) {
+        int angle = cpr_limit(i, 0, 8) * 180 / 8;
+        float u = -cpr_sine(angle + 90), h = cpr_sine(angle);
+        float base = i < 0 || i > 8 ? 42 : CPR_SPOUT_Z;
+        Vec ring[] = {spout(side, u*22, -7, base + h*22),
+                      spout(side, u*22, 4, base + h*22),
+                      spout(side, u*26, 7, base + h*26),
+                      spout(side, u*33, 3, base + h*33)};
+        if (i >= 0) {
+            facet(center, last[0], ring[0], 0x090820);
+            panel(last[0], ring[0], ring[1], last[1], i > 6 ? 0x302746 : 0x181429);
+            panel(last[1], ring[1], ring[2], last[2], i & 1 ? trim : mix(trim, edge, 60));
+            panel(last[2], ring[2], ring[3], last[3], i & 1 ? stone : mix(stone, edge, 81));
+            panel(last[3], ring[3], offset(ring[3], side*14, -8, 0),
+                  offset(last[3], side*14, -8, 0), edge);
+        }
+        for (int k = 0; k < 4; ++k)
+            last[k] = ring[k];
+    }
+    facet(center, spout(side, -22, -7, 42), spout(side, 22, -7, 42), 0x090820);
+    panel(spout(side, -22, -7, 42), spout(side, 22, -7, 42),
+          spout(side, 25, 16, 40), spout(side, -25, 16, 40), stone);
+    beam(spout(side, -30, 16, 40), spout(side, 30, 16, 40), 3, trim);
+    for (int j = -1; j <= 1; j += 2)
+        beam(spout(side, j*23, 3, 47), spout(side, j*25, 16, 40), 3, edge);
+}
+static void arcade_mouth(void) {
+    // Cut stone voussoirs step down to the two hinge seats.
+    block(vec(180, 0, CPR_PIVOT_Z), 2*CPR_HALF_GAP, 10, 60, 0x101127);
+    for (int side = -1; side <= 1; side += 2) {
+        Vec seat = vec(180 + side*CPR_HALF_GAP, 10, CPR_PIVOT_Z);
+        Vec throat = vec(180 + side*16, 8, CPR_PIVOT_Z - 10);
+        facet(seat, throat, vec(180, 7, CPR_PIVOT_Z + 1), 0x101127);
+        facet(throat, vec(180, 7, CPR_PIVOT_Z + 1), vec(180, 8, throat.z), 0x101127);
+        beam(seat, throat, 2, 0x787095);
+        Vec corner = offset(seat, side*48, 0, 32);
+        Vec foot = vec(180 + side*193, 10, 331);
+        Vec top = offset(foot, 0, 0, 100);
+        Vec joint = offset(seat, side*68, 0, -34);
+        facet(seat, corner, joint, 0x383451);
+        facet(corner, top, joint, 0x29243e);
+        facet(joint, top, foot, 0x413c60);
+        panel(seat, joint, offset(joint, 0, -5, -8), offset(seat, 0, -5, -8), 0x141126);
+        panel(joint, foot, offset(foot, 0, -5, -8), offset(joint, 0, -5, -8), 0x19132e);
+        beam(seat, joint, 2, 0x656382);
+        beam(joint, foot, 2, 0x656382);
+    }
+}
 static void cabinet(int arcade) {
     Color body = arcade ? 0x68618a : 0xa75141;
     block(vec(180, -17, -50), 410, 24, 530, body);
@@ -263,6 +327,7 @@ static void cabinet(int arcade) {
         if (!arcade)
             block(vec(x + dir * 15, 180, -95), 7, 365, 102, body);
         block(vec(x, 75, -4), 22, 150, 29, body);
+        payout_arch(dir, arcade);
     }
     block(vec(180, 180, -26), 360, 360, 26, 0x241e42);
     for (int i = 0; i < 12; i++)
@@ -275,6 +340,15 @@ static void cabinet(int arcade) {
         pin_mesh(arcade ? &cpr_guides[i] : &cpr_pins[i]);
     if (!arcade)
         return;
+    arcade_mouth();
+    // Tower rack behind the fifth lane, with a sill at the launch height.
+    block(vec(CPR_BAY_X, 2, 22), 34, 9, 101, 0x100c24);
+    for (int side = -1; side <= 1; side += 2) {
+        block(vec(CPR_BAY_X + side*17, 8, 23), 5, 17, 99, 0x575072);
+        block(vec(CPR_BAY_X + side*15, 17, 23), 2, 2, 99, 0xb9b4d7);
+    }
+    block(vec(CPR_BAY_X, 10, 121), 40, 18, 5, 0x8585ae);
+    block(vec(CPR_BAY_X, 26, 20), 35, 44, 7, 0x544764);
     block(vec(180, 7, 142), 254, 12, 156, 0x191432);
     block(vec(180, 14, 145), 249, 7, 153, 0xd2c5ee);
     block(vec(180, 18, 148), 242, 6, 147, 0x3b2944);
@@ -303,6 +377,32 @@ void cpr_terrain(int scene) {
     canyon(1, scene);
     cabinet(scene == 5);
 }
+static void swinging_blade(Blade b) {
+    Vec root = vec(b.px, CPR_WALL_Y, b.pz);
+    Vec tip = offset(root, CPR_BLADE*b.dx, 0, CPR_BLADE*b.dz);
+    Vec left = offset(root, CPR_ROOT*b.dz, 0, -CPR_ROOT*b.dx);
+    Vec right = offset(root, -CPR_ROOT*b.dz, 0, CPR_ROOT*b.dx);
+    Vec crest = offset(root, 0, 7, 0);
+    Vec edge = offset(tip, 0, 3, 0);
+    facet(offset(left, -5, -18, -16), offset(right, -5, -18, -16),
+          offset(tip, -5, -18, -16), P.mode == ARCADE ? 0x221b39 : 0x502034);
+    cpr_bounds();
+    facet(left, crest, edge, 0xffffff);
+    facet(crest, right, edge, 0xa5b3d2);
+    panel(right, offset(right, 0, -7, 0), tip, edge, 0x414460);
+    panel(left, offset(left, 0, -7, 0), tip, edge, 0x75809c);
+    Vec outer = offset(crest, 0, 0, 9), inner = offset(crest, 0, 3, 6);
+    for (int i = 1; i <= 8; ++i) {
+        float u = cpr_sine(i*45), v = cpr_sine(i*45 + 90);
+        Vec a = offset(crest, 9*u, 0, 9*v), h = offset(crest, 6*u, 3, 6*v);
+        panel(outer, a, h, inner, v > 0 ? 0xf3f9ff : 0x616d87);
+        facet(inner, h, offset(crest, 0, 4, 0), 0x313954);
+        outer = a;
+        inner = h;
+    }
+    gem(offset(crest, 0, 5, 0), 3.5f, 2, 3.5f, 0xb6d2eb);
+    cpr_bounds();
+}
 void cpr_mechanism(void) {
     float face = cpr_front(&D);
     block(vec(180, face * .5f, 0), 330, face, CPR_SHELF, 0x342649);
@@ -321,17 +421,8 @@ void cpr_mechanism(void) {
         for (int i = 0; i < 2; i++)
             block(vec(i ? 358 : 2, 245, 4), 4, 230, 13, 0x1cf0ff);
     cpr_bounds();
-    int x = M.aim;
-    float lean = M.swing ? 7 * cpr_sine(M.arm + 90) : 0;
-    for (int i = -1; i <= 1; i += 2) {
-        Vec a = vec(x + i * 37 - lean, 28, CPR_RELEASE + 25);
-        Vec b = vec(x + i * 14, 28, CPR_RELEASE - 33);
-        Vec ridge = vec(a.x + i * 12, 31, a.z);
-        facet(a, ridge, b, 0xe4edf8);
-        facet(ridge, vec(b.x + i * 3, 25, b.z), b, 0x96a2bc);
-        beam(a, b, 1.8f, WHITE);
-    }
-    cpr_bounds();
+    for (int side = -1; side <= 1; side += 2)
+        swinging_blade(cpr_blade(D.baffle_deg, side));
     if (P.mode != ARCADE)
         for (int j = 0; j < CPR_PINS; j++) {
             const Pin *pin = &cpr_pins[j];
@@ -385,6 +476,7 @@ void cpr_mechanism(void) {
             Vec p = vec(U.cx + 2 * k * cpr_sine(i * 51), 42, U.cz + 2 * k * cpr_sine(i * 51 + 90));
             crystal(p, 2, 2, 6, 0, 4, i % 2 ? WHITE : AMBER);
         }
+    cpr_bounds();
 }
 Vec cpr_shield_center(int slot) { return offset(pad(0, slot), 0, 0, 31); }
 // The banks are well off the optical axis. Shear local coordinates

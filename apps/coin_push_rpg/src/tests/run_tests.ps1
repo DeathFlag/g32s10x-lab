@@ -74,6 +74,8 @@ try {
         }
         Invoke-CprTest 'cpr_physics' @("$src\cpr_math.c","$src\cpr_pusher.c")
         Invoke-CprTest 'cpr_game' $core
+        # Full redraw, unpadded host stride, scalar depth and small die atlas.
+        $fullGallery = Get-CprGalleryHashes
         # Supply only the missing SDK declarations in a disposable include tree.
         # Compile against the actual graphics565 headers and exercise the AIE path.
         New-Item -ItemType Directory -Path os | Out-Null
@@ -89,6 +91,9 @@ try {
         Invoke-CprTest 'cpr_board' $core
         $scalar = (Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash
         $scalarGallery = Get-CprGalleryHashes
+        if (($fullGallery -join ',') -cne ($scalarGallery -join ',')) {
+            throw 'Cached board gallery differs from full host redraw'
+        }
         $flags += @('-D__riscv_xingenicaie=1','-D__RISCV_FEATURE_AIE_BITS=128')
         Invoke-CprTest 'cpr_board' $core
         if ((Get-FileHash -LiteralPath frames.txt -Algorithm SHA256).Hash -ne $scalar) {

@@ -76,9 +76,11 @@ static Lens lens;
 static void set_view(int arcade, int step) {
     float t = step / 24.f;
     t = t * t * (3 - 2 * t);
-    float up = arcade ? .21f + t * .32f : .238f;
-    lens = (Lens){arcade ? 1000 + 100 * t : 1200, arcade ? 830 + 550 * t : 896, up,
-                  cpr_root(1 - up * up), arcade ? 103 - 177 * t : 62};
+    // Frame the higher hinges without cropping the collector. Keep the
+    // close lens unchanged at the far end of the camera transition.
+    float up = arcade ? .245f + t * .285f : .278f;
+    lens = (Lens){arcade ? 1000 + 100 * t : 1200, arcade ? 750 + 630 * t : 800, up,
+                  cpr_root(1 - up * up), arcade ? 112 - 186 * t : 71};
 }
 static inline float zoom(Vec p) {
     float d = lens.distance - lens.forward * p.y - lens.up * p.z;
@@ -377,9 +379,12 @@ static int bake_die(int key, int w, int h) {
     int finish = key % FINISHES, angle = key / FINISHES % ANGLES;
     int row = key / (FINISHES * ANGLES) % ROWS, kind = key / (FINISHES * ANGLES * ROWS);
     int upright = angle == UPRIGHT;
+    // Deck rows start at one. Use row zero for an airborne die without
+    // the contact shadow or deck-height correction, in the same atlas.
     Vec q = upright ? vec(180, 21, row ? 310 : 180)
-                    : vec(180, 38 + 36 * row, row == 1 ? 19 : 0);
-    mint(q, CPR_RADIUS, 6, upright ? 90 : angle, kind, finish * 38, 0, !upright);
+            : !row ? vec(180, 70, CPR_SPOUT_Z)
+                   : vec(180, 38 + 36 * row, row == 1 ? 19 : 0);
+    mint(q, CPR_RADIUS, 6, upright ? 90 : angle, kind, finish * 38, 0, !upright && row);
     Screen center = screen_at(q);
     int dy = upright ? h / 2 : h * 5 / 8;
     for (int j = 0; j < nv; ++j) {
@@ -424,16 +429,17 @@ static int bake_die(int key, int w, int h) {
 
 void cpr_disc(Vec p, const Coin *a, int tilt) {
     int arcade = P.mode == ARCADE;
+    int flying = a->state == STATE_FALLING && a->bonus;
     if (a->kind == GIANT || a->kind == CHEST ||
         (tilt != 90 && ((unsigned)tilt > 45 || a->z > 120))) {
-        medallion(p, a->radius, a->thickness, tilt, a->kind, a->spin);
+        mint(p, a->radius, a->thickness, tilt, a->kind, a->spin, 0, !flying && tilt != 90);
         cpr_bounds();
         return;
     }
     /* The deck already caps landings at 45 degrees in cpr_mechanism.
      * Keep every intermediate angle, including the long 9-degree slide. */
     int row = (int)((p.y - 20) / 36);
-    row = tilt == 90 ? (a->z > 240) : row < 1 ? 1 : row >= ROWS ? ROWS - 1 : row;
+    row = tilt == 90 ? (a->z > 240) : flying ? 0 : row < 1 ? 1 : row >= ROWS ? ROWS - 1 : row;
     int finish = (a->spin / 21) % FINISHES;
     if (arcade && tilt == 9 && row <= 5)
         finish &= 1;

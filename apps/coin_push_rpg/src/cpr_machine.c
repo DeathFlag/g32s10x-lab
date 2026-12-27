@@ -354,7 +354,8 @@ static void mini_screen(int y) {
             int x = 427 + (int)(62 * cpr_sine(i*45));
             int v = y - (int)(36 * cpr_sine(i*45+90));
             oval(x, v, 13, 13, i == lit ? AMBER : STEEL);
-            center(x, v-8, (const char *[]){"12","24","36","48","60","72","84","96"}[i],
+            char buf[12];
+            center(x, v-8, decimal(buf, chase_values[i]),
                    i == lit ? INK : WHITE);
         }
         center(427, y-8, "CHASE", MINT);
@@ -526,19 +527,20 @@ void cpr_machine(void) {
         return;
     if (P.mode != ARCADE && (M.trigger_lock || M.loaded < MAG || P.gold < multipliers[M.multi])) {
         int supply = !M.trigger_lock && M.loaded && P.gold >= multipliers[M.multi];
-        cpr_overlay(404, 9, 46, 35);
-        tint(404, 9, 46, 35, 0x36162a, 16);
+        // Keep reload feedback next to the magazine, clear of the hinges.
+        cpr_overlay(280, 5, 46, 35);
+        tint(280, 5, 46, 35, 0x36162a, 16);
         if (supply) {
-            coin(427, 22, 10, AMBER);
-            spark(437, 14, 4, WHITE);
+            coin(303, 18, 10, AMBER);
+            spark(313, 10, 4, WHITE);
         } else {
-            oval(427, 18, 8, 9, WHITE);
-            oval(427, 18, 5, 6, 0x633040);
-            plate(415, 17, 24, 16, 3, 0xffe1ac, PEACH);
-            rect(425, 21, 4, 7, 0x4b2332);
+            oval(303, 14, 8, 9, WHITE);
+            oval(303, 14, 5, 6, 0x633040);
+            plate(291, 13, 24, 16, 3, 0xffe1ac, PEACH);
+            rect(301, 17, 4, 7, 0x4b2332);
         }
         int duration = 14 - 2 * P.talent[NOZZLE] - P.cleared / 5;
-        bar(411, 38, 32, 4, M.trigger_lock ? duration - M.trigger_lock : M.reload,
+        bar(287, 34, 32, 4, M.trigger_lock ? duration - M.trigger_lock : M.reload,
             M.trigger_lock ? duration : 16 - 4 * P.talent[AUTO] - P.talent[NOZZLE], ICE);
     }
     Screen g = screen_at(vec(cpr_gate(&D), 32, CPR_GATE_Z));

@@ -43,6 +43,8 @@ typedef struct { uint64_t row[CPR_BANDS]; } CprTiles;
 extern CprTiles cpr_tiles;
 #endif
 enum { REELS, CHASE, MULTIPLIER };
+enum { LANE_CAP = 30, AIM_RANGE = 155 };
+extern const int chase_values[8];
 enum { PAY_COINS, PAY_TOWER, PAY_JP1, PAY_JP2, PAY_JP3, PAY_ALL, PAY_CHASE, PAY_MULTI };
 enum { ADVENTURE, CHALLENGE, TOWER, ARCADE };
 enum { RAIN, GUARD, RAGE, LOOT, WHEEL, JACKPOT, GEMS, CAPSULE };
@@ -166,6 +168,7 @@ int cpr_boss(void);
 int cpr_enemy_count(void);
 void cpr_encounter(void);
 void cpr_setup_table(int arcade);
+void cpr_restore_baffle(void);
 void cpr_mode(int mode, int index);
 void cpr_pay(int amount, int x);
 void cpr_pay_material(int kind, int tier, int x);

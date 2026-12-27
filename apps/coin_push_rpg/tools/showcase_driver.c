@@ -65,12 +65,13 @@ int main(void) {
 #endif
     formation(ADVENTURE, 11, 0);
     cpr.m.swing = 0;
-    cpr.m.aim = 81;
+    cpr.m.aim = 25;
+    advance(10);
     cpr_shoot();
     advance(5);
     cpr_pay(6, 137);
-    advance(14);
-    assert(U.clang);
+    advance(4);
+    assert(U.clang && U.cz > 340 && D.coins[D.count-1].vx < 0);
     snap("01_adventure");
     formation(ARCADE, 0, 0);
     for (int i = 0; i < 3; i++)
@@ -78,8 +79,15 @@ int main(void) {
     M.spinning = 1;
     advance(34);
     snap("02_stack_avalanche");
+    advance(36);
     cpr_reward(JACKPOT);
-    advance(118);
+    advance(103);
+    assert(M.award == PAY_ALL && M.payout_queue);
+    int sides = 0;
+    for (int i = 0; i < D.count; ++i)
+        if (D.coins[i].bonus && D.coins[i].state == STATE_FALLING && D.coins[i].vz > 0)
+            sides |= D.coins[i].vx < 0 ? 1 : 2;
+    assert(sides == 3);
     snap("03_wheel_jp");
 
     formation(CHALLENGE, 1, 0);
@@ -100,7 +108,8 @@ int main(void) {
     drawer(5, "10_modes");
     formation(ARCADE, 0, 0);
     cpr_game_key('a');
-    advance(66);
+    advance(104);
+    assert(D.baffle_deg > 40 && D.blade_hits == 1 && D.coins[D.count-1].vx > 0);
     snap("06_pure_pusher");
 
     const char *chapters[] = {"11_floating_forest", "12_lava_cavern", "13_aurora", "14_blood_moon",
@@ -123,8 +132,9 @@ int main(void) {
     M.wheel = M.wheels = 0;
     M.swing = 0;
     M.aim = 180;
+    advance(10);
     cpr_shoot();
-    D.gate_phase = 28;
+    D.gate_phase = 160;
     for (int i = 0; i < 165 && !M.spinning; i++)
         advance(1);
     assert(M.spinning);

@@ -531,7 +531,7 @@ static void controls(void) {
     M.aim = 170;
     M.swing = 0;
     cpr_game_key(' ');
-    advance(80);
+    advance(133);
     CHECK(U.flash_gate && M.spinning && !D.fallen && M.ticket == 0);
     CHECK(cpr_shoot() && M.trigger_lock && !cpr_shoot());
     M.loaded = 0;
@@ -653,7 +653,7 @@ static void sustained(void) {
     M.aim = 180;
     D.gate_phase = 278;
     cpr_shoot();
-    advance(41);
+    advance(43);
     int wall = 0;
     for (int k = 0; k < D.count; k++)
         wall += D.coins[k].crossed == 1;
@@ -714,13 +714,15 @@ static void idle_and_economy(void) {
             advance(1);
             CHECK(D.count == n && !D.fallen && !D.leaked && !D.retired && !D.landed);
             CHECK(!memcmp(settled.coins, D.coins, locked * sizeof(Coin)));
+            if (D.phase == settled.phase)
+                CHECK(!memcmp(settled.coins, D.coins, n * sizeof(Coin)));
             CHECK(!M.paid && !M.ticket && !M.issued && !M.combo && !M.spinning);
             CHECK(P.stage == stage && B.wave == wave && P.floor == floor && !P.cleared);
             for (int j = 0; j < HEROES; j++)
                 CHECK(!P.hero[j].pay && !P.hero[j].combo);
         }
     }
-    printf("idle: 4 x 3600 frames, 156 lower discs bit-identical, no feed, exit, pay or progress\n");
+    printf("idle: 4 x 3600 frames, bit-identical: 156 lower every tick, all 170 at matching phase\n");
     cpr_game_init(51);
     D.count = 0; // exercise the old low-water path too
     P.gold = M.loaded = 0;
@@ -755,32 +757,64 @@ static void arm_trials(void) {
         cpr_game_init(77);
         if (arcade)
             cpr_mode(ARCADE, 0);
+        int limit = arcade ? 46 : 54;
+        for (int i = 1; i <= 120; ++i) {
+            float old = D.baffle_deg;
+            advance(1);
+            CHECK(D.baffle_deg == limit*cpr_sine(i*3));
+            CHECK(D.baffle_omega == D.baffle_deg - old);
+        }
+        CHECK(M.arm == 0 && !D.baffle_deg);
+        cpr_game_touch(DOWN, 290, 140);
+        advance(9);
+        CHECK(M.swing && U.drag && D.baffle_deg == -limit && !D.baffle_omega);
+        cpr_game_touch(MOVE, 427, 140);
+        advance(9);
+        CHECK(!D.baffle_deg && !D.baffle_omega);
+        cpr_game_touch(MOVE, 564, 140);
+        advance(9);
+        CHECK(D.baffle_deg == limit && !D.baffle_omega);
+        cpr_game_touch(UP, 564, 140);
+        cpr_game_key('b');
+        advance(20);
+        CHECK(!M.swing && D.baffle_deg == limit);
+        cpr_game_touch(DOWN, 290, 140);
+        cpr_game_touch(UP, 290, 140);
+        advance(20);
+        CHECK(D.baffle_deg == -limit && !D.baffle_omega);
+        cpr_game_init(77);
+        if (arcade)
+            cpr_mode(ARCADE, 0);
         M.bank = 5000;
-        int good = 0, gates = 0;
+        int good = 0, gates = 0, blades = 0;
         for (int i = 0; i < 2400; i++) {
             M.trigger_lock = D.count = 0;
             M.loaded = MAG;
             P.gold = 100;
             M.arm = (i * 3) % 360;
-            M.aim = 180 + (int)(145 * cpr_sine(M.arm));
+            D.baffle_deg = limit * cpr_sine(M.arm);
             D.gate_phase = i * 157 % 360;
             CHECK(cpr_shoot());
-            float direction = cpr_sine(M.arm + 90);
-            if (direction > .3f || direction < -.3f)
-                CHECK(direction * D.coins[0].vx > 0);
-            int impacts = 0;
+            Coin *a = D.coins;
+            CHECK(a->x >= 178 && a->x <= 182 && !a->vx && a->vz < 0);
+            CHECK(a->y == CPR_WALL_Y && a->z == CPR_RELEASE && a->state == STATE_FALLING);
+            int impacts = 0, hit = 0;
             for (int t = 0; t < 200; t++) {
+                D.baffle_target = limit * cpr_sine(M.arm + (t+1)*3);
                 cpr_step(&D, 6, 28);
+                hit |= D.blade_hits;
                 impacts += D.impacts;
                 gates += D.gates;
                 if (D.landed)
                     break;
             }
             CHECK(D.landed == 1);
+            blades += !!hit;
             good += impacts >= 2 && impacts <= 5;
         }
-        CHECK(good > 2040 && gates > 200 && gates < 900);
-        printf("swing arm %d: 2-5 rebounds %d/2400, gates=%d\n", arcade, good, gates);
+        CHECK(good > 2040 && gates > 200 && gates < 900 && blades > 1200);
+        printf("swing arm %d: 2400 landed, blade hits=%d, 2-5 rebounds=%d, gates=%d\n",
+               arcade, blades, good, gates);
     }
 }
 static void backpressure(void) {
@@ -823,7 +857,8 @@ static void cabinet_awards(void) {
             CHECK(!M.stack && D.count == 186 && !M.payout_queue);
             for (int i = 170; i < D.count; i++)
                 CHECK(D.coins[i].bonus && D.coins[i].kind == GOLD &&
-                      D.coins[i].z >= CPR_LANE_Z - 3 + 6*(i-170));
+                      D.coins[i].x == CPR_BAY_X && D.coins[i].y > 49 &&
+                      D.coins[i].z >= 26 + 6*(i-170));
         }
     }
     cpr_game_init(58);
@@ -833,6 +868,18 @@ static void cabinet_awards(void) {
         M.slots[i] = i/3;
     advance(1);
     CHECK(M.lines == 3 && M.payout_queue == 36);
+    cpr_game_init(17);
+    cpr_mode(ARCADE, 0);
+    D.count = 0;
+    for (int i = 0; i < 6; i++)
+        M.slots[i] = 4;
+    M.spinning = 1;
+    advance(26);
+    CHECK(M.stack == 1 && D.count == 16 && M.payout_queue == 16);
+    advance(8);
+    CHECK(!M.stack && D.count == 32 && !M.payout_queue && M.award_total == 32);
+    for (int i = 0; i < 16; ++i)
+        CHECK(D.coins[i].y - D.coins[16+i].y >= 2*CPR_RADIUS);
     for (int game = REELS; game <= MULTIPLIER; game++) {
         cpr_game_init(7437);
         cpr_mode(ARCADE, 0);
@@ -840,7 +887,7 @@ static void cabinet_awards(void) {
         M.swing = 0;
         D.gate_phase = 278;
         CHECK(cpr_shoot());
-        advance(41);
+        advance(43);
         CHECK(D.gates && M.game == game && M.spinning && !M.spins && !M.arcade_spins);
         advance(19);
         size_t len = cpr_game_save_encode(bytes, sizeof bytes);
@@ -857,7 +904,8 @@ static void cabinet_awards(void) {
         if (game == MULTIPLIER)
             CHECK(M.balls == 5 && M.get == sum && hits >= 4 && M.payout_queue == sum);
         if (game == CHASE)
-            CHECK(M.payout_queue == 12 * (M.chase_prize + 1));
+            CHECK(M.payout_queue == chase_values[M.chase_prize] &&
+                  M.payout_queue >= 18 && M.payout_queue <= 120);
     }
     cpr_game_init(43);
     cpr_reward(RAIN);
@@ -873,9 +921,10 @@ static void cabinet_awards(void) {
         if (frames <= 12)
             for (int k = n; k < D.count; k++) {
                 Coin *a = D.coins+k;
-                CHECK(a->bonus && a->kind == GOLD && a->y >= CPR_WALL_Y && a->y < 30);
-                CHECK(a->z < CPR_LANE_Z && a->z > CPR_SHELF && a->vy > 0);
-                seen |= 1 << ((int)a->x / 45);
+                CHECK(a->bonus && a->kind == GOLD && a->y >= 55 && a->y < 60);
+                CHECK(a->z > CPR_LANE_Z && a->vz > 0 && a->vy > 0);
+                CHECK((a->x < 20 && a->vx > 0) || (a->x > 340 && a->vx < 0));
+                seen |= 1 << (a->x > 180);
             }
         total += emitted;
         for (int i = 0; i < D.fallen; i++)
@@ -891,18 +940,195 @@ static void cabinet_awards(void) {
         }
     }
     printf("ALL: %d credits in %d frames, outlets=%02x, burst=%d\n", total, frames, seen, peak);
-    CHECK(seen == 255 && total == 3000 && !M.payout_queue && frames >= 180 && peak >= 2);
+    CHECK(seen == 3 && total == 3000 && !M.payout_queue && frames >= 180 && peak >= 2);
     cpr_mode(ADVENTURE, 0);
     advance(28);
     CHECK(!M.rain && D.count == 184 && !M.payout_queue);
     cpr_mode(ARCADE, 0);
     M.collection = 254;
-    CHECK(cpr_release(&D, GOLD, 1, 22));
+    CHECK(cpr_release(&D, GOLD, 1, 0));
     Coin *a = D.coins + D.count-1;
+    a->x = 22;
     a->z = CPR_LANE_Z + 1;
     a->crossed = 1;
     advance(1);
-    CHECK(!M.collection && M.award == PAY_ALL && M.payout_queue == 3000);
+    CHECK(!M.collection && M.arcade_spins == 1 && !M.payout_queue && M.display_time);
+    CHECK(M.lanes[0] == 1 && U.flash_gate && !M.spinning);
+}
+static void reel_statistics(void) {
+    enum { SPINS = 50000 };
+    cpr_game_init(0x5741534d);
+    cpr_mode(ARCADE, 0);
+    D.count = 0;
+    int wins = 0, count[PAY_ALL+1] = {0};
+    for (int i = 0; i < SPINS; ++i) {
+        // Run the full stop sequence. Isolate the next trial from the
+        // waterfall, preserving the production RNG stream and reel timing.
+        M.round = M.payout_queue = M.display_time = M.line_time = M.stack = 0;
+        M.arcade_spins = 1;
+        advance(60);
+        CHECK(!M.spinning && M.game == REELS && !M.arcade_spins);
+        CHECK(!!M.lines == !!M.payout_queue);
+        if (!M.lines)
+            continue;
+        CHECK(M.award >= PAY_COINS && M.award <= PAY_ALL);
+        count[M.award]++;
+        wins++;
+    }
+    int common = count[PAY_COINS] + count[PAY_TOWER];
+    printf("REELS %d: %d wins (%.3f%%), coin=%d tower=%d (combined %.3f%% of wins)",
+           SPINS, wins, 100.*wins/SPINS, count[0], count[1], 100.*common/wins);
+    for (int i = PAY_JP1; i <= PAY_ALL; ++i)
+        printf(" %s=%d (%.3f%%)", (const char*[]){"JP1","JP2","JP3","ALL"}[i-PAY_JP1],
+               count[i], 100.*count[i]/SPINS);
+    puts("");
+    CHECK(wins * 100 >= SPINS * 25 && wins * 100 <= SPINS * 38);
+    CHECK(common * 100 >= wins * 85);
+    CHECK(count[PAY_JP1] > count[PAY_JP2] && count[PAY_JP2] > count[PAY_JP3] &&
+          count[PAY_JP3] > count[PAY_ALL]);
+    const int lo[] = {20, 8, 3, 1}, hi[] = {45, 20, 10, 6};
+    for (int i = 0; i < 4; ++i)
+        CHECK(count[PAY_JP1+i]*1000 >= SPINS*lo[i] && count[PAY_JP1+i]*1000 <= SPINS*hi[i]);
+}
+static void lane_and_payout_guard(void) {
+    const int base[] = {12, 24, 36, 60, 16, 500, 1000, 2000};
+    for (int s = 0; s < 8; s++) {
+        cpr_game_init(37);
+        cpr_mode(ARCADE, 0);
+        D.count = 0;
+        for (int j = 0; j < 35; j++) {
+            CHECK(cpr_release(&D, GOLD, 1, 0));
+            D.coins[0].x = 22.5f + 45*s;
+            D.coins[0].z = CPR_LANE_Z + 1;
+            D.coins[0].crossed = 1;
+            advance(1);
+            CHECK(D.lanes[s] == 1 && M.collection == (1 << s));
+            D.count = 0;
+        }
+        CHECK(M.lanes[s] == LANE_CAP);
+        M.slots[0] = M.slots[1] = M.slots[2] = s;
+        M.spinning = 1;
+        advance(1);
+        CHECK(M.lines == 1 && M.award_total == base[s] + (s == 4 ? 8 : LANE_CAP));
+        CHECK(M.stack == (s == 4));
+    }
+    cpr_game_init(981);
+    cpr_mode(ARCADE, 0);
+    D.count = 0;
+    cpr_reward(JACKPOT);
+    for (int set = 0; set < 2; ++set) {
+        D.count = 0;
+        for (int i = 0; i < 8; ++i) {
+            CHECK(cpr_release(&D, GOLD, 1, 0));
+            D.coins[i].x = 22.5f + 45*i;
+            D.coins[i].z = CPR_LANE_Z + 1;
+            D.coins[i].crossed = 1;
+        }
+        U.sound = 0;
+        advance(1);
+        CHECK(M.arcade_spins == set+1 && !M.spinning && !M.collection);
+        CHECK(M.payout_queue == 3000 && M.award_total == 3000 && !(U.sound & S_JP));
+        CHECK(U.flash_gate && (U.sound & S_PRIZE));
+    }
+    M.arcade_spins = 99;
+    cpr_reward(WHEEL);
+    CHECK(M.arcade_spins == 99);
+    cpr_game_init(981);
+    cpr_mode(ARCADE, 0);
+    M.automatic = 1;
+    cpr_reward(JACKPOT);
+    int busy = 0, displays = 0, bonus = 0, shots = 0, all = 0;
+    for (int i = 0; i < 3600; ++i) {
+        int queue = M.payout_queue, timer = M.display_time, total = M.award_total, award = M.award;
+        int collection = M.collection, prior = M.arcade_spins;
+        U.sound = 0;
+        if (queue || timer) {
+            CHECK(!M.spinning);
+            // A forced second JP must not mutate even the progressive pool.
+            int pool = M.pools[3];
+            cpr_reward(JACKPOT);
+            CHECK(M.pools[3] == pool && !(U.sound & S_JP));
+            busy += queue > 0;
+            displays += !queue;
+        }
+        advance(1);
+        if (queue || timer) {
+            CHECK(M.award == award && M.award_total == total && M.payout_queue <= queue);
+            CHECK(!M.spinning);
+        }
+        if (collection && !M.collection) {
+            CHECK(U.flash_gate && (U.sound & S_PRIZE) && !(U.sound & S_JP));
+            CHECK(M.arcade_spins >= prior || M.spinning);
+            bonus++;
+        }
+        if (U.sound & S_JP) {
+            CHECK(!queue && !timer && M.award == PAY_ALL && __builtin_popcount(M.lines) >= 3);
+            all++;
+        }
+        shots += !!(U.sound & S_DROP);
+    }
+    printf("arcade auto 3600: shots=%d sets=%d paying=%d display-only=%d new ALL=%d stacked=0\n",
+           shots, bonus, busy, displays, all);
+    CHECK(shots > 200 && bonus && busy >= 180 && displays >= 40 && all <= 1);
+}
+static void fountains(void) {
+    static uint8_t save[CPR_SAVE_BYTES];
+    int landed = 0, shortest = 60, longest = 0;
+    for (int source = 0; source < 5; ++source) {
+        cpr_game_init(37 + source);
+        if (!source)
+            cpr_mode(ARCADE, 0);
+        for (int i = 0; i < 120; ++i) {
+            D.count = D.rail = 0;
+            D.phase = 6*i;
+            G.frame = 5;
+            if (!source)
+                M.payout_queue = M.award_total = 1;
+            else if (source == 1)
+                M.rain = 1;
+            else if (source == 2)
+                M.chests = 1;
+            else if (source == 3)
+                M.flood = 1;
+            if (source == 4)
+                cpr_giant_prize();
+            else
+                advance(1);
+            Coin *a = D.coins;
+            CHECK(D.count == 1 && a->bonus && a->state == STATE_FALLING && a->tilt);
+            CHECK(a->y >= 55 && a->y < 60 && a->z >= 64 && a->z < 76 && a->vz > 0 && a->vy > 0);
+            CHECK(i & 1 ? a->x > 335 && a->vx < -2 : a->x < 25 && a->vx > 2);
+            CHECK(source != 2 || a->kind == CHEST);
+            CHECK(source != 4 || a->kind == GIANT);
+            if (i%3 == 0) {
+                CHECK(cpr_game_save_encode(save, sizeof save) == sizeof save);
+                CHECK(cpr_game_save_decode(save, sizeof save));
+                CHECK(a->bonus && a->state == STATE_FALLING && a->vz > 0);
+            }
+            int steps = 0, descended = 0, spin = a->spin;
+            float high = a->z, start = a->z;
+            while (a->state == STATE_FALLING && steps++ < 60) {
+                float vx = a->vx, x = a->x, vz = a->vz;
+                cpr_step(&D, 6, 28);
+                CHECK(!D.gates && !D.fallen && !D.leaked && D.count == 1);
+                CHECK(a->x >= a->radius && a->x <= CPR_WIDTH - a->radius);
+                if (a->state == STATE_FALLING) {
+                    CHECK(vx == a->vx && (a->x-x)*vx > 0 && a->vz < vz);
+                    if (a->z > high)
+                        high = a->z;
+                    descended |= a->vz < 0;
+                }
+            }
+            CHECK(descended && high > start + 2 && a->spin != spin);
+            CHECK(D.landed && a->state == STATE_DECK && a->z >= CPR_SHELF && a->vz > 0);
+            CHECK(a->y <= cpr_front(&D) && a->x > 45 && a->x < CPR_WIDTH - 45);
+            if (steps > longest) longest = steps;
+            if (steps < shortest) shortest = steps;
+            landed++;
+        }
+    }
+    printf("side arches: %d/600 bounced on upper shelf (%d..%d ticks), 0 leaks\n",
+           landed, shortest, longest);
 }
 static void paint(void);
 static void save_in_chute(void) {
@@ -959,6 +1185,9 @@ int main(void) {
     save();
     idle_and_economy();
     arm_trials();
+    reel_statistics();
+    lane_and_payout_guard();
+    fountains();
     backpressure();
     cabinet_awards();
     save_in_chute();

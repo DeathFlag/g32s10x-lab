@@ -159,7 +159,8 @@ static void soak(void) {
             cpr_shake(&p);
         if (p.count < 265 && frame % 3 == 0) {
             p.arcade = (frame / 600) % 2;
-            cpr_release(&p, cpr_rand(&seed) % 3, 1, 30 + cpr_rand(&seed) % 300);
+            float jitter = ((int)(cpr_rand(&seed) % 101) - 50) * .04f;
+            cpr_release(&p, cpr_rand(&seed) % 3, 1, jitter);
         } else if (p.count < 265)
             cpr_add(&p, cpr_rand(&seed) % KINDS, 1, 24 + cpr_rand(&seed) % 312,
                     46 + cpr_rand(&seed) % 210, 87);
@@ -168,6 +169,7 @@ static void soak(void) {
         if (p.count > max)
             max = p.count;
         int n = p.count;
+        p.baffle_target = cpr_max_angle(p.arcade) * cpr_sine(3 * frame);
         cpr_step(&p, 7, 31);
         if (p.count + p.retired != n || (p.rail && p.leaked))
             valid = 0;
@@ -231,19 +233,82 @@ static void overhang(void) {
         CHECK(frames > 12 && max_tilt == 85 && !p.count && p.retired == 1 && a->z <= CPR_ABYSS);
     }
 }
+static void baffles(void) {
+    for (int arcade = 0; arcade <= 1; arcade++) {
+        int limit = cpr_max_angle(arcade), left = 0, center = 0, right = 0;
+        int blades = 0, wedges = 0, longest = 0;
+        for (int i = 0; i < 2400; i++) {
+            float angle = limit * (i%480 - 240) / 240.f;
+            p = (Pusher){.arcade = arcade, .baffle_deg = angle, .baffle_target = angle};
+            Blade l = cpr_blade(angle, -1), r = cpr_blade(angle, 1);
+            CHECK(l.px == 141 && r.px == 219 && l.pz == 395 && r.pz == l.pz);
+            CHECK(l.dx == r.dx && l.dz == r.dz && l.dz < 0);
+            CHECK(l.dx*l.dx + l.dz*l.dz > .9999f && l.dx*l.dx + l.dz*l.dz < 1.0001f);
+            CHECK(l.pz + CPR_BLADE*l.dz > 317 && -l.dz * (r.px-l.px) > 4*CPR_RADIUS);
+            CHECK(cpr_release(&p, GOLD, 1, (i*47%101-50)*.04f));
+            Coin *a = p.coins;
+            int t = 0, first = 0, touched = 0;
+            for (; t < 200 && !p.landed; ++t) {
+                step(1);
+                touched |= p.clang;
+                if (p.blade_hits && !first && !p.clang && a->z > 340) {
+                    first = p.blade_hits;
+                    CHECK(angle * a->vx > 0 && first == (angle > 0 ? 1 : 2));
+                }
+                if (!angle && !touched)
+                    CHECK(!a->vx && !p.blade_hits);
+                if (!arcade && p.clang && p.impact_z >= 279 && p.impact_z <= 309)
+                    wedges |= 1 << (p.impact_x / 120);
+            }
+            if (angle > 40 || angle < -40)
+                CHECK(first);
+            blades |= first;
+            CHECK(p.landed && a->state == STATE_DECK);
+            left += a->x < 110;
+            center += a->x >= 140 && a->x <= 220;
+            right += a->x > 250;
+            if (t > longest)
+                longest = t;
+        }
+        CHECK(blades == 3 && (arcade || wedges == 7));
+        CHECK(left > 100 && center > 100 && right > 100);
+        printf("manual %d: 2400 landed, <110=%d center=%d >250=%d, longest=%d ticks\n",
+               arcade, left, center, right, longest);
+    }
+    // Identical end pose and incoming disc. A moving contact must impart
+    // more momentum than the same blade held still.
+    float vx[2];
+    for (int i = 0; i < 2; i++) {
+        p = (Pusher){.baffle_deg = 45 - 3*i, .baffle_target = 45};
+        CHECK(cpr_release(&p, GOLD, 1, 0));
+        p.coins[0].z = 378;
+        step(1);
+        CHECK(p.baffle_omega == 3*i && p.blade_hits == 1);
+        vx[i] = p.coins[0].vx;
+    }
+    CHECK(vx[1] > vx[0] + 1);
+}
 static void vertical(void) {
     for (int m = 0; m < 3; m++) {
         int lanes = 0, pins = 0, complete = 0, bounced = 0, gates = 0;
         for (int i = 0; i < 2400; i++) {
             p = (Pusher){.arcade = m == 2, .gate_phase = i*29%360, .phase = i*13%720};
-            int x = m == 1 ? 180 + (int)(145*cpr_sine(i*3)) : 25 + i%311;
-            CHECK(cpr_release(&p, SILVER, 3, x));
+            CHECK(cpr_release(&p, SILVER, 3, (i*47%101-50)*.04f));
             Coin *a = p.coins;
-            if (m == 1)
-                a->vx += 1.1f * cpr_sine(3*i + 90);
-            CHECK(a->state == STATE_FALLING && a->tilt == 90 && a->z == 360);
+            CHECK(a->state == STATE_FALLING && a->tilt == 90 && a->z == CPR_RELEASE);
+            CHECK(a->x >= 178 && a->x <= 182 && a->y == CPR_WALL_Y && !a->vx && a->vz < 0);
+            if (!m) {
+                // Exercise every pin approach independently of the mouth,
+                // as for a mid-flight save already at the wedge row.
+                a->x = 25 + i%311;
+                a->z = 323;
+                a->vz = -7;
+            } else
+                p.baffle_deg = cpr_max_angle(p.arcade) * cpr_sine(i*3);
             int hits = 0, gate = 0, lane = 0;
             for (int t = 0; t < 200 && !p.landed; t++) {
+                if (m)
+                    p.baffle_target = cpr_max_angle(p.arcade) * cpr_sine(3*(i+t+1));
                 step(1);
                 hits += p.impacts;
                 pins |= p.clang;
@@ -268,7 +333,7 @@ static void vertical(void) {
     }
     // A single coin cannot travel across an empty lower table by itself.
     p = (Pusher){0};
-    cpr_release(&p, GOLD, 1, 141);
+    cpr_release(&p, GOLD, 1, 0);
     step(400);
     CHECK(p.count == 1 && p.coins[0].y < CPR_EDGE);
 }
@@ -279,6 +344,7 @@ int main(void) {
     overhang();
     stack();
     avalanche();
+    baffles();
     vertical();
     soak();
     printf("cpr_physics PASS: %u assertions\n", checks);

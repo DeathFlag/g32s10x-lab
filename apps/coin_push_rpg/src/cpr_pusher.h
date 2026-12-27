@@ -6,7 +6,14 @@ enum {
     CPR_WIDTH = 360,
     CPR_EDGE = 360,
     CPR_SHELF = 19,
-    CPR_RELEASE = 360,
+    CPR_PIVOT_Z = 395,
+    CPR_HALF_GAP = 39,
+    CPR_BLADE = 69,
+    CPR_ROOT = 6,
+    CPR_RELEASE = CPR_PIVOT_Z + 3,
+    CPR_SPOUT_Y = 62,
+    CPR_SPOUT_Z = 68,
+    CPR_BAY_X = 202,
     CPR_ABYSS = -110,
     CPR_RADIUS = 11,
     CPR_PINS = 14,
@@ -27,17 +34,24 @@ typedef struct {
 typedef struct {
     int x, z, type, radius;
 } Pin;
+typedef struct {
+    float px, pz, dx, dz; // hinge and unit vector towards the tip
+} Blade;
 extern const Pin cpr_pins[CPR_PINS], cpr_guides[CPR_GUIDES];
 typedef struct {
     Coin coins[CPR_MAX];
     int count, phase, gate_phase, extension, blocked, rail, fallen, leaked;
     int arcade, gates, lanes[8], clang, impact_x, impact_z, landed, retired, impacts;
+    float baffle_target, baffle_deg, baffle_omega; // degrees, degrees, degrees/tick
+    int blade_hits;
     struct {
         int x, kind, tier, bonus;
     } hits[CPR_MAX];
 } Pusher;
 int cpr_add(Pusher *p, int kind, int tier, float x, float y, float z);
-int cpr_release(Pusher *p, int kind, int tier, int x);
+int cpr_release(Pusher *p, int kind, int tier, float jitter);
+static inline int cpr_max_angle(int arcade) { return arcade ? 46 : 54; }
+Blade cpr_blade(float degrees, int side);
 float cpr_front(const Pusher *p);
 int cpr_gate(const Pusher *p);
 void cpr_step(Pusher *p, int speed, int gate_radius);

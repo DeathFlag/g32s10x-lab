@@ -332,15 +332,53 @@ const Pin cpr_guides[CPR_GUIDES] = {
     {202, 133, STUD, 4}, {247, 127, STUD, 4}, {292, 133, STUD, 4}, {329, 127, STUD, 4}
 };
 
-int cpr_release(Pusher *p, int kind, int tier, int x) {
-    if (!cpr_add(p, kind, tier, x, CPR_WALL_Y, CPR_RELEASE))
+int cpr_release(Pusher *p, int kind, int tier, float jitter) {
+    if (!cpr_add(p, kind, tier, CPR_WIDTH / 2 + clamp(jitter, -2, 2), CPR_WALL_Y, CPR_RELEASE))
         return 0;
     Coin *a = &p->coins[p->count - 1];
     a->state = STATE_FALLING;
     a->tilt = 90;
-    a->vz = -1.3f;
-    a->vx = .24f * cpr_sine(p->phase + 73 * x);
+    a->vz = -2.8f;
     return 1;
+}
+
+Blade cpr_blade(float degrees, int side) {
+    // Interpolate the same table for the artwork and the half-step contacts.
+    int i = (int)(degrees + 90);
+    float f = degrees + 90 - i;
+    float x = cpr_sine(i - 90) * (1 - f) + cpr_sine(i - 89) * f;
+    float z = cpr_sine(i) * (1 - f) + cpr_sine(i + 1) * f;
+    float inv = 1 / cpr_root(x*x + z*z);
+    return (Blade){CPR_WIDTH / 2 + side * CPR_HALF_GAP, CPR_PIVOT_Z, x * inv, -z * inv};
+}
+
+static void deflect(Pusher *p, Coin *a, Blade b, float omega) {
+    float x = a->x - b.px, z = a->z - b.pz;
+    float s = clamp(x*b.dx + z*b.dz, 0, CPR_BLADE);
+    float radius = CPR_ROOT - s * ((CPR_ROOT - .7f) / CPR_BLADE);
+    float dx = x - s*b.dx, dz = z - s*b.dz;
+    float d2 = dx*dx + dz*dz, reach = a->radius + radius;
+    if (d2 >= reach*reach)
+        return;
+    float d = cpr_root(d2);
+    float nx = d > .001f ? dx/d : -b.dz, nz = d > .001f ? dz/d : b.dx;
+    a->x += nx * (reach - d);
+    a->z += nz * (reach - d);
+    // Rigid surface velocity omega x r at the actual contact, including
+    // the bevel. Only the closing component rebounds. Preserve the slide.
+    float rx = s*b.dx + radius*nx, rz = s*b.dz + radius*nz;
+    float vx = a->vx + omega*rz, vz = a->vz - omega*rx;
+    float normal = vx*nx + vz*nz;
+    if (normal >= 0)
+        return;
+    float tangent = clamp(vz*nx - vx*nz, normal * .035f, -normal * .035f);
+    a->vx = clamp(a->vx - 1.64f*normal*nx + tangent*nz, -9, 9);
+    a->vz = clamp(a->vz - 1.64f*normal*nz - tangent*nx, -8, 5);
+    if (normal < -1) {
+        p->blade_hits |= b.px < CPR_WIDTH / 2 ? 1 : 2;
+        p->impact_x = (int)(b.px + rx);
+        p->impact_z = (int)(b.pz + rz);
+    }
 }
 
 // The vertical disc is guided by the rear glass. Resolve the two sloping
@@ -380,12 +418,38 @@ static void bumper(Pusher *p, Coin *a, int x, float z, int type, float radius) {
     }
 }
 
-static void fall(Pusher *p, Coin *a, int gate_radius) {
+// Bonus flight uses the existing v3 falling+bonus bits. Keep these coins
+// out of the pinboard and deck broad phase until they reach the shelf.
+static void fountain(Pusher *p, Coin *a) {
+    a->vz -= .17f;
+    a->x += .5f * a->vx;
+    a->y += .5f * a->vy;
+    a->z += .5f * a->vz;
+    a->spin += a->vx > 0 ? 9 : -9;
+    a->tilt = 8 + (int)(37 * (.5f + .5f * cpr_sine(3 * a->spin)));
+    if (a->z <= CPR_SHELF) {
+        a->state = STATE_DECK;
+        a->z = CPR_SHELF;
+        a->vz *= -.24f;
+        a->vx *= .56f;
+        a->vy += 1.2f;
+        p->landed++;
+    }
+}
+static void fall(Pusher *p, Coin *a, int gate_radius, int sub) {
     float prior = a->z, old_x = a->x;
     a->vz = clamp(a->vz - .19f, -8, 5);
     a->z += a->vz * .5f;
     a->x += a->vx * .5f;
     a->spin += 5;
+    if (a->z >= CPR_PIVOT_Z - CPR_BLADE - a->radius - CPR_ROOT) {
+        float angle = p->baffle_deg - (2 - sub) * .5f * p->baffle_omega;
+        float omega = p->baffle_omega * .01745329252f;
+        Blade blade = cpr_blade(angle, -1);
+        deflect(p, a, blade, omega);
+        blade.px += 2 * CPR_HALF_GAP;
+        deflect(p, a, blade, omega);
+    }
     const Pin *pins = p->arcade ? cpr_guides : cpr_pins;
     for (int i = 0; i < (p->arcade ? CPR_GUIDES : CPR_PINS); i++) {
         const Pin *pin = pins + i;
@@ -460,6 +524,11 @@ static void detach(Pusher *p, Coin *a) {
 // One 60 Hz frame. The rear scraper holds coins on the return stroke.
 // The ledge recedes under them, spilling the overhang onto the fixed bed.
 void cpr_step(Pusher *p, int speed, int gate_radius) {
+    float limit = cpr_max_angle(p->arcade), prev = p->baffle_deg;
+    float target = clamp(p->baffle_target, -limit, limit);
+    p->baffle_deg = clamp(target, prev - 8, prev + 8);
+    p->baffle_omega = p->baffle_deg - prev;
+    p->blade_hits = 0;
     float old = cpr_front(p);
     p->phase = (p->phase + speed) % 720;
     // Engage the longer stroke only at rear dead centre. A backed-up
@@ -478,7 +547,10 @@ void cpr_step(Pusher *p, int speed, int gate_radius) {
         for (int i = 0; i < p->count; i++) {
             Coin *a = p->coins + i;
             if (a->state == STATE_FALLING) {
-                fall(p, a, gate_radius);
+                if (a->bonus)
+                    fountain(p, a);
+                else
+                    fall(p, a, gate_radius, sub);
                 continue;
             }
             if (a->state == STATE_DROPPING) {

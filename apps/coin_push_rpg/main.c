@@ -130,6 +130,7 @@ static void force_jp(void)
 {
     cpr.ui.paused = cpr.ui.tab = cpr.ui.slide = 0;
     cpr.m.wheel = 0;
+    cpr.m.spinning = cpr.m.line_time = cpr.m.payout_queue = cpr.m.display_time = cpr.m.stack = 0;
     cpr_reward(JACKPOT);
     if (cpr.p.mode != ARCADE)
         cpr_reward(WHEEL);
