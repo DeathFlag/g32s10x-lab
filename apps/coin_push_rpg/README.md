@@ -1,4 +1,4 @@
-# 推币勇者 · Coin Push RPG
+# 推币测试项目
 
 运行在 **G32S107 EVB（792 MHz RV32IMAC + FPU + 128-bit AIE SIMD + 32 MiB APS256 PSRAM + 480×854 60 Hz 触控屏）** 上的全屏横屏真 3D 推币机 RPG 游戏。核心引擎为 **纯 freestanding C11**，与主机端共享同一套 `854×480 RGB565` 3D 光栅化与刚体物理管线，支持 **PC 浏览器离线 WASM 直接试玩** 与 **开发板原生横屏触控高帧率运行**。
 
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="../../docs/media/coin-push-rpg-showcase.png" width="932" alt="推币勇者：雪原峡谷冒险、贪婪金龙首领挑战、纯推币机九宫格与 ALL 3000 两侧拱门喷币瀑布">
+  <img src="../../docs/media/coin-push-rpg-showcase.png" width="932" alt="推币测试项目：雪原峡谷冒险、贪婪金龙首领挑战、纯推币机九宫格与 ALL 3000 两侧拱门喷币瀑布">
 </p>
 <p align="center"><sub>左上：雪原峡谷 3D 冒险与 4 层钉板机台 · 右上：首领挑战（贪婪金龙） · 左下：纯推币机九宫格与八道集章 · 右下：ALL 3000 两侧拱门喷币瀑布与 16 层币塔</sub></p>
 
@@ -114,7 +114,7 @@ apps/coin_push_rpg/
 │   └── tests/              # 主机物理/游戏/板端 AIE 逐像素校验与 RV32 体积检查
 ├── host/
 │   ├── play.html           # 单文件离线 WASM 浏览器试玩版（约 505 KB）
-│   ├── cpr_wasm.c / build.ps1
+│   ├── wasm_shim.c / index.html / app.js / style.css / build.ps1
 ├── tools/                  # 字库生成、30 帧展示渲染、VM 构建、COM18 烧录与全自动验机脚本
 └── out/
     ├── showcase/           # 30 张 854×480 实渲展示帧与 showcase_grid.png

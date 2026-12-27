@@ -23,7 +23,7 @@
 
 无需开发板即可在 PC 上体验代表项目或运行主机回归测试：
 
-- **离线试玩《推币勇者》**：下载并双击打开 [`apps/coin_push_rpg/host/play.html`](apps/coin_push_rpg/host/play.html)，单文件内嵌 WebAssembly，浏览器直接体验全屏横屏 3D 双机台推币机（`Space` / 点击连发投币，按住拖动控制摆臂倾角，`1–5` 打开养成抽屉，`M` 切换纯推币机模式）。
+- **离线试玩「推币测试项目」**：下载并双击打开 [`apps/coin_push_rpg/host/play.html`](apps/coin_push_rpg/host/play.html)，单文件内嵌 WebAssembly，浏览器直接体验全屏横屏 3D 双机台推币机（`Space` / 点击连发投币，按住拖动控制摆臂倾角，`1–5` 打开养成抽屉，`M` 切换纯推币机模式）。
 - **离线试玩《霓虹弹球地牢》**：下载并双击打开 [`apps/neon_pinball_dungeon/host/play.html`](apps/neon_pinball_dungeon/host/play.html)，单文件内嵌 WebAssembly，浏览器直接运行（`A/D` 控制挡板，`Space` 蓄力发球，`1/2/3` 选择遗物）。
 - **使用 THE HUB 副屏控制台**：已有配套板端固件的用户可直接下载 [Windows 免安装控制台 V3（`THE_HUB_Console_V3.exe`）](https://github.com/DeathFlag/g32s10x-lab/releases/download/the-hub-v2.26.0/THE_HUB_Console_V3.exe)（[Release 发行页与校验值](https://github.com/DeathFlag/g32s10x-lab/releases/tag/the-hub-v2.26.0)）。
 - **运行全部主机回归测试**（Linux / WSL，需 CMake ≥ 3.16 与 C11 编译器）：
@@ -37,12 +37,12 @@
 
 ## 核心项目
 
-### 1. 推币勇者（Coin Push RPG）
+### 1. 推币测试项目
 
 > 854×480 全屏横屏真 3D 推币机 RPG · 冒险 / 纯推币双机台 · 128-bit AIE 硬币加速 · SFC NAND 完整存档
 
 <p align="center">
-  <img src="docs/media/coin-push-rpg-showcase.png" width="932" alt="推币勇者：雪原峡谷冒险、贪婪金龙首领挑战、纯推币机九宫格与 ALL 3000 两侧拱门喷币瀑布">
+  <img src="docs/media/coin-push-rpg-showcase.png" width="932" alt="推币测试项目：雪原峡谷冒险、贪婪金龙首领挑战、纯推币机九宫格与 ALL 3000 两侧拱门喷币瀑布">
 </p>
 <p align="center"><sub>左上：雪原峡谷 3D 冒险与 4 层钉板机台 · 右上：首领挑战（贪婪金龙） · 左下：纯推币机九宫格与八道集章 · 右下：ALL 3000 两侧拱门喷币瀑布与 16 层币塔</sub></p>
 
@@ -127,7 +127,7 @@
 
 | 项目 | 功能概述 | 目录与文档 |
 | --- | --- | --- |
-| **推币勇者** | 854×480 全屏横屏真 3D 推币机 RPG，冒险/纯推币双机台、真实挡板与拱门抛币物理、AIE 硬币缓存与 NAND 存档 | [`apps/coin_push_rpg/`](apps/coin_push_rpg/README.md) |
+| **推币测试项目** | 854×480 全屏横屏真 3D 推币机 RPG，冒险/纯推币双机台、真实挡板与拱门抛币物理、AIE 硬币缓存与 NAND 存档 | [`apps/coin_push_rpg/`](apps/coin_push_rpg/README.md) |
 | **霓虹弹球地牢** | 60 FPS 像素风弹球肉鸽，3 大 Boss、8 种遗物、AIE 向量渲染、双指触控与 NAND 存档 | [`apps/neon_pinball_dungeon/`](apps/neon_pinball_dungeon/README.md) |
 | **THE HUB** | USB 2.0 60 Hz 副屏 / 触控 / 音频套件（ANCHOR 1.3.0 + AETHER 5.1.1）与 Windows 控制台 | [`apps/usb_display/`](apps/usb_display/README.md) |
 | **掌上光追** | 实时软件光追（镜面反射、软阴影、球体碰撞、16 采样静帧细化），作为 THE HUB 主题构建 | [`apps/usb_display/ui/themes/handheld_rt/`](apps/usb_display/ui/themes/handheld_rt/) |
@@ -158,9 +158,9 @@
 
 | 项目 | 测试场景 | 内部渲染 → 面板输出 | 实测送显帧率 | 关键耗时 / 备注 |
 | --- | --- | --- | ---: | --- |
-| **推币勇者** | 1:1 纯推币机（青蓝山崖） | 854×480 → 480×854 (90°/270°) | **59.56 FPS** | 绘制 P50 **6.98 ms**，60 Hz 满帧 + AIE 硬币缓存 |
-| **推币勇者** | 峰值 JP 爆发（288 币瀑布） | 854×480 → 480×854 (90°/270°) | **58.07 FPS** | 绘制 P50 **9.26 ms**，两侧 3D 拱门抛币 |
-| **推币勇者** | 常规冒险（全屏 3D 峡谷） | 854×480 → 480×854 (90°/270°) | **45.90 FPS** | 绘制 P50 **16.84 ms**，含 AIE 脏块旋转 |
+| **推币测试项目** | 1:1 纯推币机（青蓝山崖） | 854×480 → 480×854 (90°/270°) | **59.56 FPS** | 绘制 P50 **6.98 ms**，60 Hz 满帧 + AIE 硬币缓存 |
+| **推币测试项目** | 峰值 JP 爆发（288 币瀑布） | 854×480 → 480×854 (90°/270°) | **58.07 FPS** | 绘制 P50 **9.26 ms**，两侧 3D 拱门抛币 |
+| **推币测试项目** | 常规冒险（全屏 3D 峡谷） | 854×480 → 480×854 (90°/270°) | **45.90 FPS** | 绘制 P50 **16.84 ms**，含 AIE 脏块旋转 |
 | **霓虹弹球地牢** | Stage 1 实战流程 | 480×854 → 480×854 | **59.50 FPS** | 渲染 P50 **4.40 ms**，60 Hz 面板零掉帧 |
 | **霓虹弹球地牢** | Stage 2 极寒晶渊 Boss | 480×854 → 480×854 | **59.34 FPS** | 渲染 P50 **5.02 ms**，128-bit AIE 加速 |
 | **Space Sandbox 0.7.2** | SOLAR 默认场景 | 480×854 → 480×854 | **47 FPS** | 光栅化中位数 **11.83 ms**（50 Hz 面板） |
@@ -174,7 +174,7 @@
 
 ### 1. 主机回归测试
 
-根目录的 `CTest` 覆盖 **10 组核心测试**（包括《推币勇者》物理与双机台游戏测试、《霓虹弹球地牢》327 项物理与整机测试、掌上光追、2D/3D 光栅化与山景射线）：
+根目录的 `CTest` 覆盖 **10 组核心测试**（包括「推币测试项目」物理与双机台游戏测试、《霓虹弹球地牢》327 项物理与整机测试、掌上光追、2D/3D 光栅化与山景射线）：
 
 ```sh
 # 在临时目录编译并运行全部 CTest
@@ -198,7 +198,7 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 映射完成后，在 **SDK 根目录**运行对应项目的构建命令：
 
 ```sh
-# 推币勇者（自动隔离构建，不修改 SDK .config）
+# 推币测试项目（自动隔离构建，不修改 SDK .config）
 bash app/coin_push_rpg/tools/build.sh
 
 # 霓虹弹球地牢（自动隔离构建，不修改 SDK .config）
@@ -238,7 +238,7 @@ g32s10x-lab/
 <details>
 <summary>没有开发板可以体验或验证哪些内容？</summary>
 
-可以直接在浏览器打开 [`apps/coin_push_rpg/host/play.html`](apps/coin_push_rpg/host/play.html) 体验完整版 3D《推币勇者》，或打开 [`apps/neon_pinball_dungeon/host/play.html`](apps/neon_pinball_dungeon/host/play.html) 体验《霓虹弹球地牢》；也可以运行 `sh tools/run-host-tests.sh` 在主机上编译并验证推币/弹球物理、软件光追及 2D/3D 光栅化代码。
+可以直接在浏览器打开 [`apps/coin_push_rpg/host/play.html`](apps/coin_push_rpg/host/play.html) 体验完整版 3D「推币测试项目」，或打开 [`apps/neon_pinball_dungeon/host/play.html`](apps/neon_pinball_dungeon/host/play.html) 体验《霓虹弹球地牢》；也可以运行 `sh tools/run-host-tests.sh` 在主机上编译并验证推币/弹球物理、软件光追及 2D/3D 光栅化代码。
 
 </details>
 
@@ -252,6 +252,6 @@ g32s10x-lab/
 <details>
 <summary>部分应用为何需要额外准备资源文件？</summary>
 
-本地聊天（`llm_chat`）、端侧图像生成（`anime_gen`）和图形演示集（`orbit-matte.rgb565`）依赖体积较大的模型权重或外部素材，未随源码仓库一并提交，集成时按各自目录的 README 补齐即可。《推币勇者》、《霓虹弹球地牢》与 Space Sandbox 所需的全部模型、贴图和字库均已内嵌于源码，可直接编译。
+本地聊天（`llm_chat`）、端侧图像生成（`anime_gen`）和图形演示集（`orbit-matte.rgb565`）依赖体积较大的模型权重或外部素材，未随源码仓库一并提交，集成时按各自目录的 README 补齐即可。「推币测试项目」、《霓虹弹球地牢》与 Space Sandbox 所需的全部模型、贴图和字库均已内嵌于源码，可直接编译。
 
 </details>
