@@ -5,7 +5,7 @@ endif()
 
 set(SDK_V0_APP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/main.c")
 target_include_directories(${SDK_V0_IMAGE_TARGET} PRIVATE
-    "${SDK_ROOT}/code/middleware/image_accel/include")
+    "${LAB_LIBS}/image_accel/include")
 
 option(IMAGE_ACCEL_V0_SHARED_PSRAM "Enable the experimental V0 shared PSRAM worker" OFF)
 if(IMAGE_ACCEL_V0_SHARED_PSRAM)

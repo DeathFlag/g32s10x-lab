@@ -1,14 +1,15 @@
 """Configure/reconfigure the real CMake selection in an isolated host project."""
 from pathlib import Path
-import hashlib,json,shutil,subprocess,tempfile,sys
+import os,hashlib,json,shutil,subprocess,tempfile,sys
 
 def run(src,sdk):
     sys.path.insert(0,str(src/'ui'))
     from theme_manifest import build_inputs,load_theme,sources
     cmake=sdk/'tools/cmake/linux/cmake-3.28.6-linux-x86_64/bin/cmake'
     with tempfile.TemporaryDirectory(prefix='g32_theme_select_') as directory:
-        temp=Path(directory);app=temp/'app/usb_display'
-        shutil.copytree(sdk/'code/middleware/graphics/include',temp/'code/middleware/graphics/include')
+        temp=Path(directory);app=temp/'apps/usb_display'
+        graphics=src.parents[1]/'libs/graphics/include'
+        assets=Path(os.environ['LAB_PRIVATE_ASSETS_ROOT'])/'usb_display'
         shutil.copytree(src,app,ignore=shutil.ignore_patterns('hub_tests','perf_tests','__pycache__'))
         layout=app/'ui/themes/steampunk/assets/steam_layout.inc'
         scratch=layout.with_name('local.inc')
@@ -32,7 +33,9 @@ def run(src,sdk):
         layout.write_bytes(original)
         assert hashes()==before
         print('Layout PASS: bundle, steampunk, aether changed and restored, endfield unchanged',before,changed)
-        (temp/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.28)\nproject(theme_probe C)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nset(SDK_FIRMWARE_TARGET theme_probe)\nadd_library(theme_probe STATIC "${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/hub_ui.c")\ninclude("${CMAKE_CURRENT_SOURCE_DIR}/app/usb_display/ui/theme_build.cmake")\n')
+        (temp/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.28)\nproject(theme_probe C)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nset(SDK_FIRMWARE_TARGET theme_probe)\nadd_library(theme_probe STATIC "${CMAKE_CURRENT_SOURCE_DIR}/apps/usb_display/hub_ui.c")\ninclude("${CMAKE_CURRENT_SOURCE_DIR}/apps/usb_display/ui/theme_build.cmake")\n')
+        with (temp/'CMakeLists.txt').open('a') as project:
+            project.write(f'target_include_directories(theme_probe PRIVATE "{graphics}" "{assets}" "{assets}/ui/core" "{assets}/ui/themes/handheld_rt")\n')
         build=temp/'build'
         def configure(theme,success=True):
             result=subprocess.run([str(cmake),'-S',str(temp),'-B',str(build),'-DHUB_THEME='+theme],capture_output=True,text=True)
@@ -67,4 +70,4 @@ def run(src,sdk):
     print('Theme selection PASS: bundle and four single themes, no unused widget data, invalid IDs/API rejected, source default')
 
 if __name__=='__main__':
-    base=Path(__file__).resolve().parent;run(base.parent,base.parents[2])
+    base=Path(__file__).resolve().parent;run(base.parent,Path(os.environ['IM_SDK_ROOT']))

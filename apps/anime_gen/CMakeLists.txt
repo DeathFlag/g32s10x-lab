@@ -1,3 +1,4 @@
+lab_display_link(${SDK_FIRMWARE_TARGET} LVGL)
 set(anime_src "${CMAKE_CURRENT_LIST_DIR}")
 set(fat_source "${SDK_ROOT}/code/third_party/fatfs/ff.c")
 set(fat_private "${CMAKE_CURRENT_BINARY_DIR}/anime-fatfs/ff.c")
@@ -22,13 +23,13 @@ get_source_file_property(fat_options "${fat_source}" TARGET_DIRECTORY imde_tp_fa
 if(fat_options)
     set_source_files_properties("${fat_private}" TARGET_DIRECTORY imde_tp_fatfs_v1 PROPERTIES COMPILE_OPTIONS "${fat_options}")
 endif()
-set(chat_src "${SDK_ROOT}/app/llm_chat")
+set(chat_src "${LAB_APPS}/llm_chat")
 set(anime_tinycrypt "${SDK_ROOT}/code/devices/wireless/atbm6162/ble_host/nimble_v42/ext/tinycrypt")
 set_source_files_properties("${anime_tinycrypt}/src/sha256.c" "${anime_tinycrypt}/src/utils.c"
     PROPERTIES COMPILE_OPTIONS "-includestdint.h;-includestring.h")
-set(tnpu_data "${chat_src}/tnpu_reference")
+set(tnpu_data "${LAB_ASSETS}/llm_chat/tnpu_reference")
 set(batch_dir "${CMAKE_BINARY_DIR}/anime-tnpu")
-set(batch_linker "${SDK_ROOT}/test/g32s10/module/tnpu/eval_stress/tnpu_device/tnpu_test_ops.ld")
+set(batch_linker "${LAB_TNPU}/tnpu_device/tnpu_test_ops.ld")
 file(GLOB tnpu_tool_paths "/opt/riscv32-ingenic-linux-tools-*/bin" "${SDK_ROOT}/tools/toolchains/*linux*/bin")
 find_program(ANIME_TNPU_LINKER NAMES riscv32-unknown-linux-gnu-ld riscv32-linux-gnu-ld
     HINTS ${tnpu_tool_paths} NO_CMAKE_FIND_ROOT_PATH)
@@ -66,7 +67,7 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${anime_src}/anime_gallery_hash.c" "${anime_tinycrypt}/src/sha256.c" "${anime_tinycrypt}/src/utils.c"
     "${anime_src}/prompt.c" "${anime_src}/anime_keyboard.c" "${anime_src}/anime_ime.c"
     "${anime_src}/anime_ime_asset.c" "${chat_src}/chat_tf.c"
-    "${chat_src}/lv_font_chat_sc_16.c"
+    "${LAB_ASSETS}/llm_chat/lv_font_chat_sc_16.c"
     "${anime_src}/anima/text.c" "${anime_src}/anima/tokens.c" "${anime_src}/anima/dense.c"
     "${anime_src}/anima/panel_worker.c"
     "${anime_src}/anima/dit.c" "${anime_src}/anima/vae.c" "${anime_src}/anima/generate.c"
@@ -77,7 +78,7 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${anime_src}/anime_style.c" "${anime_src}/anime_panel.c" "${anime_src}/anime_input_tune.c" "${anime_src}/anime_attention_tune.c" "${anime_src}/anime_fastconv.c"
     "${anime_src}/anime_tiny.c" "${anime_src}/anime_decoder_rows.c" "${anime_src}/anime_benchmark.c" "${anime_src}/anime_pack.c"
     "${anime_src}/anime_text_prepared.c")
-set(ime_asset "${anime_src}/anime_ime.bin")
+set(ime_asset "${LAB_ASSETS}/anime_gen/anime_ime.bin")
 set_source_files_properties("${anime_src}/anime_ime_asset.c" PROPERTIES
     COMPILE_DEFINITIONS "ANIME_IME_ASSET=\"${ime_asset}\""
     OBJECT_DEPENDS "${ime_asset}")

@@ -3,21 +3,34 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __riscv
-#include "image_accel.h"
+#ifdef LAB_COPROC
+#include "coproc.h"
+#endif
+#ifdef LAB_GFX_DEVICE
+#include "gfx_device.h"
 #include "im_time.h"
-#include "ipc.h"
-#include "ipc_msg.h"
 #endif
 
-static mtn_ray_scene_t land;
+/* The message spans are word-aligned in both the shared mailbox and
+ * the host fixture. Keep copies inside the mailbox ownership interval. */
+_Static_assert(offsetof(mtn_ray_shared_t,tile)%4==0 && sizeof(mtn_ray_tile_t)%16==0 &&
+               RT_CELLS%16==0 && _Alignof(mtn_ray_shared_t)>=4 &&
+               _Alignof(mtn_ray_tile_t)>=4,"mailbox copy alignment");
+static inline void copy_span(void *dst, const void *src, size_t n)
+{
+    for (size_t i=0;i<n;i+=16)
+        __builtin_memcpy(__builtin_assume_aligned((uint8_t *)dst+i,4),
+                         __builtin_assume_aligned((const uint8_t *)src+i,4),16);
+}
+
+_Alignas(4) static mtn_ray_scene_t land;
 static uint8_t surface_material[RT_CELLS];
 static mtn_surface_light_t lightmap[RT_CELLS];
 static mtn_ray_tile_t raw;
 static uint8_t filtered[RT_PIXELS];
 static mtn_ray_job_t request;
 static mtn_ray_stats_t stats;
-static uint32_t terrain_seed, epoch, issued_epoch, active, filter_ticket, sequence, batches,
+static uint32_t terrain_seed, epoch, issued_epoch, active, batches,
     refresh;
 static unsigned quality = 2, phases, history[4], dispatch_frame;
 static int ore_index = -1;
@@ -26,50 +39,30 @@ static float ore_radius;
 static int16_t history_eye[3], history_light[3];
 static uint16_t ore_color[RT_FACETS];
 static bool mapped, valid, overlay_sent;
-static volatile uintptr_t mailbox;
-#ifdef __riscv
-static uint32_t since, next_hello, retried_at;
-static bool registered, accelerator_owned;
-static void fence(void)
-{
-    __asm__ volatile("fence iorw,iorw" ::: "memory");
-}
-static error_code_t peer(uint32_t type, const void *payload, uint32_t size, void *ctx)
-{
-    (void)type;
-    (void)ctx;
-    mtn_ray_hello_t p;
-    if (size != sizeof(p))
-        return IM_ERR_INVALID_PARAM;
-    memcpy(&p, payload, sizeof(p));
-    if (p.abi != RT_ABI || p.bytes != sizeof(mtn_ray_shared_t) || (p.address & 63) ||
-        p.address < 0x12000000U || p.address > 0x12010000U - p.bytes)
-        return IM_ERR_INVALID_PARAM;
-    mailbox = p.address;
-    return IM_OK;
-}
+static uint64_t filter_ticket;
+#ifdef LAB_COPROC
+static cp_channel_t channel={.service={RT_ABI,RT_HELLO,RT_READY,RT_JOB,sizeof(mtn_ray_shared_t),64,true}};
+static mtn_ray_shared_t *mailbox;
 static bool connect(void)
 {
-    if (mailbox)
-        return true;
-    if (!registered)
-        registered = ipc_msg_register_handler(RT_READY, peer, NULL) == IM_OK;
-    if (!registered || ipc_init() != IM_OK)
-        return false;
-    uint32_t tick = sys_time_get_ms();
-    if (!next_hello || (int32_t)(tick - next_hello) >= 0) {
-        (void)ipc_msg_send_to_core(RT_HELLO, NULL, 0);
-        next_hello = tick + 120;
-    }
-    return mailbox != 0;
-}
-#else
-static mtn_ray_shared_t host_worker;
-static bool connect(void)
-{
-    mailbox = (uintptr_t)&host_worker;
+    if (!cp_ready(&channel)) return false;
+    mailbox=(mtn_ray_shared_t *)channel.address;
     return true;
 }
+#else
+static uint32_t sequence;
+static mtn_ray_shared_t host_worker;
+static mtn_ray_shared_t *const mailbox=&host_worker;
+static bool connect(void) { return true; }
+#endif
+#ifdef LAB_GFX_DEVICE
+static gfx_context_t accelerator;
+static const gfx_job_t filter={
+    .op=GFX_FILTER3,
+    .input={GFX_FMT_A8,32,32,{{raw.blocked,RT_PIXELS,32}}},
+    .output={GFX_FMT_A8,32,32,{{filtered,RT_PIXELS,32}}},
+    .kernel={1,1,1,1,1,1,1,1,1}
+};
 #endif
 static int bound(int v, int lo, int hi)
 {
@@ -250,66 +243,50 @@ static void publish(void)
 static void poll_jobs(void)
 {
     if (filter_ticket) {
-#ifdef __riscv
-        image_accel_result_t result;
-        int rc = image_accel_poll(filter_ticket, &result);
-        if (rc == IMAGE_ACCEL_PENDING)
-            return;
-        filter_ticket = 0;
-        if (rc || result.engine != IMAGE_ACCEL_TNPU) {
-            ++stats.failures;
-            return;
-        }
-        ++stats.tnpu;
-        stats.filter_us = result.elapsed_us;
+#ifdef LAB_GFX_DEVICE
+        gfx_result_t result;
+        int rc=gfx_poll(&accelerator,filter_ticket,&result);
+        if (rc==GFX_PENDING) return;
+        filter_ticket=0;
+        if (rc) { ++stats.failures; return; }
+        if (result.backend==GFX_TNPU) ++stats.tnpu;
+        else ++stats.cpu_filters;
+        stats.filter_us=result.elapsed_us;
 #else
-        filter_ticket = 0;
+        filter_ticket=0;
 #endif
         publish();
     }
-    if (!active)
-        return;
-    mtn_ray_shared_t *shared = (mtn_ray_shared_t *)mailbox;
-    if (*(volatile uint32_t *)&shared->done != active) {
-#ifdef __riscv
-        uint32_t now = (uint32_t)sys_time_get_us();
-        if (now - retried_at > 300000U) {
-            /* Reissue the same immutable job. Completion ownership never
-             * transfers to a different frame while V0 can still read it. */
-            if (ipc_msg_send_to_core(RT_JOB, &request, sizeof(request)) == IM_OK)
-                ++stats.retries;
-            retried_at = now;
-        }
-#endif
+    if (!active) return;
+    mtn_ray_shared_t *shared=mailbox;
+#ifdef LAB_COPROC
+    int state=cp_poll(&channel,active,&shared->done,300000U);
+    if (state) {
+        if (state==CP_TIMEOUT && cp_retry(&channel,&request,sizeof(request),300000U))
+            ++stats.retries;
         return;
     }
-#ifdef __riscv
-    fence();
     ++stats.v0;
-    stats.v0_us = (uint32_t)sys_time_get_us() - since;
+    stats.v0_us=channel.received-channel.sent;
+    /* Single producer. Retain shared storage until the result has been copied. */
+    if (issued_epoch==epoch && quality) copy_span(&raw,&shared->tile,sizeof(raw));
+    stats.cycles=shared->cycles;
+    cp_release(&channel,active);
+#else
+    ++stats.cpu_tiles;
+    copy_span(&raw,&shared->tile,sizeof(raw));
 #endif
-    stats.cycles = shared->cycles;
-    active = 0;
-    if (issued_epoch != epoch || !quality)
-        return;
-    memcpy(&raw, &shared->tile, sizeof(raw));
+    active=0;
+    if (issued_epoch!=epoch || !quality) return;
     stats.rays += raw.rays;
     stats.hits += raw.hits;
     stats.refl_hits += raw.refl_hits;
     stats.refl_sky += raw.refl_sky;
-#ifdef __riscv
-    if (!accelerator_owned)
-        accelerator_owned = image_accel_open() == 0;
-    const image_accel_job_t job = {.engine = IMAGE_ACCEL_TNPU,
-                                   .operation = IMAGE_ACCEL_FILTER3,
-                                   .work.filter = {.input = raw.blocked,
-                                                   .out = filtered,
-                                                   .input_stride = 32,
-                                                   .output_stride = 32,
-                                                   .kernel = {1, 1, 1, 1, 1, 1, 1, 1, 1}}};
-    if (!accelerator_owned || image_accel_submit(&job, &filter_ticket)) {
+#ifdef LAB_GFX_DEVICE
+    if ((!accelerator.opened && gfx_open(&accelerator,NULL)) ||
+        gfx_submit(&accelerator,&filter,&filter_ticket)) {
         ++stats.failures;
-        filter_ticket = 0;
+        filter_ticket=0;
     }
 #else
     for (int y = 0; y < 32; ++y)
@@ -357,13 +334,13 @@ void mountain_rays_begin(const mountain_sim_t *s, mtn_vec3_t key, mtn_vec3_t eye
     if (!overlay_sent || (int32_t)(s->frame - refresh) >= 16 || s->frame < refresh) {
         update_objects(s);
         if (!overlay_sent)
-            memcpy(shared->scene.ground, land.ground, sizeof(land.ground));
-        memcpy(shared->scene.surface, land.surface, sizeof(land.surface));
+            copy_span(shared->scene.ground, land.ground, sizeof(land.ground));
+        copy_span(shared->scene.surface, land.surface, sizeof(land.surface));
         refresh = s->frame;
         overlay_sent = true;
     }
     request = (mtn_ray_job_t){
-        .ticket = ++sequence,
+        .ticket = 0,
         .light = {(int16_t)(key.x * 128), (int16_t)(key.y * 128), (int16_t)(key.z * 128)},
         .eye = {(int16_t)(eye.x * 128), (int16_t)(eye.y * 128), (int16_t)(eye.z * 128)},
         .key = (uint8_t)strength,
@@ -388,17 +365,20 @@ void mountain_rays_begin(const mountain_sim_t *s, mtn_vec3_t key, mtn_vec3_t eye
         memcpy(history_eye, request.eye, sizeof(history_eye));
         memcpy(history_light, request.light, sizeof(history_light));
     }
-    if (!request.ticket)
-        request.ticket = ++sequence;
     memcpy(request.sky_low, low, 3);
     memcpy(request.sky_high, high, 3);
-#ifdef __riscv
-    fence();
-    since = retried_at = (uint32_t)sys_time_get_us();
-    if (ipc_msg_send_to_core(RT_JOB, &request, sizeof(request)) != IM_OK)
-        return;
+#ifdef LAB_COPROC
+    if (cp_submit(&channel,&request,sizeof(request))) return;
 #else
+    if (!++sequence) ++sequence;
+    request.ticket=sequence;
+#ifdef LAB_GFX_DEVICE
+    uint32_t begin=(uint32_t)sys_time_get_us();
+#endif
     mountain_trace_tile(&shared->scene, &request, &shared->tile);
+#ifdef LAB_GFX_DEVICE
+    stats.cpu_us=(uint32_t)sys_time_get_us()-begin;
+#endif
     shared->done = request.ticket;
 #endif
     issued_epoch = epoch;

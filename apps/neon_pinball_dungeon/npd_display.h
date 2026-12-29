@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "graphics565_swapchain.h"
+#include "gfx_display.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,9 +14,9 @@ extern "C" {
 #define NPD_DISP_H 854U
 #define NPD_SHOT_HALF_W (NPD_DISP_W / 2U)
 #define NPD_SHOT_HALF_H (NPD_DISP_H / 2U)
-#define NPD_DISPLAY_HISTORY GRAPHICS565_SWAPCHAIN_HISTORY
+#define NPD_DISPLAY_HISTORY GFX_HISTORY
 
-typedef graphics565_swapchain_state_t npd_display_state_t;
+typedef gfx_swapchain_state_t npd_display_state_t;
 
 typedef struct {
     int id;

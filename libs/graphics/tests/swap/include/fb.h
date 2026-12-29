@@ -25,6 +25,7 @@ typedef struct {
     uint32_t bytes_per_line, bytes_per_frame;
 } fb_info_t;
 
+int fb_disable(fb_handle_t *handle);
 int fb_is_enabled(fb_handle_t *handle, bool *enabled);
 int fb_get_input_source(fb_handle_t *handle, fb_layer_source_t *source);
 int fb_get_info(fb_handle_t *handle, fb_info_t *info);

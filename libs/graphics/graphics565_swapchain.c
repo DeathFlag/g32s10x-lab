@@ -1,588 +1,447 @@
-#include "graphics565_swapchain.h"
+#include "gfx_display.h"
+#include "graphics565_damage.h"
 
-#include "dpu_regs.h"
-#include "im_cache.h"
-#include "im_error.h"
-#include "im_mmio.h"
-#include "im_time.h"
-#include "os/os.h"
+enum { DISPLAY_WAIT_US = 250000U };
 
-#include <stddef.h>
+int gfx_swapchain_open(gfx_swapchain_t *c, const gfx_display_ops_t *ops, void *dev, bool triple)
+{
+    gfx_geometry_t g = {0};
+    if (!c || c->ops || !ops || !ops->get_geometry || !ops->cache_sync || !ops->commit ||
+        !ops->query_retire || !ops->prove_scanout || !ops->drain_and_reset ||
+        !ops->now_us || !ops->yield_ms || !ops->lock || !ops->unlock ||
+        ops->get_geometry(dev, &g) || g.pages < 2 || g.pages > 3 ||
+        g.rotation >= 360 || g.rotation % 90 || g.stride > UINT32_MAX ||
+        (g.pixel_format != GFX_FMT_RGB565 && g.pixel_format != GFX_FMT_A8))
+        return -1;
+    unsigned n = triple ? g.pages : 2;
+    for (unsigned i=0; i<n; ++i) {
+        gfx_surface_t s={g.pixel_format,g.width,g.height,{{g.plane[i],g.page_bytes,g.stride}}};
+        if (!gfx_surface_valid(&s)) return -1;
+        for (unsigned j=0; j<i; ++j) {
+            uintptr_t a=(uintptr_t)g.plane[i], b=(uintptr_t)g.plane[j];
+            if (a < b+g.page_bytes && b < a+g.page_bytes) return -1;
+        }
+    }
+    c->ops=ops;
+    c->device=dev;
+    c->info=g;
+    c->pipeline=(gfx_pipeline_t){.drawing=-1,.queued=-1,.presenting=-1,.retiring=-1,
+        .use_site=g.supports_proof,.async=n==3,.buffers=n};
+    return 0;
+}
 
-enum { DISPLAY_WAIT_US = 250000U, SITE_PROOF_US = 25000U };
-
-_Static_assert(offsetof(dpu_regs_t, layer_site) == 0x3100,
-               "SDK offset for DC_LAY0_SITE differs from the G32S10 manual");
-
-typedef struct {
-    uint32_t scan, address;
-    bool scan_valid, confirmed;
-    uint32_t count_errors;
-} scan_proof_t;
-
-typedef struct {
-    uint32_t draw_us, present_us;
-} frame_sample_t;
-
-typedef struct {
-    /* Only drawing is writable by the producer. The other indices, including
-     * retiring, stay reserved until the presenter proves them safe to reuse. */
-    int front, drawing, queued, presenting, retiring;
-    uint32_t next_draw_us, retire_scan, submitted, presented, errors;
-    uint32_t confirmed, fallback, last_site;
-    bool failed, async, use_site, retire_scan_valid;
-    unsigned buffers;
-    /* Observation counters, updated at events under display_lock. */
-    uint32_t obs_queued, obs_queue_waits, obs_queue_timeouts;
-    uint32_t obs_submit_ok, obs_submit_failed, obs_full_pans;
-    uint32_t obs_pending_waits, obs_pending_timeouts;
-    uint32_t obs_retire_confirmed, obs_retire_conservative, obs_retire_released;
-    uint32_t obs_scan_count_errors;
-} pipeline_t;
-
-typedef struct {
-    const uint16_t *background;
-    uint32_t generation, stride;
-    graphics565_damage_t damage;
-} slot_content_t;
-
-static fb_handle_t *display;
-static fb_info_t info;
-static uint16_t *planes[3];
-/* Only the single drawing producer changes content records. */
-static slot_content_t contents[3];
-static bool lease_restored;
-static uintptr_t physical_spans[3];
-static size_t raster_bytes;
-static bool site_usable;
-static DEFINE_MUTEX(display_lock);
-
-static pipeline_t pipeline = {
-    .front = 0,
-    .drawing = -1,
-    .queued = -1,
-    .presenting = -1,
-    .retiring = -1,
-    .use_site = true,
-    .buffers = 2,
-};
-static frame_sample_t history[GRAPHICS565_SWAPCHAIN_HISTORY];
-
-static bool damage_valid(const graphics565_damage_t *damage)
+int gfx_swapchain_close(gfx_swapchain_t *c)
+{
+    /* Pump must have joined. A failed commit can only be cleared by an
+     * independent hardware stop, never by a timeout or a stale event. */
+    if (!c || !c->ops || c->pipeline.drawing>=0 ||
+        (!c->pipeline.failed && c->pipeline.presenting>=0)) return -1;
+    c->pipeline.failed=true;
+    if (c->ops->drain_and_reset(c->device)) return -1;
+    *c=(gfx_swapchain_t){0};
+    return 0;
+}
+static bool rgb_surface(const gfx_surface_t *s, graphics565_surface_t *o)
+{
+    if (!gfx_surface_valid(s) || s->pixel_format!=GFX_FMT_RGB565 || s->planes[0].stride>UINT32_MAX)
+        return false;
+    *o=(graphics565_surface_t){s->planes[0].data,s->planes[0].bytes/2,s->width,s->height,
+                               (uint32_t)(s->planes[0].stride/2)};
+    return true;
+}
+static bool damage_valid(gfx_swapchain_t *c, const gfx_damage_t *damage)
 {
     if (!damage || damage->count > GRAPHICS565_DAMAGE_MAX_RECTS)
         return false;
     for (size_t i = 0; i < damage->count; ++i) {
         const graphics565_rect_t r = damage->rects[i];
-        if (!r.width || !r.height || r.x >= info.width || r.y >= info.height ||
-            r.width > info.width - r.x || r.height > info.height - r.y)
+        if (!r.width || !r.height || r.x >= c->info.width || r.y >= c->info.height ||
+            r.width > c->info.width - r.x || r.height > c->info.height - r.y)
             return false;
     }
     return true;
 }
 
-static uint32_t now_us(void)
-{
-    return (uint32_t)sys_time_get_us();
-}
-
-static bool read_scan_count(uint32_t *count)
-{
-    uint64_t frames;
-    if (fb_get_frame_end_count(display, &frames) != IM_OK)
-        return false;
-    *count = (uint32_t)frames;
-    return true;
-}
-
-static void retire_finished(void)
+static void retire_finished(gfx_swapchain_t *c)
 {
     uint32_t count;
-    if (pipeline.retiring < 0)
+    if (c->pipeline.retiring < 0)
         return;
-    if (!read_scan_count(&count)) {
-        pipeline.obs_scan_count_errors++;
+    if (!c->ops->query_retire(c->device, &count)) {
+        c->pipeline.obs_scan_count_errors++;
         return;
     }
-    if (!pipeline.retire_scan_valid) {
-        pipeline.retire_scan = count;
-        pipeline.retire_scan_valid = true;
-    } else if (count != pipeline.retire_scan) {
-        pipeline.retiring = -1;
-        pipeline.obs_retire_released++;
+    if (!c->pipeline.retire_scan_valid) {
+        c->pipeline.retire_scan = count;
+        c->pipeline.retire_scan_valid = true;
+    } else if ((int32_t)(count - c->pipeline.retire_scan) > 0) {
+        c->pipeline.retiring = -1;
+        c->pipeline.obs_retire_released++;
     }
 }
 
-/* DC_LAY0_SITE reports the DDR address of the current layer pixel. This
- * proof starts only after the SDK observes DISPLAY_END for the submission.
- * Require physical address progress in the new plane, so a frozen/stale
- * SITE value does not release the old plane or descriptor. */
-static scan_proof_t prove_scan(int slot, bool enabled)
-{
-    scan_proof_t proof = {0};
-    proof.scan_valid = read_scan_count(&proof.scan);
-    if (!proof.scan_valid) {
-        proof.count_errors++;
-        return proof;
-    }
-    if (!enabled || !site_usable)
-        return proof;
-    const uintptr_t base = physical_spans[slot];
-    const uint32_t begin = now_us();
-    uint32_t previous = 0;
-    bool seen = false;
-    do {
-        proof.address = DPU->layer_site;
-        if ((DPU->status & DPU_STATUS_WORKING_MASK) && proof.address >= base &&
-            (uintptr_t)proof.address - base < raster_bytes) {
-            if (seen && proof.address != previous) {
-                proof.confirmed = true;
-                break;
-            }
-            previous = proof.address;
-            seen = true;
-        } else {
-            seen = false;
-        }
-        uint32_t count;
-        if (!read_scan_count(&count)) {
-            proof.count_errors++;
-            break;
-        }
-        if (count != proof.scan)
-            break;
-        os_msleep(1U);
-    } while (now_us() - begin < SITE_PROOF_US);
-    return proof;
-}
-
-static void complete(int rc, uint32_t draw, uint32_t elapsed, scan_proof_t proof)
+static void complete(gfx_swapchain_t *c, int rc, uint32_t draw, uint32_t elapsed, gfx_scan_proof_t proof)
 {
     /* Caller holds display_lock. Even a timeout after commit may have handed
      * the descriptor to the panel. Refuse to recycle any buffer in that case. */
-    pipeline.obs_scan_count_errors += proof.count_errors;
-    if (rc != IM_OK) {
-        pipeline.errors++;
-        pipeline.failed = true;
+    c->pipeline.obs_scan_count_errors += proof.count_errors;
+    if (rc != 0) {
+        c->pipeline.errors++;
+        c->pipeline.failed = true;
         return;
     }
-    pipeline.retiring = proof.confirmed ? -1 : pipeline.front;
-    pipeline.retire_scan = proof.scan;
-    pipeline.retire_scan_valid = proof.scan_valid;
-    pipeline.last_site = proof.address;
+    c->pipeline.retiring = proof.confirmed ? -1 : c->pipeline.front;
+    c->pipeline.retire_scan = proof.scan;
+    c->pipeline.retire_scan_valid = proof.scan_valid;
+    c->pipeline.last_site = proof.address;
     if (proof.confirmed) {
-        pipeline.confirmed++;
-        pipeline.obs_retire_confirmed++;
+        c->pipeline.confirmed++;
+        c->pipeline.obs_retire_confirmed++;
     } else {
-        pipeline.fallback++;
-        pipeline.obs_retire_conservative++;
+        c->pipeline.fallback++;
+        c->pipeline.obs_retire_conservative++;
     }
-    pipeline.front = pipeline.presenting;
-    pipeline.presenting = -1;
-    history[pipeline.presented % GRAPHICS565_SWAPCHAIN_HISTORY] = (frame_sample_t){draw, elapsed};
-    pipeline.presented++;
+    c->pipeline.front = c->pipeline.presenting;
+    c->pipeline.presenting = -1;
+    c->history[c->pipeline.presented % GFX_HISTORY] = (gfx_frame_sample_t){draw, elapsed};
+    c->pipeline.presented++;
 }
 
 /* Submit outside display_lock so the producer can render during scanout. */
-static int submit_slot(int slot, bool site_enabled, uint32_t draw_us)
+static int submit_slot(gfx_swapchain_t *c, int slot, bool site_enabled, uint32_t draw_us)
 {
-    const uint32_t start = now_us();
-    const int rc = (int)fb_pan_display(display, (uint32_t)slot);
-    const scan_proof_t proof = rc == IM_OK ? prove_scan(slot, site_enabled) : (scan_proof_t){0};
-    const uint32_t elapsed = now_us() - start;
-    os_mutex_lock(&display_lock);
-    if (rc == IM_OK) {
-        pipeline.obs_submit_ok++;
-        pipeline.obs_full_pans++;
+    const uint32_t start = c->ops->now_us(c->device);
+    const gfx_damage_t *dirty = c->contents[slot].background && !c->needs_full[slot] ?
+                              &c->contents[slot].damage : NULL;
+    int rc = c->ops->cache_sync(c->device,slot,dirty);
+    if (!rc) rc = c->ops->commit(c->device,slot);
+    const gfx_scan_proof_t proof = rc == 0 ? c->ops->prove_scanout(c->device,slot, site_enabled) : (gfx_scan_proof_t){0};
+    const uint32_t elapsed = c->ops->now_us(c->device) - start;
+    c->ops->lock(c->device);
+    if (rc == 0) {
+        c->pipeline.obs_submit_ok++;
+        c->pipeline.obs_full_pans++;
     } else {
-        pipeline.obs_submit_failed++;
+        c->pipeline.obs_submit_failed++;
     }
-    complete(rc, draw_us, elapsed, proof);
-    os_mutex_unlock(&display_lock);
-    return rc == IM_OK ? 0 : -1;
+    complete(c, rc, draw_us, elapsed, proof);
+    c->ops->unlock(c->device);
+    return rc == 0 ? 0 : -1;
 }
 
-static void presenter(void *arg)
+
+int gfx_swapchain_pump(gfx_swapchain_t *c)
 {
-    (void)arg;
-    for (;;) {
-        os_mutex_lock(&display_lock);
-        retire_finished();
-        if (pipeline.failed || pipeline.queued < 0 || pipeline.retiring >= 0) {
-            os_mutex_unlock(&display_lock);
-            os_msleep(1U);
-            continue;
-        }
-        const int slot = pipeline.queued;
-        const uint32_t draw = pipeline.next_draw_us;
-        const bool site_enabled = pipeline.use_site;
-        pipeline.queued = -1;
-        pipeline.presenting = slot;
-        pipeline.submitted++;
-        os_mutex_unlock(&display_lock);
-        (void)submit_slot(slot, site_enabled, draw);
+    if ((!c || !c->ops)) return -1;
+    c->ops->lock(c->device);
+    retire_finished(c);
+    if (c->pipeline.failed || c->pipeline.queued < 0 || c->pipeline.retiring >= 0 || c->pipeline.presenting >= 0) {
+        int rc=c->pipeline.failed ? -1 : 0;
+        c->ops->unlock(c->device);
+        return rc;
     }
+    const int slot = c->pipeline.queued;
+    const uint32_t draw = c->pipeline.next_draw_us;
+    const bool enabled = c->pipeline.use_site;
+    c->pipeline.queued = -1;
+    c->pipeline.presenting = slot;
+    c->pipeline.submitted++;
+    c->ops->unlock(c->device);
+    return submit_slot(c, slot,enabled,draw) ? -1 : 1;
 }
-
-/* Use the very same virtual-to-physical mapping as DPU layer descriptors.
- * Require contiguous and disjoint physical ranges before accepting SITE. */
-static bool init_spans(void)
-{
-    raster_bytes = (size_t)info.bytes_per_line * info.height;
-    if (!raster_bytes || raster_bytes > UINT32_MAX)
-        return false;
-    const size_t last = raster_bytes - 1U;
-    for (unsigned i = 0; i < pipeline.buffers; i++) {
-        const uint8_t *plane = (const uint8_t *)planes[i];
-        const uintptr_t physical = im_mmio_virt_to_phys(plane);
-        if (physical > UINT32_MAX - last || im_mmio_virt_to_phys(plane + last) != physical + last)
-            return false;
-        physical_spans[i] = physical;
-        for (unsigned j = 0; j < i; j++) {
-            const uintptr_t old = physical_spans[j];
-            if (physical <= old + last && old <= physical + last)
-                return false;
-        }
-    }
-    return true;
-}
-
-int graphics565_swapchain_init(fb_handle_t *handle, bool try_triple_buffer)
-{
-    fb_info_t candidate;
-    fb_layer_source_t source;
-    bool enabled;
-    if (display || !handle || fb_is_enabled(handle, &enabled) != IM_OK || !enabled ||
-        fb_get_input_source(handle, &source) != IM_OK || source != FB_LAYER_SOURCE_MEMORY ||
-        fb_get_info(handle, &candidate) != IM_OK || !candidate.fb_mem ||
-        candidate.frame_count < 2U || candidate.format != FB_PIXEL_FORMAT_RGB565 ||
-        !candidate.width || !candidate.height ||
-        (((uintptr_t)candidate.fb_mem | candidate.bytes_per_line | candidate.bytes_per_frame) & 1U) ||
-        candidate.bytes_per_line < (uint32_t)candidate.width * sizeof(uint16_t) ||
-        candidate.bytes_per_line > candidate.bytes_per_frame / candidate.height ||
-        candidate.bytes_per_frame > (UINTPTR_MAX - (uintptr_t)candidate.fb_mem) / 2U)
-        return -1;
-
-    display = handle;
-    info = candidate;
-    planes[0] = info.fb_mem;
-    planes[1] = (uint16_t *)((uint8_t *)info.fb_mem + info.bytes_per_frame);
-    os_mutex_init(&display_lock);
-    if (try_triple_buffer && info.frame_count >= 3U &&
-        info.bytes_per_frame <= (UINTPTR_MAX - (uintptr_t)info.fb_mem) / 3U)
-        planes[2] = (uint16_t *)((uint8_t *)info.fb_mem + 2U * info.bytes_per_frame);
-    if (planes[2]) {
-        pipeline.buffers = 3;
-        pipeline.async = true;
-        site_usable = init_spans();
-        if (!os_thread_create("gfx565_present", 6144, presenter, NULL)) {
-            pipeline.buffers = 2;
-            pipeline.async = false;
-            planes[2] = NULL;
-        }
-    }
-    if (pipeline.buffers == 2)
-        site_usable = init_spans();
-    return 0;
-}
-
-static graphics565_surface_t surface_for_slot(unsigned slot)
+static graphics565_surface_t surface_for_slot(gfx_swapchain_t *c, unsigned slot)
 {
     return (graphics565_surface_t){
-        .pixels = planes[slot],
-        .pixel_count = info.bytes_per_frame / sizeof(uint16_t),
-        .width = info.width,
-        .height = info.height,
-        .stride = graphics565_swapchain_stride(),
+        .pixels = c->info.plane[slot],
+        .pixel_count = c->info.page_bytes / sizeof(uint16_t),
+        .width = c->info.width,
+        .height = c->info.height,
+        .stride = (uint32_t)(c->info.stride/2),
     };
 }
 
-int graphics565_swapchain_acquire(graphics565_surface_t *surface)
+int gfx_swapchain_acquire(gfx_swapchain_t *c, gfx_surface_t *surface)
 {
-    if (!display || !surface)
+    if ((!c || !c->ops) || !surface)
         return -1;
-    *surface = (graphics565_surface_t){0};
-    const uint32_t start = now_us();
+    *surface = (gfx_surface_t){0};
+    const uint32_t start = c->ops->now_us(c->device);
     do {
-        os_mutex_lock(&display_lock);
-        retire_finished();
-        if (pipeline.failed || pipeline.drawing >= 0) {
-            os_mutex_unlock(&display_lock);
+        c->ops->lock(c->device);
+        retire_finished(c);
+        if (c->pipeline.failed || c->pipeline.drawing >= 0) {
+            c->ops->unlock(c->device);
             return -1;
         }
-        for (unsigned slot = 0; slot < pipeline.buffers; slot++) {
+        for (unsigned slot = 0; slot < c->pipeline.buffers; slot++) {
             const int i = (int)slot;
-            if (i != pipeline.front && i != pipeline.queued &&
-                i != pipeline.presenting && i != pipeline.retiring) {
-                pipeline.drawing = i;
-                lease_restored = false;
-                *surface = surface_for_slot(slot);
-                os_mutex_unlock(&display_lock);
+            if (i != c->pipeline.front && i != c->pipeline.queued &&
+                i != c->pipeline.presenting && i != c->pipeline.retiring) {
+                c->pipeline.drawing = i;
+                c->lease_restored = false;
+                *surface = (gfx_surface_t){c->info.pixel_format, c->info.width, c->info.height, {{c->info.plane[slot],c->info.page_bytes,c->info.stride}}};
+                c->ops->unlock(c->device);
                 return 0;
             }
         }
-        os_mutex_unlock(&display_lock);
-        os_msleep(1U);
-    } while (now_us() - start < DISPLAY_WAIT_US);
+        c->ops->unlock(c->device);
+        c->ops->yield_ms(c->device);
+    } while (c->ops->now_us(c->device) - start < DISPLAY_WAIT_US);
     return -1;
 }
 
-int graphics565_swapchain_restore_background(const graphics565_surface_t *background,
+int gfx_swapchain_restore(gfx_swapchain_t *c, const gfx_surface_t *bg,
                                               uint32_t generation, size_t *pixels_restored)
 {
     if (pixels_restored)
         *pixels_restored = 0;
-    if (!display || !background)
+    graphics565_surface_t converted;
+    const graphics565_surface_t *background=&converted;
+    if ((!c || !c->ops) || c->info.pixel_format!=GFX_FMT_RGB565 || !rgb_surface(bg,&converted))
         return -1;
-    os_mutex_lock(&display_lock);
-    const int slot = pipeline.drawing;
-    const bool ready = slot >= 0 && !pipeline.failed && !lease_restored;
-    os_mutex_unlock(&display_lock);
+    c->ops->lock(c->device);
+    const int slot = c->pipeline.drawing;
+    const bool ready = slot >= 0 && !c->pipeline.failed && !c->lease_restored;
+    c->ops->unlock(c->device);
     if (!ready)
         return -1;
 
     /* The sole producer still holds this slot, and the presenter can continue
      * scanning another slot during the copy. */
-    slot_content_t *content = &contents[slot];
-    const graphics565_surface_t surface = surface_for_slot((unsigned)slot);
+    gfx_slot_content_t *content = &c->contents[slot];
+    const graphics565_surface_t surface = surface_for_slot(c, (unsigned)slot);
     const bool same_background = content->background == background->pixels &&
                                  content->generation == generation &&
                                  content->stride == background->stride;
-    const graphics565_damage_t *damaged = same_background ? &content->damage : NULL;
+    const gfx_damage_t *damaged = same_background ? &content->damage : NULL;
     if (graphics565_damage_copy(&surface, background, damaged, pixels_restored) != GRAPHICS565_OK) {
         return -1;
     }
 
-    *content = (slot_content_t){
-        .background = background->pixels,
-        .generation = generation,
-        .stride = background->stride,
-    };
-    lease_restored = true;
+    c->needs_full[slot] = !same_background || content->damage.count != 0;
+    /* Entries beyond count are private and never read. Avoid clearing
+     * a whole 48-rectangle list on every restored frame. */
+    content->background = background->pixels;
+    content->generation = generation;
+    content->stride = background->stride;
+    content->damage.count = 0;
+    c->lease_restored = true;
     return 0;
 }
 
 /* Caller holds display_lock. Writes during an abandoned lease are unknown. */
-static void discard_lease(void)
+static void discard_lease(gfx_swapchain_t *c)
 {
-    if (pipeline.drawing >= 0) {
-        contents[pipeline.drawing].background = NULL;
+    if (c->pipeline.drawing >= 0) {
+        c->contents[c->pipeline.drawing].background = NULL;
     }
-    pipeline.drawing = -1;
-    lease_restored = false;
+    c->pipeline.drawing = -1;
+    c->lease_restored = false;
 }
 
-void graphics565_swapchain_discard(void)
+void gfx_swapchain_discard(gfx_swapchain_t *c)
 {
-    if (!display)
+    if ((!c || !c->ops))
         return;
-    os_mutex_lock(&display_lock);
-    discard_lease();
-    os_mutex_unlock(&display_lock);
+    c->ops->lock(c->device);
+    discard_lease(c);
+    c->ops->unlock(c->device);
 }
 
-uint32_t graphics565_swapchain_stride(void)
+static int wait_pending(gfx_swapchain_t *c, bool wait_retired)
 {
-    return info.bytes_per_line / sizeof(uint16_t);
-}
-
-static int wait_pending(bool wait_retired)
-{
-    if (!display)
+    if ((!c || !c->ops))
         return -1;
-    const uint32_t start = now_us();
+    const uint32_t start = c->ops->now_us(c->device);
     bool waited = false;
     do {
-        os_mutex_lock(&display_lock);
-        retire_finished();
-        const bool stopped = pipeline.failed;
-        const bool idle = pipeline.queued < 0 && pipeline.presenting < 0 &&
-                          (!wait_retired || pipeline.retiring < 0);
+        c->ops->lock(c->device);
+        retire_finished(c);
+        const bool stopped = c->pipeline.failed;
+        const bool idle = c->pipeline.queued < 0 && c->pipeline.presenting < 0 &&
+                          (!wait_retired || c->pipeline.retiring < 0);
         if (!stopped && !idle && !waited) {
             waited = true;
-            pipeline.obs_pending_waits++;
+            c->pipeline.obs_pending_waits++;
         }
-        os_mutex_unlock(&display_lock);
+        c->ops->unlock(c->device);
         if (stopped)
             return -1;
         if (idle)
             return 0;
-        os_msleep(1U);
-    } while (now_us() - start < DISPLAY_WAIT_US);
-    os_mutex_lock(&display_lock);
-    pipeline.obs_pending_timeouts++;
-    os_mutex_unlock(&display_lock);
+        c->ops->yield_ms(c->device);
+    } while (c->ops->now_us(c->device) - start < DISPLAY_WAIT_US);
+    c->ops->lock(c->device);
+    c->pipeline.obs_pending_timeouts++;
+    c->ops->unlock(c->device);
     return -1;
 }
 
-int graphics565_swapchain_wait_idle(void)
+int gfx_swapchain_wait_idle(gfx_swapchain_t *c)
 {
-    return wait_pending(true);
+    return wait_pending(c, true);
 }
 
-int graphics565_swapchain_present(uint32_t draw_us)
+int gfx_swapchain_present(gfx_swapchain_t *c, uint32_t draw_us, const gfx_damage_t *damage)
 {
-    return graphics565_swapchain_present_damage(draw_us, NULL);
-}
-
-int graphics565_swapchain_present_damage(uint32_t draw_us, const graphics565_damage_t *damage)
-{
-    if (!display)
+    if ((!c || !c->ops))
         return -1;
-    const uint32_t queue_start = now_us();
+    const uint32_t queue_start = c->ops->now_us(c->device);
     bool queue_waited = false;
-    os_mutex_lock(&display_lock);
-    while (!pipeline.failed && pipeline.drawing >= 0 && pipeline.queued >= 0 &&
-           now_us() - queue_start < DISPLAY_WAIT_US) {
+    c->ops->lock(c->device);
+    while (!c->pipeline.failed && c->pipeline.drawing >= 0 && c->pipeline.queued >= 0 &&
+           c->ops->now_us(c->device) - queue_start < DISPLAY_WAIT_US) {
         if (!queue_waited) {
             queue_waited = true;
-            pipeline.obs_queue_waits++;
+            c->pipeline.obs_queue_waits++;
         }
-        os_mutex_unlock(&display_lock);
-        os_msleep(1U);
-        os_mutex_lock(&display_lock);
+        c->ops->unlock(c->device);
+        c->ops->yield_ms(c->device);
+        c->ops->lock(c->device);
     }
-    if (pipeline.failed || pipeline.drawing < 0 || pipeline.queued >= 0) {
-        if (queue_waited && pipeline.drawing >= 0 && pipeline.queued >= 0)
-            pipeline.obs_queue_timeouts++;
-        if (!pipeline.failed)
-            pipeline.errors++;
+    if (c->pipeline.failed || c->pipeline.drawing < 0 || c->pipeline.queued >= 0) {
+        if (queue_waited && c->pipeline.drawing >= 0 && c->pipeline.queued >= 0)
+            c->pipeline.obs_queue_timeouts++;
+        if (!c->pipeline.failed)
+            c->pipeline.errors++;
         /* This lease has never been handed to the DPU. */
-        discard_lease();
-        os_mutex_unlock(&display_lock);
+        discard_lease(c);
+        c->ops->unlock(c->device);
         return -1;
     }
-    const int slot = pipeline.drawing;
-    const bool valid_damage = lease_restored && damage_valid(damage);
+    const int slot = c->pipeline.drawing;
+    const bool valid_damage = c->lease_restored && damage_valid(c, damage);
     if (valid_damage)
-        contents[slot].damage = *damage;
+        c->contents[slot].damage = *damage;
     else
-        contents[slot].background = NULL;
-    pipeline.drawing = -1;
-    lease_restored = false;
-    if (pipeline.buffers == 3) {
-        pipeline.next_draw_us = draw_us;
-        pipeline.queued = slot;
-        pipeline.obs_queued++;
-        const bool async = pipeline.async;
-        os_mutex_unlock(&display_lock);
-        return async ? 0 : wait_pending(false);
+        c->contents[slot].background = NULL;
+    c->pipeline.drawing = -1;
+    c->lease_restored = false;
+    if (c->pipeline.buffers == 3) {
+        c->pipeline.next_draw_us = draw_us;
+        c->pipeline.queued = slot;
+        c->pipeline.obs_queued++;
+        const bool async = c->pipeline.async;
+        c->ops->unlock(c->device);
+        return async ? 0 : wait_pending(c, false);
     }
-    pipeline.presenting = slot;
-    pipeline.submitted++;
-    const bool site_enabled = pipeline.use_site;
-    os_mutex_unlock(&display_lock);
-    return submit_slot(slot, site_enabled, draw_us);
+    c->pipeline.presenting = slot;
+    c->pipeline.submitted++;
+    const bool site_enabled = c->pipeline.use_site;
+    c->ops->unlock(c->device);
+    return submit_slot(c, slot, site_enabled, draw_us);
 }
 
-unsigned graphics565_swapchain_measure(graphics565_swapchain_state_t *state, uint32_t first,
+unsigned gfx_swapchain_measure(gfx_swapchain_t *c, gfx_swapchain_state_t *state, uint32_t first,
                                        uint32_t *draws, uint32_t *pans, unsigned capacity)
 {
     if (!state)
         return 0U;
-    if (!display) {
-        *state = (graphics565_swapchain_state_t){0};
+    if ((!c || !c->ops)) {
+        *state = (gfx_swapchain_state_t){0};
         return 0U;
     }
     if (!draws || !pans)
         capacity = 0U;
-    os_mutex_lock(&display_lock);
+    c->ops->lock(c->device);
     uint32_t scans = 0;
-    if (!read_scan_count(&scans))
-        pipeline.obs_scan_count_errors++;
-    *state = (graphics565_swapchain_state_t){
-        .submitted = pipeline.submitted,
-        .presented = pipeline.presented,
-        .errors = pipeline.errors,
+    if (!c->ops->query_retire(c->device, &scans))
+        c->pipeline.obs_scan_count_errors++;
+    *state = (gfx_swapchain_state_t){
+        .submitted = c->pipeline.submitted,
+        .presented = c->pipeline.presented,
+        .errors = c->pipeline.errors,
         .scans = scans,
-        .time_us = now_us(),
-        .buffers = pipeline.buffers,
-        .asynchronous = pipeline.async,
-        .site_confirmed = pipeline.confirmed,
-        .site_fallback = pipeline.fallback,
-        .last_site = pipeline.last_site,
-        .site_enabled = pipeline.use_site && site_usable,
+        .time_us = c->ops->now_us(c->device),
+        .buffers = c->pipeline.buffers,
+        .asynchronous = c->pipeline.async,
+        .site_confirmed = c->pipeline.confirmed,
+        .site_fallback = c->pipeline.fallback,
+        .last_site = c->pipeline.last_site,
+        .site_enabled = c->pipeline.use_site && c->info.supports_proof,
     };
-    uint32_t count = pipeline.presented - first;
-    if (count > GRAPHICS565_SWAPCHAIN_HISTORY)
-        count = GRAPHICS565_SWAPCHAIN_HISTORY;
+    uint32_t count = c->pipeline.presented - first;
+    if (count > GFX_HISTORY)
+        count = GFX_HISTORY;
     if (count > capacity)
         count = capacity;
     for (unsigned i = 0; i < count; i++) {
-        const frame_sample_t sample = history[(pipeline.presented - count + i) % GRAPHICS565_SWAPCHAIN_HISTORY];
+        const gfx_frame_sample_t sample = c->history[(c->pipeline.presented - count + i) % GFX_HISTORY];
         draws[i] = sample.draw_us;
         pans[i] = sample.present_us;
     }
-    os_mutex_unlock(&display_lock);
+    c->ops->unlock(c->device);
     return (unsigned)count;
 }
 
-unsigned graphics565_swapchain_observe(unsigned sections,
-                                       graphics565_swapchain_observe_t *state)
+unsigned gfx_swapchain_observe(gfx_swapchain_t *c, unsigned sections,
+                                       gfx_swapchain_observe_t *state)
 {
     if (!state)
         return 0U;
-    *state = (graphics565_swapchain_observe_t){0};
-    sections &= GRAPHICS565_SWAPCHAIN_OBSERVE_ALL;
-    if (!display || !sections)
+    *state = (gfx_swapchain_observe_t){0};
+    sections &= GFX_OBSERVE_ALL;
+    if ((!c || !c->ops) || !sections)
         return 0U;
-    os_mutex_lock(&display_lock);
-    if (sections & GRAPHICS565_SWAPCHAIN_OBSERVE_QUEUE) {
-        state->queued = pipeline.obs_queued;
-        state->queue_waits = pipeline.obs_queue_waits;
-        state->queue_timeouts = pipeline.obs_queue_timeouts;
+    c->ops->lock(c->device);
+    if (sections & GFX_OBSERVE_QUEUE) {
+        state->queued = c->pipeline.obs_queued;
+        state->queue_waits = c->pipeline.obs_queue_waits;
+        state->queue_timeouts = c->pipeline.obs_queue_timeouts;
     }
-    if (sections & GRAPHICS565_SWAPCHAIN_OBSERVE_SUBMIT) {
-        state->submit_ok = pipeline.obs_submit_ok;
-        state->submit_failed = pipeline.obs_submit_failed;
-        state->full_pans = pipeline.obs_full_pans;
+    if (sections & GFX_OBSERVE_SUBMIT) {
+        state->submit_ok = c->pipeline.obs_submit_ok;
+        state->submit_failed = c->pipeline.obs_submit_failed;
+        state->full_pans = c->pipeline.obs_full_pans;
     }
-    if (sections & GRAPHICS565_SWAPCHAIN_OBSERVE_WAIT) {
-        state->pending_waits = pipeline.obs_pending_waits;
-        state->pending_timeouts = pipeline.obs_pending_timeouts;
+    if (sections & GFX_OBSERVE_WAIT) {
+        state->pending_waits = c->pipeline.obs_pending_waits;
+        state->pending_timeouts = c->pipeline.obs_pending_timeouts;
     }
-    if (sections & GRAPHICS565_SWAPCHAIN_OBSERVE_RETIRE) {
-        state->retire_confirmed = pipeline.obs_retire_confirmed;
-        state->retire_conservative = pipeline.obs_retire_conservative;
-        state->retire_released = pipeline.obs_retire_released;
-        state->scan_count_errors = pipeline.obs_scan_count_errors;
+    if (sections & GFX_OBSERVE_RETIRE) {
+        state->retire_confirmed = c->pipeline.obs_retire_confirmed;
+        state->retire_conservative = c->pipeline.obs_retire_conservative;
+        state->retire_released = c->pipeline.obs_retire_released;
+        state->scan_count_errors = c->pipeline.obs_scan_count_errors;
     }
-    os_mutex_unlock(&display_lock);
+    c->ops->unlock(c->device);
     return sections;
 }
 
-int graphics565_swapchain_set_async(bool active)
+int gfx_swapchain_set_async(gfx_swapchain_t *c, bool active)
 {
-    if (graphics565_swapchain_wait_idle())
+    if (gfx_swapchain_wait_idle(c))
         return -1;
-    os_mutex_lock(&display_lock);
-    const int rc = active && pipeline.buffers < 3 ? -1 : 0;
+    c->ops->lock(c->device);
+    const int rc = active && c->pipeline.buffers < 3 ? -1 : 0;
     if (!rc)
-        pipeline.async = active;
-    os_mutex_unlock(&display_lock);
+        c->pipeline.async = active;
+    c->ops->unlock(c->device);
     return rc;
 }
 
-int graphics565_swapchain_set_site(bool active)
+int gfx_swapchain_set_proof(gfx_swapchain_t *c, bool active)
 {
-    if (graphics565_swapchain_wait_idle())
+    if (gfx_swapchain_wait_idle(c))
         return -1;
-    os_mutex_lock(&display_lock);
-    const int rc = active && !site_usable ? -1 : 0;
+    c->ops->lock(c->device);
+    const int rc = active && !c->info.supports_proof ? -1 : 0;
     if (!rc)
-        pipeline.use_site = active;
-    os_mutex_unlock(&display_lock);
+        c->pipeline.use_site = active;
+    c->ops->unlock(c->device);
     return rc;
 }
 
-int graphics565_swapchain_copy_front(const graphics565_surface_t *destination, uint32_t step)
+int gfx_swapchain_copy_front(gfx_swapchain_t *c,const gfx_surface_t *dst, uint32_t step)
 {
-    if (!display || !destination || !destination->pixels || !step ||
+    graphics565_surface_t converted;
+    const graphics565_surface_t *destination=&converted;
+    if ((!c || !c->ops) || c->info.pixel_format!=GFX_FMT_RGB565 || !rgb_surface(dst,&converted) || !destination->pixels || !step ||
         (uintptr_t)destination->pixels % _Alignof(uint16_t) ||
         !destination->width || !destination->height ||
         destination->stride < destination->width ||
-        destination->width - 1U > (info.width - 1U) / step ||
-        destination->height - 1U > (info.height - 1U) / step)
+        destination->width - 1U > (c->info.width - 1U) / step ||
+        destination->height - 1U > (c->info.height - 1U) / step)
         return -1;
 
     const uint32_t last_row = destination->height - 1U;
@@ -593,25 +452,25 @@ int graphics565_swapchain_copy_front(const graphics565_surface_t *destination, u
     if (used > destination->pixel_count || used > (UINTPTR_MAX - start) / sizeof(uint16_t))
         return -1;
     const uintptr_t end = start + used * sizeof(uint16_t);
-    for (unsigned slot = 0; slot < pipeline.buffers; ++slot) {
-        const uintptr_t base = (uintptr_t)planes[slot];
-        if (start < base + info.bytes_per_frame && end > base)
+    for (unsigned slot = 0; slot < c->pipeline.buffers; ++slot) {
+        const uintptr_t base = (uintptr_t)c->info.plane[slot];
+        if (start < base + c->info.page_bytes && end > base)
             return -1;
     }
 
-    os_mutex_lock(&display_lock);
-    if (!pipeline.presented || pipeline.failed) {
-        os_mutex_unlock(&display_lock);
+    c->ops->lock(c->device);
+    if (!c->pipeline.presented || c->pipeline.failed) {
+        c->ops->unlock(c->device);
         return -1;
     }
-    const uint16_t *source = planes[pipeline.front];
-    const uint32_t stride = graphics565_swapchain_stride();
+    const uint16_t *source = c->info.plane[c->pipeline.front];
+    const uint32_t stride = (uint32_t)(c->info.stride/2);
     for (uint32_t y = 0; y < destination->height; ++y) {
         const uint16_t *src = source + (size_t)y * step * stride;
         uint16_t *dst = destination->pixels + (size_t)y * destination->stride;
         for (uint32_t x = 0; x < destination->width; ++x)
             dst[x] = src[x * step];
     }
-    os_mutex_unlock(&display_lock);
+    c->ops->unlock(c->device);
     return 0;
 }

@@ -3,7 +3,7 @@
 set -eu
 
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-sdk=$(CDPATH= cd -- "$test_dir/../../../../.." && pwd)
+sdk="$IM_SDK_ROOT"
 out=$(mktemp -d)
 cleanup()
 {

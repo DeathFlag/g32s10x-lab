@@ -2,7 +2,7 @@
 
 #ifndef SHOWCASE_FX_HOST
 #include "im_time.h"
-#include "image_accel.h"
+#include "gfx_device.h"
 #endif
 
 #include <stdbool.h>
@@ -21,7 +21,7 @@ struct fx_state {
     showcase_fx_light_t lights[SHOWCASE_FX_MAX_LIGHTS];
     unsigned count;
     uint32_t phase;
-    uint8_t field[FIELD_SIZE];
+    _Alignas(64) uint8_t field[FIELD_SIZE];
     uint8_t cpu_output[FIELD_SIZE];
     int top;
     unsigned left, right, first, last;
@@ -30,7 +30,8 @@ struct fx_state {
 #ifndef SHOWCASE_FX_HOST
     _Alignas(64) uint8_t tnpu_input[FIELD_SIZE];
     _Alignas(64) uint8_t tnpu_output[FIELD_SIZE];
-    uint32_t ticket;
+    uint64_t ticket;
+    gfx_context_t engine;
     unsigned acquired, current_ticket;
 #endif
 };
@@ -142,7 +143,11 @@ static void splat_lights(void)
     /* Shift by whole cells, so motion cannot make a light jump at window shifts. */
     fx.top = origin < 0 ? 0 : (int)min_u((unsigned)origin,
         SHOWCASE_FX_HEIGHT - FIELD_HEIGHT) / CELL * CELL;
-    memset(fx.field, 0, sizeof(fx.field));
+    /* Keep the existing integer weights. Use fixed aligned spans rather
+     * than the byte-at-a-time target libc for the small light field. */
+    _Static_assert(FIELD_SIZE % 16 == 0,"light field alignment");
+    for (size_t i=0; i<FIELD_SIZE; i+=16)
+        __builtin_memset(__builtin_assume_aligned(fx.field+i,16),0,16);
     for (unsigned i = 0; i < fx.count; ++i) {
         const showcase_fx_light_t *const light = &fx.lights[i];
         const int y = light->y - fx.top;
@@ -188,10 +193,11 @@ static void reference_filter(void)
 }
 
 #ifndef SHOWCASE_FX_HOST
-static const image_accel_job_t glow_filter = {
-    .engine = IMAGE_ACCEL_TNPU,
-    .operation = IMAGE_ACCEL_FILTER3,
-    .work.filter = {fx.tnpu_input, fx.tnpu_output, GRID, GRID, {1, 2, 1, 2, 4, 2, 1, 2, 1}},
+static const gfx_job_t glow_filter = {
+    .op=GFX_FILTER3, .backend=GFX_AUTO,
+    .input={GFX_FMT_A8,GRID,GRID,{{fx.tnpu_input,FIELD_SIZE,GRID}}},
+    .output={GFX_FMT_A8,GRID,GRID,{{fx.tnpu_output,FIELD_SIZE,GRID}}},
+    .kernel={1,2,1,2,4,2,1,2,1},
 };
 #endif
 
@@ -213,8 +219,8 @@ void showcase_fx_begin(const showcase_fx_light_t *lights, unsigned count, uint32
     if (backend != SHOWCASE_FX_ACCEL)
         return;
     if (fx.ticket) {
-        const int state = image_accel_discard(fx.ticket);
-        if (state == IMAGE_ACCEL_PENDING) {
+        const int state = gfx_cancel(&fx.engine,fx.ticket);
+        if (state != GFX_OK) {
             fx.stats.tnpu_missed = fx.seeded;
             return;
         }
@@ -224,10 +230,13 @@ void showcase_fx_begin(const showcase_fx_light_t *lights, unsigned count, uint32
         return;
     const uint32_t start = now_us();
     if (!fx.acquired)
-        fx.acquired = image_accel_open() == 0;
+        fx.acquired = gfx_open(&fx.engine,NULL) == 0;
     if (fx.acquired) {
-        memcpy(fx.tnpu_input, fx.field, sizeof(fx.field));
-        if (image_accel_submit(&glow_filter, &fx.ticket) == 0)
+        /* The device owns this separate staging area until completion. */
+        for (size_t i=0; i<FIELD_SIZE; i+=16)
+            __builtin_memcpy(__builtin_assume_aligned(fx.tnpu_input+i,16),
+                             __builtin_assume_aligned(fx.field+i,16),16);
+        if (gfx_submit(&fx.engine,&glow_filter, &fx.ticket) == 0)
             fx.current_ticket = 1;
         else
             fx.ticket = 0;
@@ -347,13 +356,15 @@ void showcase_fx_finish_damage(uint16_t *pixels, unsigned stride, showcase_fx_st
     const uint8_t *filtered = NULL;
 #ifndef SHOWCASE_FX_HOST
     if (fx.current_ticket) {
-        image_accel_result_t result;
-        const int result_code = image_accel_poll(fx.ticket, &result);
-        if (result_code != IMAGE_ACCEL_PENDING)
+        gfx_result_t result;
+        const int result_code = gfx_poll(&fx.engine,fx.ticket, &result);
+        if (result_code != GFX_PENDING)
             fx.ticket = 0;
         if (result_code == 0) {
             filtered = fx.tnpu_output;
-            fx.stats.tnpu_completed = 1;
+            fx.stats.tnpu_completed = result.backend == GFX_TNPU;
+            fx.stats.tnpu_missed = !fx.stats.tnpu_completed;
+            fx.stats.reason = result.reason;
         } else
             fx.stats.tnpu_missed = 1;
         fx.stats.collect_us = now_us() - start;
@@ -366,6 +377,7 @@ void showcase_fx_finish_damage(uint16_t *pixels, unsigned stride, showcase_fx_st
                 filtered = fx.cpu_output;
             }
             halo(pixels, stride, filtered, damage);
+            fx.stats.tnpu_applied = fx.stats.tnpu_completed && fx.stats.active_pixels != 0;
         }
         for (unsigned i = 0; i < fx.count; ++i)
             flare(pixels, stride, &fx.lights[i], damage);
@@ -379,14 +391,14 @@ int showcase_fx_shutdown(void)
 {
 #ifndef SHOWCASE_FX_HOST
     if (fx.ticket) {
-        const int state = image_accel_discard(fx.ticket);
-        if (state == IMAGE_ACCEL_PENDING)
+        const int state = gfx_cancel(&fx.engine,fx.ticket);
+        if (state != GFX_OK)
             return state;
         fx.ticket = 0;
         fx.current_ticket = 0;
     }
     if (fx.acquired) {
-        const int state = image_accel_close();
+        const int state = gfx_close(&fx.engine);
         if (state)
             return state;
         fx.acquired = 0;

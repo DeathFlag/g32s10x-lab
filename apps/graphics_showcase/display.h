@@ -1,11 +1,14 @@
 #ifndef GRAPHICS_LAB_DISPLAY_H
 #define GRAPHICS_LAB_DISPLAY_H
 
-#include "graphics565_swapchain.h"
+#include "gfx_display.h"
+gfx_swapchain_t *gfx_panel_chain(void);
+int gfx_panel_suspend(void);
+int gfx_panel_resume(void);
 
-#define LAB_DISPLAY_HISTORY GRAPHICS565_SWAPCHAIN_HISTORY
+#define LAB_DISPLAY_HISTORY GFX_HISTORY
 
-typedef graphics565_swapchain_state_t lab_display_state_t;
+typedef gfx_swapchain_state_t lab_display_state_t;
 
 int lab_display_init(bool allow_triple_buffer);
 int lab_display_init_clocked(bool allow_triple_buffer, bool use_mpll);
@@ -24,38 +27,38 @@ bool lab_display_touch_event(unsigned *x, unsigned *y, bool *released);
 
 static inline void lab_display_release(void)
 {
-    graphics565_swapchain_discard();
+    gfx_swapchain_discard(gfx_panel_chain());
 }
 
 static inline int lab_display_present(uint32_t draw_us)
 {
-    return graphics565_swapchain_present(draw_us);
+    return gfx_swapchain_present(gfx_panel_chain(),draw_us,NULL);
 }
 
 static inline uint32_t lab_display_stride(void)
 {
-    return graphics565_swapchain_stride();
+    return (uint32_t)(gfx_panel_chain()->info.stride/2);
 }
 
 static inline unsigned lab_display_measure(lab_display_state_t *state, uint32_t first,
                                            uint32_t *draws, uint32_t *pans, unsigned capacity)
 {
-    return graphics565_swapchain_measure(state, first, draws, pans, capacity);
+    return gfx_swapchain_measure(gfx_panel_chain(),state, first, draws, pans, capacity);
 }
 
 static inline int lab_display_wait_idle(void)
 {
-    return graphics565_swapchain_wait_idle();
+    return gfx_swapchain_wait_idle(gfx_panel_chain());
 }
 
 static inline int lab_display_set_async(bool active)
 {
-    return graphics565_swapchain_set_async(active);
+    return gfx_swapchain_set_async(gfx_panel_chain(),active);
 }
 
 static inline int lab_display_set_site(bool active)
 {
-    return graphics565_swapchain_set_site(active);
+    return gfx_swapchain_set_proof(gfx_panel_chain(),active);
 }
 
 #endif

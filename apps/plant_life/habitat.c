@@ -24,7 +24,9 @@ typedef struct { float x, y, z; } point3;
 typedef struct { float x, y, z, light; } vertex;
 typedef struct { unsigned r, g, b; } color;
 /* Raster colors are kept intact so that coverage can be refreshed locally. */
-static uint16_t base[PIXELS], baked[PIXELS], canvas[PIXELS], depth[PIXELS];
+static uint16_t base[PIXELS], baked[PIXELS], depth[PIXELS];
+/* Keep the raster and mask starts independent of the display port's BSS. */
+_Alignas(64) static uint16_t canvas[PIXELS];
 enum { LIGHT_STEP=20, LIGHT_LEVELS=6 };
 static uint16_t room[LIGHT_LEVELS][PIXELS], room_fallback[PIXELS];
 static uint16_t *glass=room[0];
@@ -37,7 +39,7 @@ enum { GLASS_SPANS=6 };
 static unsigned enclosure_ready;
 static int was_garden;
 static unsigned room_ready;
-static uint8_t occlusion[HABITAT_FIELD_W*HABITAT_FIELD_H];
+_Alignas(64) static uint8_t occlusion[HABITAT_FIELD_W*HABITAT_FIELD_H];
 static uint16_t vessel_color[VESSEL_PIXELS], vessel_depth[VESSEL_PIXELS];
 static uint8_t soil_surface[VESSEL_PIXELS];
 static unsigned vessel_light=UINT16_MAX, vessel_zoom;
@@ -60,12 +62,16 @@ static habitat_rect_t previous_shape, current_shape, vessel_shape, pending_bake,
 static const habitat_rect_t entire_habitat={0,0,HABITAT_W,HABITAT_H};
 static int tracking_shape, static_ready, was_root, previous_overlay, previous_root;
 static unsigned static_zoom;
-static sample_t map_x[HABITAT_FIELD_W], map_y[HABITAT_FIELD_H];
+/* Store the horizontal sample as a Q5 index. The last tap is clamped
+ * once per row so every pixel can use two adjacent samples. */
+_Static_assert(LIFE_MAX_GRID <= 2048, "Q5 index must fit uint16_t");
+static uint16_t map_x[HABITAT_FIELD_W];
+static sample_t map_y[HABITAT_FIELD_H];
 static unsigned mapped_grid;
 static float camera_scale=1.0f, camera_center=268.0f;
 static unsigned visible_canopy, visible_crop, visible_stage, uptake_extent, waterlog_at;
 static int ecosystem_view;
-static uint16_t glow[96];
+static uint32_t glow[96];
 static uint8_t glow_alpha[96];
 
 static unsigned clip_u(unsigned n,unsigned max){return n>max?max:n;}
@@ -1401,12 +1407,32 @@ static void backdrop(unsigned daylight)
     }
 }
 
+/* Separate B, R and G into lanes at bits 0, 11 and 21. Each lane has
+ * room for the sum of two channels weighted by complementary Q5 values. */
+#define RGB_LANES UINT32_C(0x07e0f81f)
+static inline uint32_t rgb_lanes(uint32_t rgb565)
+{
+    return (rgb565 | (rgb565 << 16)) & RGB_LANES;
+}
+
+static inline uint16_t mix_glow(uint16_t bg, uint32_t fg, unsigned strength)
+{
+    const uint32_t back = rgb_lanes(bg);
+    const uint32_t mixed = ((back * 32U + (fg - back) * strength) >> 5) & RGB_LANES;
+    return (uint16_t)(mixed | (mixed >> 16));
+}
+
+/* Bits 5 and 6 select glass material, five low bits give opacity. */
+static uint32_t glass_weighted[4*32];
+
 static void glass_lighting(unsigned daylight)
 {
     glass_reflections[0]=rgb(186U+daylight/4U,205U+daylight/4U,191U+daylight/4U);
     glass_reflections[1]=rgb(127U+daylight/4U,174U+daylight/4U,179U+daylight/4U);
     glass_reflections[2]=rgb(151U+daylight/4U,181U+daylight/3U,171U+daylight/4U);
     glass_reflections[3]=rgb(41U+daylight/8U,68U+daylight/7U,64U+daylight/8U);
+    for(unsigned i=0;i<4U*32U;i++)
+        glass_weighted[i]=rgb_lanes(glass_reflections[i>>5])*(i&31U);
 }
 
 static void add_glass_sample(span_t spans[GLASS_SPANS],unsigned *count,int x)
@@ -1556,7 +1582,11 @@ static void apply_front_glass(uint16_t *dest,habitat_rect_t r)
             for(int x=first;x<last;x++){
                 const unsigned at=row+(unsigned)x;
                 const unsigned sample=visible_glass[at];
-                if(sample&31U)dest[at]=mix(dest[at],glass_reflections[sample>>5],sample&31U);
+                const unsigned alpha=sample&31U;
+                if(!alpha)continue;
+                const uint32_t sum=rgb_lanes(dest[at])*(32U-alpha)+glass_weighted[sample];
+                const uint32_t mixed=(sum>>5)&RGB_LANES;
+                dest[at]=(uint16_t)(mixed|(mixed>>16));
             }
         }
     }
@@ -1702,10 +1732,12 @@ static void prepare_glow(void)
         const unsigned rim=(unsigned)clip_i(41-abs((int)i-38)*2,0,41);
         const unsigned core=(unsigned)clip_i((int)i-49,0,46);
         glow_alpha[i]=(uint8_t)(ecosystem_view?clip_u(5U+i/4U,25U):2U+i/9U);
+        uint16_t tint;
         if(ecosystem_view)
-            glow[i]=rgb(31U+rim+core*2U,61U+rim*4U+core,87U+rim*3U+core*3U);
+            tint=rgb(31U+rim+core*2U,61U+rim*4U+core,87U+rim*3U+core*3U);
         else
-            glow[i]=rgb(37U+rim+core*2U,82U+rim*3U+core,71U+rim*2U+core*2U);
+            tint=rgb(37U+rim+core*2U,82U+rim*3U+core,71U+rim*2U+core*2U);
+        glow[i]=rgb_lanes(tint);
     }
 }
 
@@ -1746,6 +1778,17 @@ static void restore_shape(habitat_rect_t r,int root_view)
     }
 }
 
+/* The edge filter reads the centre and four axial neighbours. For a
+ * clear eight-pixel run the base copy and cleared mask are already final.
+ * Call only inside the one-pixel border, never across a span boundary. */
+static inline int empty_depth_run(const uint16_t *row)
+{
+    if(row[-1] || row[8])return 0;
+    for(int x=0;x<8;x++)
+        if(row[x] | row[x-HABITAT_W] | row[x+HABITAT_W])return 0;
+    return 1;
+}
+
 static void soften_silhouette(habitat_rect_t r,int whole)
 {
     if(rect_empty(r))return;
@@ -1781,6 +1824,10 @@ static void soften_silhouette(habitat_rect_t r,int whole)
             for(int x=first;x<last;x++){
                 const unsigned at=offset+(unsigned)x;
                 if(!depth[at]){
+                    if(!(x&7) && last-x>=8 && empty_depth_run(depth+at)){
+                        x+=7;
+                        continue;
+                    }
                     const unsigned left=at-1U,right=at+1U,above=at-HABITAT_W,below=at+HABITAT_W;
                     const unsigned occupied=(depth[left]>0)+(depth[right]>0)+(depth[above]>0)+(depth[below]>0);
                     if(occupied){
@@ -1922,8 +1969,9 @@ void habitat_bake(const habitat_view_t *view)
 
 static span_t shade_row(const float *source,unsigned grid,uint8_t *dst)
 {
-    uint8_t quantized[LIFE_MAX_GRID];
+    uint8_t quantized[LIFE_MAX_GRID+1];
     life_quantize_row(source,quantized,grid);
+    quantized[grid]=quantized[grid-1U];
     unsigned left=0,right=grid;
     while(left<right && !quantized[left])left++;
     memset(dst,0,HABITAT_FIELD_W);
@@ -1932,8 +1980,9 @@ static span_t shade_row(const float *source,unsigned grid,uint8_t *dst)
     unsigned begin=(unsigned)clip_i((int)(left*HABITAT_FIELD_W/grid)-3,0,HABITAT_FIELD_W);
     unsigned end=clip_u((right+1U)*HABITAT_FIELD_W/grid+2U,HABITAT_FIELD_W);
     for(unsigned x=begin;x<end;x++){
-        const sample_t u=map_x[x];
-        dst[x]=(uint8_t)interpolate(quantized[u.low],quantized[u.high],u.fraction);
+        const unsigned u=map_x[x];
+        const uint8_t *pair=quantized+(u>>5);
+        dst[x]=(uint8_t)interpolate(pair[0],pair[1],u&31U);
     }
     return (span_t){(uint16_t)begin,(uint16_t)end};
 }
@@ -1949,7 +1998,10 @@ static void life_overlay(const life_sim_t *life,int reuse_rows)
 {
     const unsigned n=life->grid;
     if(n!=mapped_grid){
-        for(unsigned x=0;x<HABITAT_FIELD_W;x++)map_x[x]=sample_at(x,n,HABITAT_FIELD_W);
+        for(unsigned x=0;x<HABITAT_FIELD_W;x++){
+            const sample_t u=sample_at(x,n,HABITAT_FIELD_W);
+            map_x[x]=(uint16_t)((u.low<<5)|u.fraction);
+        }
         for(unsigned y=0;y<HABITAT_FIELD_H;y++)map_y[y]=sample_at(y,n,HABITAT_FIELD_H);
         mapped_grid=n;
     }
@@ -2005,7 +2057,7 @@ static void life_overlay(const life_sim_t *life,int reuse_rows)
             unsigned strength=glow_alpha[concentration];
             if(coverage)strength=strength*(32U-coverage)>>5;
             if(was_garden)strength=strength*(32U-(visible_glass[at+x]&31U))>>5;
-            canvas[at+x]=mix(baked[at+x],glow[concentration],strength);
+            canvas[at+x]=mix_glow(baked[at+x],glow[concentration],strength);
         }
     }
 }
@@ -2099,7 +2151,11 @@ static void soil_overlay(const habitat_soil_t *soil)
             canvas[at]=top;
         }
     }
+    static unsigned clumps[(SOIL_W+3)/4];
     for(unsigned y=0;y<SOIL_H;y++){
+        /* The grain hash is constant over each 4x4 patch. */
+        if(!(y&3U))
+            for(unsigned i=0;i<(SOIL_W+3)/4;i++)clumps[i]=hash_at(i,y/4U);
         const sample_t v=sample_at(y,HABITAT_SOIL_H,SOIL_H);
         const uint16_t *near=soil->cell+(unsigned)v.low*HABITAT_SOIL_W;
         const uint16_t *far=soil->cell+(unsigned)v.high*HABITAT_SOIL_W;
@@ -2115,7 +2171,7 @@ static void soil_overlay(const habitat_soil_t *soil)
             const unsigned medium=interpolate(moisture[u.low],moisture[u.high],u.fraction);
             const unsigned t=(unsigned)clip_i(((int)medium-350)*31/500,0,31);
             const unsigned dust=hash_at(x,y);
-            const unsigned clump=hash_at(x/4U,y/4U);
+            const unsigned clump=clumps[x/4U];
             const unsigned grain=(3U*(dust&15U)+(clump&15U))/4U;
             uint16_t c=earth[t][grain];
             const int offset=abs((int)x-149);

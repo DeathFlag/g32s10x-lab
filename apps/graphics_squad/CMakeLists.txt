@@ -1,8 +1,8 @@
-set(accel "${SDK_ROOT}/code/middleware/image_accel")
-set(graphics "${SDK_ROOT}/code/middleware/graphics")
-set(graphics3d "${SDK_ROOT}/code/middleware/graphics3d")
-set(lab "${CMAKE_CURRENT_LIST_DIR}/../graphics_showcase")
-set(showcase "${CMAKE_CURRENT_LIST_DIR}/../graphics_showcase")
+set(accel "${LAB_LIBS}/image_accel")
+set(graphics "${LAB_LIBS}/graphics")
+set(graphics3d "${LAB_LIBS}/graphics3d")
+set(lab "${LAB_APPS}/graphics_showcase")
+set(showcase "${LAB_APPS}/graphics_showcase")
 include("${accel}/CMakeLists.txt")
 include("${graphics}/CMakeLists.txt")
 include("${graphics3d}/CMakeLists.txt")
@@ -10,6 +10,12 @@ image_accel_link(${SDK_FIRMWARE_TARGET})
 graphics565_link(${SDK_FIRMWARE_TARGET})
 graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
 graphics3d_link(${SDK_FIRMWARE_TARGET})
+if(CONFIG_G32S10_V1_BOOT_V0 AND CONFIG_G32S10_V0_IPC)
+    target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_COPROC_DIR}/coproc.c")
+    target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_LIBS}/coproc")
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_COPROC=1)
+endif()
+target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_GFX_DEVICE=1)
 set_source_files_properties("${graphics3d}/graphics3d.c"
     PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
 
@@ -34,13 +40,18 @@ list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}" "${lab}/display.c"
 if(CONFIG_G32S10_V1_BOOT_V0)
     list(APPEND identity_files "${CONFIG_G32S10_V1_BOOT_V0_BIN_FILE}")
 endif()
-list(APPEND identity_files "${CMAKE_CURRENT_LIST_DIR}/assets/students.inc"
-    "${CMAKE_CURRENT_LIST_DIR}/assets/opponents.inc"
-    "${CMAKE_CURRENT_LIST_DIR}/assets/sd_size.h" "${CMAKE_CURRENT_LIST_DIR}/assets/sd-actors.lz4"
-    "${CMAKE_CURRENT_LIST_DIR}/assets/labels.inc"
-    "${CMAKE_CURRENT_LIST_DIR}/assets/faces.rgb565" "${CMAKE_CURRENT_LIST_DIR}/assets/sky.rgb565"
+list(APPEND identity_files "${LAB_ASSETS}/graphics_squad/assets/students.inc"
+    "${LAB_ASSETS}/graphics_squad/assets/opponents.inc"
+    "${LAB_ASSETS}/graphics_squad/assets/sd_size.h" "${LAB_ASSETS}/graphics_squad/assets/sd-actors.lz4"
+    "${LAB_ASSETS}/graphics_squad/assets/labels.inc"
+    "${LAB_ASSETS}/graphics_squad/assets/faces.rgb565" "${LAB_ASSETS}/graphics_squad/assets/sky.rgb565"
     "${CMAKE_CURRENT_LIST_DIR}/student_art.S")
-list(SORT identity_files)
+list(APPEND identity_files "${LAB_COPROC_DIR}/coproc.c" "${LAB_LIBS}/coproc/coproc.h")
+target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_PANEL_DIR}/panel.c")
+target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_PANEL_HZ=${CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ})
+file(GLOB gfx_contract CONFIGURE_DEPENDS "${graphics}/include/gfx*.h" "${LAB_PANEL_DIR}/*.c")
+list(APPEND identity_files ${gfx_contract})
+lab_sort_inputs(identity_files)
 set(identity "panel=${CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ} profile=${SQUAD_CLOCK_PROFILE}")
 foreach(file IN LISTS identity_files)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
@@ -77,10 +88,12 @@ if(CONFIG_SPL_BIN_G32S10_SPL_SFCNAND_EFUSE_792_UART0)
 endif()
 
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/student_art.S" PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/assets/sd-actors.lz4;${CMAKE_CURRENT_LIST_DIR}/assets/faces.rgb565;${CMAKE_CURRENT_LIST_DIR}/assets/sky.rgb565"
-    COMPILE_DEFINITIONS "STUDENT_ART=\"${CMAKE_CURRENT_LIST_DIR}/assets/sd-actors.lz4\";FACE_ART=\"${CMAKE_CURRENT_LIST_DIR}/assets/faces.rgb565\";SKY_ART=\"${CMAKE_CURRENT_LIST_DIR}/assets/sky.rgb565\"")
+    OBJECT_DEPENDS "${LAB_ASSETS}/graphics_squad/assets/sd-actors.lz4;${LAB_ASSETS}/graphics_squad/assets/faces.rgb565;${LAB_ASSETS}/graphics_squad/assets/sky.rgb565"
+    COMPILE_DEFINITIONS "STUDENT_ART=\"${LAB_ASSETS}/graphics_squad/assets/sd-actors.lz4\";FACE_ART=\"${LAB_ASSETS}/graphics_squad/assets/faces.rgb565\";SKY_ART=\"${LAB_ASSETS}/graphics_squad/assets/sky.rgb565\"")
 
 set(squad_lz4 "${SDK_ROOT}/code/third_party/lvgl9/src/libs/lz4/lz4.c")
 target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${squad_lz4}")
 set_source_files_properties("${squad_lz4}" PROPERTIES COMPILE_DEFINITIONS "LV_CONF_INTERNAL_H;LV_USE_LZ4_INTERNAL=1;LVGL_H;lv_memset=memset;lv_memcpy=memcpy;lv_memmove=memmove" COMPILE_OPTIONS "-include;string.h")
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/squad_students.c" PROPERTIES COMPILE_OPTIONS "-O3")
+
+target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_ASSETS}/graphics_squad")

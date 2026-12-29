@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ipc_msg.h"
+#include "worker.h"
 #include "squad_particles_wire.h"
 
 int squad_v0_image_main(void);
@@ -17,8 +17,7 @@ static error_code_t send_reply(uint32_t ticket, uint32_t cycles)
         .address = (uint32_t)(uintptr_t)&result,
         .worker_cycles = cycles,
     };
-    squad_particles_fence();
-    return ipc_msg_reply(SQUAD_PARTICLES_REPLY, &reply, sizeof(reply));
+    return cp_reply(SQUAD_PARTICLES_REPLY, &reply, sizeof(reply));
 }
 
 static error_code_t on_hello(uint32_t type, const void *payload, uint32_t size, void *context)
@@ -27,13 +26,6 @@ static error_code_t on_hello(uint32_t type, const void *payload, uint32_t size, 
     (void)payload;
     (void)context;
     return size == 0U ? send_reply(0U, 0U) : IM_ERR_INVALID_PARAM;
-}
-
-static uint32_t cycle(void)
-{
-    uint32_t value;
-    __asm__ volatile("csrr %0, mcycle" : "=r"(value));
-    return value;
 }
 
 static error_code_t on_job(uint32_t type, const void *payload, uint32_t size, void *context)
@@ -49,15 +41,14 @@ static error_code_t on_job(uint32_t type, const void *payload, uint32_t size, vo
 
     /* This runs in the worker's IPC interrupt. Work is bounded to four
      * short integer trail transforms per projected source and no waits. */
-    const uint32_t start = cycle();
+    const uint32_t start = cp_cycles();
     squad_particles_reference(&request.job, &result);
-    return send_reply(request.ticket, cycle() - start);
+    return send_reply(request.ticket, cp_cycles() - start);
 }
 
 int main(void)
 {
-    if (ipc_msg_register_handler(SQUAD_PARTICLES_HELLO, on_hello, NULL) != IM_OK ||
-        ipc_msg_register_handler(SQUAD_PARTICLES_JOB, on_job, NULL) != IM_OK)
+    if (cp_serve(SQUAD_PARTICLES_HELLO, on_hello, SQUAD_PARTICLES_JOB, on_job))
         return 1;
     return squad_v0_image_main();
 }

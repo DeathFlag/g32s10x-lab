@@ -7,14 +7,7 @@
 #define GRAPHICS565_MASK_VECTOR_TEST 1
 #endif
 
-/* Support the standalone source tree and the standard SDK overlay. */
-#if __has_include("graphics565_blur.h")
 #include "graphics565_blur.h"
-#elif __has_include("../../../../libs/graphics/include/graphics565_blur.h")
-#include "../../../../libs/graphics/include/graphics565_blur.h"
-#else
-#include "../../../../code/middleware/graphics/include/graphics565_blur.h"
-#endif
 
 static inline void hub_blend_span(uint16_t *dst,const uint16_t *src,uint16_t color,
                                   unsigned count,unsigned opacity)

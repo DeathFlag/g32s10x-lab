@@ -1,3 +1,4 @@
+lab_display_link(${SDK_FIRMWARE_TARGET} LVGL)
 # 板载 LLM 对话界面。
 #
 # 这个应用同时编进两套引擎：MiniMind 常驻和 SmolLM2 层调页。旧的 LLM_ROUTE
@@ -36,29 +37,29 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/chat_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_task.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_bpe.c"
-    "${CMAKE_CURRENT_LIST_DIR}/chat_bpe_tables.c"
+    "${LAB_ASSETS}/llm_chat/chat_bpe_tables.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_context.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_detok.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_nand.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_storage.c"
     "${CMAKE_CURRENT_LIST_DIR}/engine_mm.c"
     "${CMAKE_CURRENT_LIST_DIR}/engine_spill.c"
-    "${CMAKE_CURRENT_LIST_DIR}/chat_tables.c"
+    "${LAB_ASSETS}/llm_chat/chat_tables.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_kb.c"
     "${CMAKE_CURRENT_LIST_DIR}/chat_py.c"
-    "${CMAKE_CURRENT_LIST_DIR}/lv_font_chat_sc_16.c"
+    "${LAB_ASSETS}/llm_chat/lv_font_chat_sc_16.c"
     # 引擎本体复用 llm_bench 里的实现，避免两份会漂移的拷贝。
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/mm.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/spill.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/mm.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/spill.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_alloc.c")
+    "${LAB_LLM_BENCH}/mm.c"
+    "${LAB_LLM_BENCH}/spill.c"
+    "${LAB_LLM_BENCH}/mm.h"
+    "${LAB_LLM_BENCH}/spill.h"
+    "${LAB_LLM_BENCH}/llm_alloc.c")
 
 target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_MODEL_ARENA)
 
 target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench")
+    "${LAB_LLM_BENCH}")
 
 option(LLM_KV_FP16 "Store paged-engine KV in FP16; attention remains FP32" OFF)
 if(LLM_KV_FP16)
@@ -95,7 +96,7 @@ if(LLM_FILE_STORAGE)
         message(FATAL_ERROR "SDK RAM disk uses 4096-byte sectors; FatFs needs >=128 sectors")
     endif()
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_file.c"
+        "${LAB_LLM_BENCH}/llm_file.c"
         "${CMAKE_CURRENT_LIST_DIR}/chat_tf.c"
         "${CMAKE_CURRENT_LIST_DIR}/chat_dual.c")
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_FILE_STORAGE)
@@ -208,8 +209,8 @@ endif()
 option(LLM_KERNEL_O3 "Optimize the two inference translation units at O3" OFF)
 if(LLM_KERNEL_O3)
     set_source_files_properties(
-        "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/mm.c"
-        "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/spill.c"
+        "${LAB_LLM_BENCH}/mm.c"
+        "${LAB_LLM_BENCH}/spill.c"
         PROPERTIES COMPILE_OPTIONS "-O3;-ffp-contract=off")
 endif()
 option(LLM_PAIR_KERNEL "Share activation loads across two weight rows" ON)
@@ -230,7 +231,7 @@ if(LLM_TNPU_BACKEND)
         message(FATAL_ERROR "TNPU backend requires PSRAM HREADY write-completion ordering")
     endif()
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_TNPU_BACKEND LLM_TNPU_CHUNK=${LLM_TNPU_CHUNK}
-        CHAT_TNPU_DATA_DIR="${CMAKE_CURRENT_LIST_DIR}/tnpu_reference")
+        CHAT_TNPU_DATA_DIR="${LAB_ASSETS}/llm_chat/tnpu_reference")
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/chat_tnpu_matmul.c")
 endif()
 option(LLM_TNPU_LINEAR_PROBE "Run controlled TNPU weight and scale experiments" OFF)
@@ -252,7 +253,7 @@ if(LLM_TNPU_NNA_PROBE)
         message(FATAL_ERROR "TNPU NNA probe requires middleware TNPU and review selftest")
     endif()
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_TNPU_NNA_PROBE
-        CHAT_TNPU_DATA_DIR="${CMAKE_CURRENT_LIST_DIR}/tnpu_reference")
+        CHAT_TNPU_DATA_DIR="${LAB_ASSETS}/llm_chat/tnpu_reference")
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tnpu_nna_probe.c")
 endif()
 option(LLM_TNPU_PROBE "Test TNPU job transport, not an LLM backend" OFF)
@@ -262,7 +263,7 @@ if(LLM_TNPU_PROBE)
     endif()
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_TNPU_PROBE)
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tnpu_probe.c")
-    target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/tnpu/example/main")
+    target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${SDK_ROOT}/code/middleware/tnpu/example/main")
 endif()
 if(LLM_PROFILE)
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LLM_PROFILE)
@@ -281,42 +282,43 @@ endif()
 # A boot marker binds serial evidence to this source/configuration, not an old image.
 file(GLOB chat_identity_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/*.c" "${CMAKE_CURRENT_LIST_DIR}/*.h"
-    "${CMAKE_CURRENT_LIST_DIR}/tnpu_reference/*")
-list(APPEND chat_identity_sources "${CMAKE_CURRENT_LIST_FILE}"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/mm.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/spill.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_model.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/mm.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/spill.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_quant.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_quant_aie.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_matmul.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_matmul_pair.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_prefill.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_kv.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_alloc.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_alloc.h")
-list(APPEND chat_identity_sources "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_profile.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_storage.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_file.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_file.c")
+    "${LAB_ASSETS}/llm_chat/tnpu_reference/*")
+file(GLOB chat_private CONFIGURE_DEPENDS "${LAB_ASSETS}/llm_chat/*.c" "${LAB_ASSETS}/llm_chat/*.h")
+list(APPEND chat_identity_sources ${LAB_DISPLAY_INPUTS} ${chat_private} "${CMAKE_CURRENT_LIST_FILE}"
+    "${LAB_LLM_BENCH}/mm.c"
+    "${LAB_LLM_BENCH}/spill.c"
+    "${LAB_LLM_BENCH}/flat_model.h"
+    "${LAB_LLM_BENCH}/mm.h"
+    "${LAB_LLM_BENCH}/spill.h"
+    "${LAB_LLM_BENCH}/flat_quant.h"
+    "${LAB_LLM_BENCH}/flat_quant_aie.h"
+    "${LAB_LLM_BENCH}/flat_matmul.h"
+    "${LAB_LLM_BENCH}/flat_matmul_pair.h"
+    "${LAB_LLM_BENCH}/llm_prefill.h"
+    "${LAB_LLM_BENCH}/llm_kv.h"
+    "${LAB_LLM_BENCH}/llm_alloc.c"
+    "${LAB_LLM_BENCH}/llm_alloc.h")
+list(APPEND chat_identity_sources "${LAB_LLM_BENCH}/llm_profile.h"
+    "${LAB_LLM_BENCH}/llm_storage.h"
+    "${LAB_LLM_BENCH}/llm_file.h"
+    "${LAB_LLM_BENCH}/llm_file.c")
 list(APPEND chat_identity_sources
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/drivers/g32s10/tnpu/hal_tnpu_ctl.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/filesystem/dfs/core/filesystem_init.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../main/core_v1/init.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_tnpu_pack.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/flat_tnpu_aie.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../test/g32s10/module/llm_bench/llm_tnpu.h")
+    "${SDK_ROOT}/code/drivers/g32s10/tnpu/hal_tnpu_ctl.c"
+    "${SDK_ROOT}/code/middleware/filesystem/dfs/core/filesystem_init.c"
+    "${SDK_ROOT}/main/core_v1/init.c"
+    "${LAB_LLM_BENCH}/flat_tnpu_pack.h"
+    "${LAB_LLM_BENCH}/flat_tnpu_aie.h"
+    "${LAB_LLM_BENCH}/llm_tnpu.h")
 list(APPEND chat_identity_sources
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/third_party/fatfs/ff.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/third_party/fatfs/ff.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/msc/device/im_msc_device.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/msc/include/im_msc_device.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/msc/core/msc_ctrl.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/sfc/src/im_sfc.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/sfc/src/im_sfc_nand.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/sfc/include/im_sfc.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../../code/middleware/sfc/include/im_sfc_nand.h")
+    "${SDK_ROOT}/code/third_party/fatfs/ff.c"
+    "${SDK_ROOT}/code/third_party/fatfs/ff.h"
+    "${SDK_ROOT}/code/middleware/msc/device/im_msc_device.c"
+    "${SDK_ROOT}/code/middleware/msc/include/im_msc_device.h"
+    "${SDK_ROOT}/code/middleware/msc/core/msc_ctrl.c"
+    "${SDK_ROOT}/code/middleware/sfc/src/im_sfc.c"
+    "${SDK_ROOT}/code/middleware/sfc/src/im_sfc_nand.c"
+    "${SDK_ROOT}/code/middleware/sfc/include/im_sfc.h"
+    "${SDK_ROOT}/code/middleware/sfc/include/im_sfc_nand.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${chat_identity_sources})
 set(chat_identity "${LLM_PROFILE};${LLM_TNPU_PROBE};${LLM_TNPU_NNA_PROBE};${LLM_CHAT_DIAGNOSTICS};${LLM_CHAT_REVIEW_SELFTEST};${LLM_DISABLE_AIE};${CMAKE_C_FLAGS};${CONFIG_ENABLE_AIE};${CONFIG_SAVE_AIE_CONTEXT};${CONFIG_AIE_VECTOR_BITS};${CONFIG_MIDDLEWARE_TNPU}")
 foreach(src IN LISTS chat_identity_sources)
@@ -331,7 +333,7 @@ string(APPEND chat_identity ";${LLM_NAND_ECC_CHECK};${LLM_NAND_ECC_VERIFY};")
 string(APPEND chat_identity ";${LLM_TNPU_BACKEND};${LLM_TNPU_CHUNK};")
 string(APPEND chat_identity ";${CONFIG_CPM_PSRAM_HREADY_WAIT};")
 if(CONFIG_SPL_BIN_FILE)
-    get_filename_component(chat_spl "${CONFIG_SPL_BIN_FILE}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}/../..")
+    get_filename_component(chat_spl "${CONFIG_SPL_BIN_FILE}" ABSOLUTE BASE_DIR "${SDK_ROOT}")
     file(SHA256 "${chat_spl}" chat_spl_sha)
     string(APPEND chat_identity "${chat_spl_sha}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${chat_spl}")
@@ -350,3 +352,5 @@ if(LLM_CHAT_DIAGNOSTICS)
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE CHAT_DIAGNOSTICS LLM_DIAGNOSTICS)
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bench.c")
 endif()
+
+target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_ASSETS}/llm_chat")

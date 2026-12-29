@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #include "fb.h"
+#include "gfx_display.h"
 #include "graphics565_damage.h"
 
 #ifdef __cplusplus
@@ -15,13 +16,7 @@ extern "C" {
 /* Snapshot counters. scans is the SDK frame-end counter, not an independent
  * scan measurement; site_confirmed and site_fallback distinguish retirement
  * proof from conservative frame-end waiting. */
-typedef struct {
-    uint32_t submitted, presented, errors, scans, time_us;
-    uint32_t site_confirmed, site_fallback, last_site;
-    unsigned buffers;
-    bool asynchronous, site_enabled;
-} graphics565_swapchain_state_t;
-
+typedef gfx_swapchain_state_t graphics565_swapchain_state_t;
 /*
  * Optional observation sections for graphics565_swapchain_observe(). Counters
  * are fixed-size and updated under the swapchain lock at events, with no
@@ -50,13 +45,7 @@ enum {
     GRAPHICS565_SWAPCHAIN_OBSERVE_ALL = 0x0FU,
 };
 
-typedef struct {
-    uint32_t queued, queue_waits, queue_timeouts;
-    uint32_t submit_ok, submit_failed, full_pans;
-    uint32_t pending_waits, pending_timeouts;
-    uint32_t retire_confirmed, retire_conservative, retire_released;
-    uint32_t scan_count_errors;
-} graphics565_swapchain_observe_t;
+typedef gfx_swapchain_observe_t graphics565_swapchain_observe_t;
 
 /*
  * Bind the single G32S10 DPU for the firmware lifetime. The caller supplies

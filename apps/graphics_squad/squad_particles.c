@@ -60,157 +60,52 @@ void squad_particles_reference(const squad_particles_job_t *job, squad_particles
     }
 }
 
-#if defined(__riscv) && !defined(SQUAD_PARTICLES_V0_WORKER)
-#include "im_config.h"
-#endif
-
-#if defined(CONFIG_G32S10_V0_IPC) && !defined(SQUAD_PARTICLES_V0_WORKER)
-#include <stdbool.h>
+#if defined(LAB_COPROC) && !defined(SQUAD_PARTICLES_V0_WORKER)
+#include "coproc.h"
+#include "squad_particles_wire.h"
 #include <string.h>
 
-#include "im_time.h"
-#include "ipc.h"
-#include "ipc_msg.h"
-#include "squad_particles_wire.h"
-
-enum { HELLO_INTERVAL_MS = 160U, JOB_TIMEOUT_US = 200000U };
-
-_Static_assert(sizeof(squad_particles_request_t) <= IPC_MSG_MAX_PAYLOAD,
-               "The particle job must fit in one IPC message");
-
-static volatile uintptr_t result_address;
-static volatile uint32_t reply_ticket;
-static volatile uint32_t active_ticket;
-static volatile uint32_t reply_cycles, reply_us;
-static uint32_t sent_us, submit_us, next_ticket, next_hello_ms, collected_ticket;
+static cp_channel_t channel={.service={SQUAD_PARTICLES_ABI,SQUAD_PARTICLES_HELLO,
+    SQUAD_PARTICLES_REPLY,SQUAD_PARTICLES_JOB,sizeof(squad_particles_result_t),
+    SQUAD_PARTICLES_V0_ALIGN,false}};
+static uint32_t collected_ticket;
 static squad_particles_timing_t collected_timing;
-static bool registered, hello_sent, discarded;
-
-static uint32_t time_us(void)
+int squad_particles_submit(const squad_particles_job_t *job,uint32_t *ticket)
 {
-    return (uint32_t)sys_time_get_us();
-}
-
-static error_code_t on_reply(uint32_t type, const void *payload, uint32_t size, void *context)
-{
-    (void)type;
-    (void)context;
-    squad_particles_reply_t reply;
-    if (size != sizeof(reply))
-        return IM_ERR_INVALID_PARAM;
-    memcpy(&reply, payload, sizeof(reply));
-    if (reply.abi != SQUAD_PARTICLES_ABI ||
-        reply.address < SQUAD_PARTICLES_V0_START ||
-        reply.address > SQUAD_PARTICLES_V0_END - sizeof(squad_particles_result_t) ||
-        reply.address % SQUAD_PARTICLES_V0_ALIGN != 0U)
-        return IM_ERR_INVALID_PARAM;
-    if (!reply.ticket) {
-        if (result_address && result_address != reply.address)
-            return IM_ERR_INVALID_STATE;
-        result_address = reply.address;
-    } else if (reply.ticket == active_ticket && reply.address == result_address) {
-        reply_cycles = reply.worker_cycles;
-        reply_us = time_us();
-        squad_particles_fence();
-        reply_ticket = reply.ticket;
-    }
-    return IM_OK;
-}
-
-static int prepare_peer(void)
-{
-    if (result_address)
-        return 0;
-    if (!registered) {
-        if (ipc_msg_register_handler(SQUAD_PARTICLES_REPLY, on_reply, NULL) != IM_OK)
-            return SQUAD_PARTICLES_UNAVAILABLE;
-        registered = true;
-    }
-    if (ipc_init() != IM_OK)
-        return SQUAD_PARTICLES_UNAVAILABLE;
-    const uint32_t now = sys_time_get_ms();
-    if (!hello_sent || (int32_t)(now - next_hello_ms) >= 0) {
-        (void)ipc_msg_send_to_core(SQUAD_PARTICLES_HELLO, NULL, 0U);
-        next_hello_ms = now + HELLO_INTERVAL_MS;
-        hello_sent = true;
-    }
-    return result_address ? 0 : SQUAD_PARTICLES_UNAVAILABLE;
-}
-
-int squad_particles_submit(const squad_particles_job_t *job, uint32_t *ticket)
-{
-    if (!job || !ticket || job->count > SQUAD_PARTICLES_MAX_SOURCES)
+    if (!job || !ticket || job->count>SQUAD_PARTICLES_MAX_SOURCES)
         return SQUAD_PARTICLES_INVALID;
-    *ticket = 0U;
-    if (prepare_peer())
-        return SQUAD_PARTICLES_UNAVAILABLE;
-    /* The worker processes requests serially in IPC order. A discarded
-     * result is never read, and a late reply can't complete a newer ticket. */
-    if (active_ticket) {
-        if (!discarded || (reply_ticket != active_ticket && time_us() - sent_us < JOB_TIMEOUT_US))
-            return SQUAD_PARTICLES_BUSY;
-        active_ticket = 0;
-    }
-
-    if (++next_ticket == 0U)
-        ++next_ticket;
-    squad_particles_request_t request = {.ticket = next_ticket};
-    request.job.frame = job->frame;
-    request.job.count = job->count;
-    memcpy(request.job.sources, job->sources, job->count * sizeof(job->sources[0]));
-    discarded = false;
-    reply_ticket = 0U;
-    active_ticket = next_ticket;
-    sent_us = time_us();
-    squad_particles_fence();
-    const error_code_t rc = ipc_msg_send_to_core(SQUAD_PARTICLES_JOB, &request, sizeof(request));
-    submit_us = time_us() - sent_us;
-    if (rc != IM_OK) {
-        active_ticket = 0;
-        return rc == IM_ERR_BUSY ? SQUAD_PARTICLES_BUSY : SQUAD_PARTICLES_UNAVAILABLE;
-    }
-    *ticket = request.ticket;
-    return 0;
+    *ticket=0;
+    if (channel.active && (!channel.cancelled || cp_cancel(&channel,channel.active,NULL)))
+        return SQUAD_PARTICLES_BUSY;
+    squad_particles_request_t req={.job={.frame=job->frame,.count=job->count}};
+    memcpy(req.job.sources,job->sources,job->count*sizeof(job->sources[0]));
+    int rc=cp_submit(&channel,&req,sizeof(req));
+    if (!rc) *ticket=req.ticket;
+    return rc;
 }
-
-int squad_particles_poll(uint32_t ticket, squad_particles_result_t *result)
+int squad_particles_poll(uint32_t ticket,squad_particles_result_t *result)
 {
-    if (!ticket || ticket != active_ticket || discarded || !result)
-        return SQUAD_PARTICLES_INVALID;
-    if (reply_ticket != ticket) {
-        if (time_us() - sent_us < JOB_TIMEOUT_US)
-            return SQUAD_PARTICLES_PENDING;
-        discarded = true;
+    if (!result || channel.cancelled) return SQUAD_PARTICLES_INVALID;
+    int rc=cp_poll(&channel,ticket,NULL,200000U);
+    if (rc==CP_TIMEOUT) {
+        (void)cp_cancel(&channel,ticket,NULL);
         return SQUAD_PARTICLES_UNAVAILABLE;
     }
-    squad_particles_fence();
-    const squad_particles_result_t *shared = (const squad_particles_result_t *)result_address;
-    const uint32_t count = shared->count;
-    if (count > SQUAD_PARTICLES_MAX_TRAILS) {
-        active_ticket = 0;
+    if (rc) return rc;
+    const squad_particles_result_t *shared=(const squad_particles_result_t *)channel.address;
+    const uint32_t count=shared->count;
+    if (count>SQUAD_PARTICLES_MAX_TRAILS) {
+        cp_release(&channel,ticket);
         return SQUAD_PARTICLES_INVALID;
     }
-    result->count = count;
-    memcpy(result->trails, shared->trails, count * sizeof(shared->trails[0]));
-    memset(result->trails + count, 0,
-           (SQUAD_PARTICLES_MAX_TRAILS - count) * sizeof(result->trails[0]));
-    collected_timing = (squad_particles_timing_t){submit_us, reply_us - sent_us, reply_cycles};
-    collected_ticket = ticket;
-    active_ticket = 0;
-    return 0;
+    result->count=count;
+    memcpy(result->trails,shared->trails,count*sizeof(shared->trails[0]));
+    memset(result->trails+count,0,(SQUAD_PARTICLES_MAX_TRAILS-count)*sizeof(shared->trails[0]));
+    collected_timing=(squad_particles_timing_t){channel.cost,channel.received-channel.sent,channel.cycles};
+    collected_ticket=ticket;
+    return cp_release(&channel,ticket);
 }
-
-int squad_particles_discard(uint32_t ticket)
-{
-    if (!ticket || ticket != active_ticket)
-        return SQUAD_PARTICLES_INVALID;
-    discarded = true;
-    if (reply_ticket == ticket) {
-        active_ticket = 0;
-        return 0;
-    }
-    return SQUAD_PARTICLES_PENDING;
-}
+int squad_particles_discard(uint32_t ticket) { return cp_cancel(&channel,ticket,NULL); }
 
 int squad_particles_timing(uint32_t ticket, squad_particles_timing_t *timing)
 {

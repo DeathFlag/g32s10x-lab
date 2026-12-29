@@ -626,3 +626,21 @@ int graphics565_discard(graphics565_context_t *ctx, uint32_t fence)
     const int result = finish(ctx, GRAPHICS565_CANCELLED);
     return result == GRAPHICS565_CANCELLED ? GRAPHICS565_OK : result;
 }
+
+/* Single hardware session. graphics565_submit acquires image_accel before
+ * touching the private staging tile. No second context may alias it. */
+int graphics565_submit_managed(graphics565_context_t *ctx,const graphics565_command_t *cmd,
+                               size_t n,graphics565_engine_t engine,uint32_t *fence)
+{
+    graphics565_scratch_t *tile=NULL;
+    if (engine==GRAPHICS565_V0) {
+#ifdef IMAGE_ACCEL_ENABLE_V0
+        static graphics565_scratch_t gfx_v0_workspace;
+        _Static_assert(sizeof(gfx_v0_workspace)==28U*1024U,"workspace budget");
+        tile=&gfx_v0_workspace;
+#else
+        return GRAPHICS565_UNAVAILABLE;
+#endif
+    }
+    return graphics565_submit(ctx,cmd,n,engine,tile,fence);
+}

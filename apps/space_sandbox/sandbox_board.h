@@ -27,7 +27,7 @@
  */
 int sandbox_board_open(void);
 
-/** @brief 关闭显示并释放 fb 句柄。 */
+/** @brief 挂起显示并保留 fb 句柄。失败后可再次关闭或重新打开。 */
 void sandbox_board_close(void);
 
 /**

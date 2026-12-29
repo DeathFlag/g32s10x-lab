@@ -18,12 +18,12 @@ endif()
 
 # 显示走仓库自己的 libs/graphics swapchain（带脏区追踪），不引入 LVGL。
 # 这是与 app/graphics_lab 相同的链路，已验证。
-set(space_graphics "${SDK_ROOT}/code/middleware/graphics")
+set(space_graphics "${LAB_LIBS}/graphics")
 if(NOT EXISTS "${space_graphics}/CMakeLists.txt")
-    message(FATAL_ERROR "app/space_sandbox 需要 libs/graphics（同步到 code/middleware/graphics）")
+    message(FATAL_ERROR "app/space_sandbox 需要 libs/graphics（用 tools/lab.py 构建）")
 endif()
 include("${space_graphics}/CMakeLists.txt")
-graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
+lab_display_link(${SDK_FIRMWARE_TARGET} CHAIN)
 
 # 身份信息：写进固件，供串口身份行与烧录验证脚本比对。
 # 用源码内容哈希而不是 git 哈希：这份应用源码不在 SDK 的 git 里，
@@ -31,10 +31,16 @@ graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
 file(GLOB _sandbox_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/*.c" "${CMAKE_CURRENT_LIST_DIR}/*.h"
     "${CMAKE_CURRENT_LIST_DIR}/assets/*.h")
+# Track the actual shared swapchain dependencies in this build identity.
 list(APPEND _sandbox_sources
+    "${space_graphics}/graphics565_damage.c"
+    "${space_graphics}/graphics565_swapchain.c"
+    "${space_graphics}/include/graphics565_damage.h"
+    "${space_graphics}/include/graphics565_swapchain.h"
     "${CMAKE_CURRENT_LIST_DIR}/g32s107_evb_space_sandbox_defconfig"
     "${CMAKE_CURRENT_LIST_FILE}")
-list(SORT _sandbox_sources)
+list(APPEND _sandbox_sources ${LAB_DISPLAY_INPUTS})
+lab_sort_inputs(_sandbox_sources)
 set(_sandbox_hasher "")
 foreach(_sandbox_file IN LISTS _sandbox_sources)
     file(RELATIVE_PATH _sandbox_name "${CMAKE_CURRENT_LIST_DIR}" "${_sandbox_file}")

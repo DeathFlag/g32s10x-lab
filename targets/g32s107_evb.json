@@ -1,0 +1,123 @@
+{
+  "display_port": "soc/g32s10/evb/evb.cmake",
+  "production": {
+    "anime_gen": {
+      "app": "anime_gen",
+      "config": "apps/anime_gen/g32s107_evb_anime_defconfig",
+      "core": "v1",
+      "options": {},
+      "assets": [
+        "anime_gen",
+        "llm_chat"
+      ]
+    },
+    "coin_push_rpg": {
+      "app": "coin_push_rpg",
+      "config": "apps/coin_push_rpg/g32s107_evb_cpr_defconfig",
+      "core": "v1",
+      "options": {
+        "IMAGE_ACCEL_V0_SHARED_PSRAM": "OFF"
+      },
+      "sdk": "hub",
+      "hz": 50
+    },
+    "graphics_showcase": {
+      "app": "graphics_showcase",
+      "config": "apps/graphics_showcase/g32s107_evb_graphics_showcase_defconfig",
+      "core": "v1",
+      "options": {
+        "IMAGE_ACCEL_V0_SHARED_PSRAM": "OFF"
+      },
+      "worker": "image_accel_v0",
+      "assets": [
+        "graphics_showcase"
+      ]
+    },
+    "graphics_squad": {
+      "app": "graphics_squad",
+      "config": "apps/graphics_squad/g32s107_evb_graphics_squad_defconfig",
+      "core": "v1",
+      "options": {
+        "IMAGE_ACCEL_V0_SHARED_PSRAM": "OFF"
+      },
+      "worker": "particles_v0",
+      "assets": [
+        "graphics_squad"
+      ]
+    },
+    "image_accel_v0": {
+      "app": "image_accel_v0",
+      "config": "apps/image_accel_v0/image_accel_v0_defconfig",
+      "core": "v0",
+      "options": {
+        "IMAGE_ACCEL_V0_SHARED_PSRAM": "OFF"
+      }
+    },
+    "llm_chat": {
+      "app": "llm_chat",
+      "config": "apps/llm_chat/g32s107_evb_llm_chat_defconfig",
+      "core": "v1",
+      "options": {},
+      "assets": [
+        "llm_chat"
+      ]
+    },
+    "mountain": {
+      "app": "mountain",
+      "config": "apps/mountain/g32s107_evb_mountain_defconfig",
+      "core": "v1",
+      "options": {},
+      "worker": "rays_v0"
+    },
+    "neon_pinball_dungeon": {
+      "app": "neon_pinball_dungeon",
+      "config": "apps/neon_pinball_dungeon/g32s107_evb_npd_defconfig",
+      "core": "v1",
+      "options": {
+        "IMAGE_ACCEL_V0_SHARED_PSRAM": "OFF"
+      },
+      "sdk": "hub"
+    },
+    "plant_life": {
+      "app": "plant_life",
+      "config": "apps/plant_life/g32s107_evb_plant_life_defconfig",
+      "core": "v1",
+      "options": {},
+      "assets": [
+        "llm_chat"
+      ]
+    },
+    "space_sandbox": {
+      "app": "space_sandbox",
+      "config": "apps/space_sandbox/g32s107_evb_space_sandbox_defconfig",
+      "core": "v1",
+      "options": {}
+    },
+    "usb_display": {
+      "app": "usb_display",
+      "config": "apps/usb_display/g32s107_evb_usb_display_defconfig",
+      "core": "v1",
+      "options": {
+        "HUB_THEME": "bundle",
+        "HUB_BENCH": "OFF"
+      },
+      "assets": [
+        "usb_display"
+      ],
+      "sdk": "hub",
+      "hz": 60
+    },
+    "particles_v0": {
+      "app": "graphics_squad/particles_v0",
+      "config": "apps/image_accel_v0/image_accel_v0_defconfig",
+      "core": "v0",
+      "options": {}
+    },
+    "rays_v0": {
+      "app": "mountain/rays_v0",
+      "config": "apps/image_accel_v0/image_accel_v0_defconfig",
+      "core": "v0",
+      "options": {}
+    }
+  }
+}

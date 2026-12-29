@@ -1,5 +1,5 @@
 #ifndef SKY_ART
-#define SKY_ART "app/graphics_squad/assets/sky.rgb565"
+#error "Missing external artwork path"
 #endif
 .section .rodata
 .balign 64
@@ -7,7 +7,7 @@
 squad_sky_pixels:
 .incbin SKY_ART
 #ifndef STUDENT_ART
-#define STUDENT_ART "app/graphics_squad/assets/sd-actors.lz4"
+#error "Missing external artwork path"
 #endif
 .balign 64
 .global squad_student_lz4

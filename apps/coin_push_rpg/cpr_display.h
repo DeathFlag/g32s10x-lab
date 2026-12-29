@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "cpr_game.h"
-#include "graphics565_swapchain.h"
+#include "gfx_display.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,9 +15,9 @@ extern "C" {
 #define CPR_PANEL_H 854U
 #define CPR_SHOT_HALF_W (CPR_W / 2U)
 #define CPR_SHOT_HALF_H (CPR_H / 2U)
-#define CPR_DISPLAY_HISTORY GRAPHICS565_SWAPCHAIN_HISTORY
+#define CPR_DISPLAY_HISTORY GFX_HISTORY
 
-typedef graphics565_swapchain_state_t cpr_display_state_t;
+typedef gfx_swapchain_state_t cpr_display_state_t;
 
 typedef struct {
     int id;

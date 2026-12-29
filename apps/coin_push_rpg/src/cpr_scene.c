@@ -536,11 +536,27 @@ static void draw_instances(void) {
         if (!die->bottom)
             continue;
         cpr_mesh_bounds(x + die->xmin, y + die->top, die->xmax - die->xmin, die->bottom - die->top);
-        int vector = x >= 0 && x + w <= VIEW_W && die->lo + dz >= 0 && die->hi + dz <= 65535 &&
-                     !((target.color_stride | target.depth_stride) & 7) && !((uintptr_t)target.color & 15u);
-        for (int j = die->top; j < die->bottom; ++j) {
-            if ((unsigned)(y + j) >= VIEW_H)
-                continue;
+        /* Clip the row range once. Fully visible spans need no per-row
+         * horizontal clamps. Preserve source order and the scalar edge path. */
+        int top = die->top, bottom = die->bottom;
+        if (y + top < 0) top = -y;
+        if (y + bottom > VIEW_H) bottom = VIEW_H - y;
+#ifdef CPR_AIE
+        if (x >= 0 && x + w <= VIEW_W && die->lo + dz >= 0 && die->hi + dz <= 65535 &&
+            !((target.color_stride | target.depth_stride) & 7) &&
+            !(((uintptr_t)target.color | (uintptr_t)target.depth) & 15u)) {
+            for (int j = top; j < bottom; ++j) {
+                int l = die->left[j], r = die->right[j];
+                if (r <= l) continue;
+                int base = (id * h + j) * w;
+                stamp(target.color + (y + j) * target.color_stride + x,
+                      target.depth + (y + j) * target.depth_stride + x,
+                      die_rgb + base, die_z + base, l, r, dz, w, 1);
+            }
+            continue;
+        }
+#endif
+        for (int j = top; j < bottom; ++j) {
             int l = die->left[j], r = die->right[j], base = (id * h + j) * w;
             if (l + x < 0) l = -x;
             if (r + x > VIEW_W) r = VIEW_W - x;
@@ -551,7 +567,7 @@ static void draw_instances(void) {
             if (x < 0) {
                 stamp(dst, z, die_rgb + base - x, die_z + base - x, l + x, r + x, dz, w, 0);
             } else {
-                stamp(dst + x, z + x, die_rgb + base, die_z + base, l, r, dz, w, vector);
+                stamp(dst + x, z + x, die_rgb + base, die_z + base, l, r, dz, w, 0);
             }
         }
     }

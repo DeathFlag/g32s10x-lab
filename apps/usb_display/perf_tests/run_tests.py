@@ -16,7 +16,7 @@ def function(source, name):
 
 
 def run(sdk):
-    app = sdk / 'app/usb_display'
+    app = Path(__file__).resolve().parents[1]
     perf = app / 'usb_display_perf.c'
     display = (app / 'usb_display.c').read_text()
     with tempfile.TemporaryDirectory(prefix='usb-perf-tests-') as temp:
@@ -28,7 +28,8 @@ def run(sdk):
             exe = work / name
             command = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g',
                        '-fsanitize=undefined', '-DUSB_PERF_HOST_TEST',
-                       '-I', str(app), str(src)]
+                       '-I', str(app), '-I', str(app.parents[1] / 'libs/graphics/include'),
+                       '-I', str(app.parents[1] / 'ports/soc/g32s10'), str(src)]
             if with_perf:
                 command.append(str(perf))
             subprocess.run(command + list(extra) + ['-o', str(exe)], check=True)
@@ -130,7 +131,7 @@ int main(void) {
 
         integration = (Path(__file__).parent / 'test_pipeline.c.in').read_text()
         functions = '\n'.join(function(display, name) for name in (
-            'usb_display_decode_mjpeg', 'usb_display_present_impl',
+            'usb_display_jpeg_is_422', 'usb_display_decode_mjpeg', 'usb_display_present_impl',
             'usb_display_media_frame'))
         compile_run('pipeline', integration.replace('/* PRODUCTION_FUNCTIONS */', functions), True)
 

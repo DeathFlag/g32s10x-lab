@@ -4,13 +4,13 @@ if(NOT CONFIG_MIDDLEWARE_FB OR NOT CONFIG_DRIVER_DPU OR NOT CONFIG_DRIVER_DSI
     message(FATAL_ERROR "neon_pinball_dungeon requires DPU, DSI, TFT050, GT9xx, SFC NAND, and shell")
 endif()
 
-set(accel "${SDK_ROOT}/code/middleware/image_accel")
-set(graphics "${SDK_ROOT}/code/middleware/graphics")
+set(accel "${LAB_LIBS}/image_accel")
+set(graphics "${LAB_LIBS}/graphics")
 include("${accel}/CMakeLists.txt")
 include("${graphics}/CMakeLists.txt")
 image_accel_link(${SDK_FIRMWARE_TARGET})
 graphics565_link(${SDK_FIRMWARE_TARGET})
-graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
+lab_display_link(${SDK_FIRMWARE_TARGET} CHAIN)
 
 set(NPD_ENGINE_DIR "${CMAKE_CURRENT_LIST_DIR}/src")
 
@@ -35,19 +35,12 @@ set(NPD_BOARD_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/main.c"
 )
 
-file(GLOB identity_files CONFIGURE_DEPENDS
-     "${NPD_ENGINE_DIR}/*.c" "${NPD_ENGINE_DIR}/*.h"
-     "${CMAKE_CURRENT_LIST_DIR}/*.c" "${CMAKE_CURRENT_LIST_DIR}/*.h"
-     "${CMAKE_CURRENT_LIST_DIR}/*defconfig")
-list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}")
-list(SORT identity_files)
-set(identity_material "npd_board=g32s107_60hz")
-foreach(src IN LISTS identity_files)
-    file(SHA256 "${src}" digest)
-    string(APPEND identity_material "\n${digest}")
-endforeach()
-string(SHA256 identity_digest "${identity_material}")
-string(SUBSTRING "${identity_digest}" 0 12 NPD_IDENTITY)
+# Lab computes this from the sources before configure, excluding build products.
+string(LENGTH "${LAB_BUILD_IDENTITY}" identity_length)
+if(NOT identity_length EQUAL 12 OR NOT LAB_BUILD_IDENTITY MATCHES "^[a-f0-9]+$")
+    message(FATAL_ERROR "Missing Lab build identity. Configure through tools/lab.py")
+endif()
+set(NPD_IDENTITY "${LAB_BUILD_IDENTITY}")
 message(STATUS "neon_pinball_dungeon: identity=${NPD_IDENTITY}")
 
 target_sources(${SDK_FIRMWARE_TARGET} PRIVATE

@@ -38,6 +38,16 @@ static inline uint16_t blend565(uint16_t dst, uint16_t src, int alpha)
 void npd_draw_fill(uint16_t *fb, uint32_t stride, int x0, int y0, int x1, int y1, uint16_t color)
 {
     if (!clip_rect(&x0, &y0, &x1, &y1)) return;
+    /* Narrow clipped blocks dominate the score dots and cabinet strokes. */
+    const unsigned width = (unsigned)(x1 - x0);
+    if (width == 2 || width == 3) {
+        for (int y = y0; y < y1; ++y) {
+            uint16_t *row = fb + (uint32_t)y * stride + (uint32_t)x0;
+            row[0] = row[1] = color;
+            if (width == 3) row[2] = color;
+        }
+        return;
+    }
     for (int y = y0; y < y1; ++y) {
         npd_fill_pixels(fb + (uint32_t)y * stride + (uint32_t)x0, (unsigned)(x1 - x0), color);
     }
@@ -101,7 +111,16 @@ void npd_render_scene(uint16_t *fb, uint32_t stride)
 {
     const npd_sim_t *s = &npd_g_sim;
     const npd_ui_t *ui = &npd_g_ui;
-    npd_scene_background(fb, stride, s);
+    const int hud = s->state != NPD_ST_TITLE && !s->attract;
+    /* The HUD paints rows [0,64) opaquely after the shake. The shake
+     * cannot sample these rows. Keep the general path for padded pages. */
+    if (hud && stride == NPD_W && NPD_HUD_H == 64) {
+        const uint16_t *table = npd_table_art_load_stage(s->stage);
+        const unsigned skip = NPD_W * NPD_HUD_H;
+        npd_copy_pixels(fb + skip, table + skip, NPD_W * NPD_H - skip);
+    } else {
+        npd_scene_background(fb, stride, s);
+    }
     npd_scene_lights(fb, stride, s);
     if (s->vortex.active) npd_scene_vortex(fb, stride, s);
     npd_scene_slingshots(fb, stride, s);
@@ -124,9 +143,9 @@ void npd_render_scene(uint16_t *fb, uint32_t stride)
         if (dy) {
             int first=NPD_HUD_H+(dy>0?dy:0);
             int last=NPD_H+(dy<0?dy:0);
-            if (stride==NPD_W)
-                memmove(fb+first*stride,fb+(first-dy)*stride,(last-first)*NPD_W*sizeof(*fb));
-            else for (int k=0;k<last-first;++k) {
+            /* Whole regions can overlap. Walk in memmove order so each
+             * disjoint row uses the same RGB565 path, even for packed pages. */
+            for (int k=0;k<last-first;++k) {
                 int y=dy>0?last-1-k:first+k;
                 npd_copy_pixels(fb+y*stride,fb+(y-dy)*stride,NPD_W);
             }
@@ -134,7 +153,7 @@ void npd_render_scene(uint16_t *fb, uint32_t stride)
         }
     }
     npd_scene_touch_dots(fb, stride, ui);
-    if (s->state != NPD_ST_TITLE && !s->attract) npd_scene_hud(fb, stride, s, ui);
+    if (hud) npd_scene_hud(fb, stride, s, ui);
 }
 
 void npd_render_overlay(uint16_t *fb, uint32_t stride)
@@ -212,6 +231,15 @@ void npd_draw_sprite(uint16_t *fb, uint32_t stride, const npd_ball_sprite_t *spr
 void pixel_line(uint16_t *fb, uint32_t stride, int x, int y, int u, int v, int w, uint16_t c)
 {
     x /= 2; y /= 2; u /= 2; v /= 2;
+    if (x == u || y == v) {
+        /* The union of the square brush stamps on an axis is a rectangle. */
+        int size = w > 1 ? w : 1;
+        int l = (x < u ? x : u) - size/2, t = (y < v ? y : v) - size/2;
+        int r = (x < u ? u : x) - size/2 + size;
+        int b = (y < v ? v : y) - size/2 + size;
+        npd_draw_fill(fb, stride, l*2, t*2, r*2, b*2, c);
+        return;
+    }
     int sx = u > x ? 1 : -1, sy = v > y ? 1 : -1;
     int dx = (u-x)*sx, dy = (y-v)*sy, err = dx+dy;
     for (;;) {
@@ -241,12 +269,28 @@ void pixel_disc(uint16_t *fb, uint32_t stride, int x, int y, int radius, uint16_
 void pixel_part(uint16_t *fb, uint32_t stride, int id, int x, int y, int flash)
 {
     const npd_part_t *a = &npd_parts[id];
-    int l = x - (a->w & ~1), t = y - (a->h & ~1);
-    uint32_t white = npd_expand(COL_BONE);
-    for (int j = 0; j < a->h; ++j) {
-        for (int i = 0; i < a->w; ++i) {
-            uint16_t c = a->rgb[j*a->w+i];
-            if (c) dot(fb,stride,l+2*i,t+2*j,flash ? npd_over(c,white,flash) : c);
+    /* Each opaque source sample paints one 2x2 block. Snap first, then
+     * clip the sprite in block units once, exactly as dot() clips each pixel. */
+    const int l = (x & ~1) - (a->w & ~1), t = (y & ~1) - (a->h & ~1);
+    if (l >= NPD_W || t >= NPD_H || l <= -2*a->w || t <= -2*a->h) return;
+    const int first_x = l < 0 ? -l/2 : 0, first_y = t < 0 ? -t/2 : 0;
+    const int end_x = l + 2*a->w > NPD_W ? (NPD_W-l)/2 : a->w;
+    const int end_y = t + 2*a->h > NPD_H ? (NPD_H-t)/2 : a->h;
+    const uint32_t white = npd_expand(COL_BONE);
+    for (int j = first_y; j < end_y; ++j) {
+        const uint16_t *src = a->rgb + j*a->w;
+        uint16_t *dst = fb + (t + 2*j)*stride + (l + 2*first_x);
+        for (int i = first_x; i < end_x; ++i, dst+=2) {
+            uint16_t c = src[i];
+            if (!c) continue;
+            if (flash) c = npd_over(c,white,flash);
+            const uint32_t pair = (uint32_t)c | ((uint32_t)c << 16);
+            if (!((uintptr_t)dst & 3u) && !(stride & 1u)) {
+                __builtin_memcpy(__builtin_assume_aligned(dst,4), &pair, 4);
+                __builtin_memcpy(__builtin_assume_aligned(dst+stride,4), &pair, 4);
+            } else {
+                dst[0] = dst[1] = dst[stride] = dst[stride+1] = c;
+            }
         }
     }
 }

@@ -5,7 +5,9 @@
 
 /* AIE mask operations for RAM-backed RGB565. No job queue or frame allocation.
  * Each of the eight interpolation weights is in [0,32]. */
-#if !defined(GRAPHICS565_PIXELS_SCALAR) && defined(__riscv_xingenicaie) && __RISCV_FEATURE_AIE_BITS == 128
+#if defined(GFX_VECTOR_HEADER) && !defined(GRAPHICS565_PIXELS_SCALAR)
+#include GFX_VECTOR_HEADER
+#elif !defined(GRAPHICS565_PIXELS_SCALAR) && defined(__riscv_xingenicaie) && __RISCV_FEATURE_AIE_BITS == 128
 #include <riscv_aie.h>
 #define GRAPHICS565_PIXEL_VECTOR 1
 typedef aie_vuint16_t graphics565_u16x8_t __attribute__((aligned(16), may_alias));
@@ -26,6 +28,9 @@ static inline graphics565_u16x8_t graphics565_splat16(unsigned value)
 static inline graphics565_u16x8_t graphics565_mix8_q5(graphics565_u16x8_t dst, graphics565_u16x8_t src,
                                                       graphics565_u16x8_t weight)
 {
+#ifdef GFX_ISA_MIX8
+    return GFX_ISA_MIX8(dst,src,weight);
+#else
     typedef graphics565_u16x8_t lanes;
     const lanes full = {32, 32, 32, 32, 32, 32, 32, 32};
     const lanes inv = full - weight;
@@ -33,6 +38,7 @@ static inline graphics565_u16x8_t graphics565_mix8_q5(graphics565_u16x8_t dst, g
     const lanes g = (((((dst >> 5) & 63) * inv + ((src >> 5) & 63) * weight) >> 5) << 5);
     const lanes b = (((dst & 31) * inv + (src & 31) * weight) >> 5);
     return r | g | b;
+#endif
 }
 
 #endif

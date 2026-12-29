@@ -1,0 +1,2 @@
+add_executable(minimal_board_port main.c)
+gfx_swapchain_core_link(minimal_board_port)

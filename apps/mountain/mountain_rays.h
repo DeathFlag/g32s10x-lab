@@ -10,6 +10,7 @@ typedef struct {
 typedef struct {
     uint32_t submitted, v0, tnpu, applied, failures, cycles, rays, hits, refl_hits, refl_sky;
     uint32_t v0_us, filter_us, phase_mask, filtered_cells, retries;
+    uint32_t cpu_tiles, cpu_filters, cpu_us;
 } mtn_ray_stats_t;
 void mountain_rays_begin(const mountain_sim_t *sim, mtn_vec3_t key, mtn_vec3_t eye,
                          const uint8_t low[3], const uint8_t high[3], unsigned key_strength);

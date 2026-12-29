@@ -21,7 +21,7 @@ typedef enum {
 typedef struct {
     uint32_t submit_us, collect_us, composite_us;
     unsigned light_count, active_pixels;
-    unsigned tnpu_completed, tnpu_missed;
+    unsigned tnpu_completed, tnpu_missed, tnpu_applied, reason;
 } showcase_fx_stats_t;
 
 /* Phase is a logical frame index at 50 ticks/sec. The framebuffer stride is in pixels. */

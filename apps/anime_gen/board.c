@@ -1,3 +1,4 @@
+#include "evb_display.h"
 #include "anime_board.h"
 #include "anime_fat_extent.h"
 #include "anime_generate.h"
@@ -25,7 +26,6 @@
 #include "im_shell.h"
 #include "im_time.h"
 #include "im_touch.h"
-#include "lcd_tft050_v30a05t.h"
 #include "lv_port_disp.h"
 #include "lv_port_panel.h"
 #include "lvgl.h"
@@ -636,9 +636,7 @@ static void create_screen(void)
 static void screen(void *unused)
 {
     (void)unused;
-    const lcd_tft050_v30a05t_pin_config_t pins={.rst=BOARD_LCD_RST,.pwr=BOARD_LCD_PWREN};
-    lcd_tft050_v30a05t_set_pins(&pins);lv_init();
-    if(lv_port_disp_init(lcd_tft050_v30a05t_get_panel())!=IM_OK){IM_LOGE("ANIME LCD init failed");return;}
+    if(evb_lvgl_start()!=IM_OK){IM_LOGE("ANIME LCD init failed");return;}
     if(board_touch_init()==IM_OK)touch=im_input_open(BOARD_TOUCH_INPUT_NAME);
     lv_indev_t *dev=lv_indev_create();lv_indev_set_type(dev,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(dev,touch_read);
     lv_timer_set_period(lv_indev_get_read_timer(dev),12);

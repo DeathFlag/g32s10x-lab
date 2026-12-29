@@ -1,3 +1,4 @@
+lab_display_link(${SDK_FIRMWARE_TARGET} DIRECT)
 # G32S107 触屏植物生命箱应用
 #
 # 用法：
@@ -40,10 +41,10 @@ list(APPEND _plant_sources "${CMAKE_CURRENT_LIST_DIR}/g32s107_evb_plant_life_def
      "${CMAKE_CURRENT_LIST_FILE}")
 option(GARDEN_IMAGE_ACCEL "Build the experimental image acceleration diagnostic" OFF)
 if(GARDEN_IMAGE_ACCEL)
-    set(garden_accel "${SDK_ROOT}/code/middleware/image_accel")
+    set(garden_accel "${LAB_LIBS}/image_accel")
     include("${garden_accel}/CMakeLists.txt")
     image_accel_link(${SDK_FIRMWARE_TARGET})
-    set(garden_graphics "${SDK_ROOT}/code/middleware/graphics")
+    set(garden_graphics "${LAB_LIBS}/graphics")
     include("${garden_graphics}/CMakeLists.txt")
     graphics565_link(${SDK_FIRMWARE_TARGET})
     target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${garden_accel}")
@@ -59,7 +60,7 @@ if(GARDEN_IMAGE_ACCEL)
         "${garden_graphics}/include/*.h" "${garden_graphics}/CMakeLists.txt")
     list(APPEND _plant_sources ${graphics_sources})
     if(CONFIG_MIDDLEWARE_TNPU)
-        set(accel_fixture "${SDK_ROOT}/test/g32s10/module/tnpu/eval_stress/host_nna/resources")
+        set(accel_fixture "${LAB_TNPU}/host_nna/resources")
         foreach(asset libtnpu_ops.so uranus_kernel_final.dat if0.dat of0.dat pack_res0.dat pack_res1.dat)
             list(APPEND _plant_sources "${accel_fixture}/${asset}")
         endforeach()
@@ -68,7 +69,8 @@ if(GARDEN_IMAGE_ACCEL)
         list(APPEND _plant_sources "${CONFIG_G32S10_V1_BOOT_V0_BIN_FILE}")
     endif()
 endif()
-list(SORT _plant_sources)
+list(APPEND _plant_sources ${LAB_DISPLAY_INPUTS})
+lab_sort_inputs(_plant_sources)
 set(_plant_hasher "")
 foreach(_plant_file IN LISTS _plant_sources)
     get_filename_component(_plant_name "${_plant_file}" NAME)
@@ -103,7 +105,7 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/garden_bench.c")
 
 if(CONFIG_MIDDLEWARE_TNPU)
-    set(garden_tnpu_ref "${SDK_ROOT}/app/llm_chat/tnpu_reference")
+    set(garden_tnpu_ref "${LAB_ASSETS}/llm_chat/tnpu_reference")
     target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/garden_tnpu.c")
     target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${garden_tnpu_ref}")
     target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE GARDEN_TNPU_REFERENCE="${garden_tnpu_ref}")
@@ -118,9 +120,9 @@ target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE
 
 # 中文字体：直接复用 SDK 里已生成的点阵字库，避免重复生成 1.3 MB 数据。
 target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
-    "${SDK_ROOT}/app/llm_chat/lv_font_chat_sc_16.c")
+    "${LAB_ASSETS}/llm_chat/lv_font_chat_sc_16.c")
 target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE
-    "${SDK_ROOT}/app/llm_chat")
+    "${LAB_ASSETS}/llm_chat")
 
 # 主机测试：不在固件构建里跑，但保留目标便于在编译机上一条命令复现。
 add_custom_target(plant_life_host_test
@@ -128,3 +130,5 @@ add_custom_target(plant_life_host_test
     COMMAND make -C "${CMAKE_CURRENT_LIST_DIR}/host"
     COMMENT "Run plant_life host regression tests"
     VERBATIM)
+
+target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_PANEL_HZ=${CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ})

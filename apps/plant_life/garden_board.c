@@ -14,8 +14,6 @@
 #include "im_log.h"
 #include "im_time.h"
 #include "im_touch.h"
-#include "lcd_tft050_v30a05t.h"
-#include "fb_dpu.h"
 #include "lvgl.h"
 #include "os/os.h"
 
@@ -29,11 +27,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#if defined(CONFIG_BSP_BOARD) || defined(CONFIG_BOARD_G32S107_EVB)
+#include "evb_display.h"
 #include "board_pins.h"
-#include "board_lcd.h"
 #include "board_touch.h"
-#endif
 
 #if defined(CONFIG_MIDDLEWARE_MSC)
 #include "board_msc.h"
@@ -47,9 +43,7 @@ static uint32_t s_last_tick_us;
 static unsigned s_entropy_reads, s_entropy_failures;
 static uint32_t s_read_frame;
 static uint32_t *s_diag_pixels;
-static lcd_panel_t s_habitat_panel;
-static fb_handle_t *s_fb;
-static fb_info_t s_fb_info;
+static gfx_geometry_t s_geometry;
 /* 触摸事件计数与最后一次坐标：用来在没有人手按键的情况下证明触摸链路通。 */
 static volatile uint32_t s_touch_events;
 static volatile int16_t s_touch_last_x;
@@ -82,7 +76,7 @@ static void display_worker(void *unused)
             continue;
         }
         uint32_t start=garden_board_us();
-        error_code_t rc=fb_pan_display(s_fb,(uint32_t)frame);
+        error_code_t rc=evb_direct_submit((uint32_t)frame);
         __atomic_store_n(&s_pan_us,garden_board_us()-start,__ATOMIC_RELAXED);
         __atomic_store_n(&s_panel_status,(int)rc,__ATOMIC_RELAXED);
         if(rc==IM_OK){
@@ -138,12 +132,7 @@ static void display_wait(lv_display_t *display)
 
 unsigned garden_board_front_frame(void){return __atomic_load_n(&s_panel_slot,__ATOMIC_ACQUIRE);}
 unsigned garden_board_presented(void){return __atomic_load_n(&s_presented,__ATOMIC_ACQUIRE);}
-unsigned garden_board_scan_count(void)
-{
-    uint64_t count=0;
-    if(s_fb)(void)fb_get_frame_end_count(s_fb,&count);
-    return (unsigned)count;
-}
+unsigned garden_board_scan_count(void){return evb_direct_scans();}
 unsigned garden_board_present_errors(void){return __atomic_load_n(&s_present_fail,__ATOMIC_RELAXED);}
 unsigned garden_board_pan_us(void){return __atomic_load_n(&s_pan_us,__ATOMIC_RELAXED);}
 void garden_board_note_input(void)
@@ -234,35 +223,12 @@ static void garden_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 
 int garden_board_init(void)
 {
-    const lcd_tft050_v30a05t_pin_config_t pins = {
-        .rst = BOARD_LCD_RST,
-        .pwr = BOARD_LCD_PWREN
-    };
-
-    lcd_tft050_v30a05t_set_pins(&pins);
-    s_habitat_panel=*lcd_tft050_v30a05t_get_panel();
-    s_habitat_panel.default_fb_format=FB_PIXEL_FORMAT_RGB565;
-    error_code_t rc=fb_dpu_register(&s_habitat_panel);
-    if(rc!=IM_OK && rc!=IM_ERR_ALREADY_REGISTERED)return -1;
-    rc=fb_open("fb0",&s_fb);
-    if(rc!=IM_OK)return -1;
-    if(fb_enable(s_fb)!=IM_OK || fb_get_info(s_fb,&s_fb_info)!=IM_OK){
-        IM_LOGE("GARDEN LCD init failed");
-        (void)fb_close(s_fb);
-        return -1;
-    }
-    const uint32_t stride=s_fb_info.bytes_per_line;
-    const uint32_t bytes=s_fb_info.bytes_per_frame;
-    s_direct[0]=s_fb_info.fb_mem;
-    if(!s_direct[0] || s_fb_info.frame_count<2U || s_fb_info.format!=FB_PIXEL_FORMAT_RGB565 ||
-       s_fb_info.width!=GARDEN_WIDTH || s_fb_info.height!=GARDEN_HEIGHT ||
-       stride<GARDEN_WIDTH*2U || bytes<stride*GARDEN_HEIGHT){
-        IM_LOGE("GARDEN invalid framebuffer format=%u stride=%u",(unsigned)s_fb_info.format,(unsigned)stride);
-        (void)fb_close(s_fb);
-        return -1;
-    }
-    s_direct[1]=s_direct[0]+bytes;
-    if(board_lcd_backlight_set(true)!=IM_OK){(void)fb_close(s_fb);return -1;}
+    if (evb_direct_start(&s_geometry, GARDEN_WIDTH, GARDEN_HEIGHT) ||
+        s_geometry.pixel_format != GFX_FMT_RGB565 || s_geometry.pages != 2) return -1;
+    const uint32_t stride = s_geometry.stride;
+    const uint32_t bytes = s_geometry.page_bytes;
+    s_direct[0] = s_geometry.plane[0];
+    s_direct[1] = s_geometry.plane[1];
     lv_init();
     s_display=lv_display_create(GARDEN_WIDTH,GARDEN_HEIGHT);
     if(!s_display)return -1;
@@ -278,7 +244,7 @@ int garden_board_init(void)
      * refr_timer 时只再次暂停而不会绕过 garden_board_refresh() 门禁。 */
     lv_timer_set_cb(lv_display_get_refr_timer(s_display), lv_timer_pause);
     if(!os_thread_create("habitat_lcd",6144,display_worker,NULL))return -1;
-    IM_LOGI("GARDEN direct RGB565 stride=%u buffers=%u",(unsigned)stride,(unsigned)s_fb_info.frame_count);
+    IM_LOGI("GARDEN direct RGB565 stride=%u buffers=%u",(unsigned)stride,(unsigned)s_geometry.pages);
     if (board_touch_init() == IM_OK) {
         s_touch = im_input_open(BOARD_TOUCH_INPUT_NAME);
     }
@@ -403,13 +369,12 @@ static uint32_t expand_pixel(uint16_t pixel)
 
 static uint16_t *pixel_row(unsigned frame,unsigned y)
 {
-    uint8_t *base=s_fb_info.fb_mem;
-    return (uint16_t *)(base+frame*s_fb_info.bytes_per_frame+y*s_fb_info.bytes_per_line);
+    return (uint16_t *)(s_direct[frame] + y * s_geometry.stride);
 }
 
 int garden_board_capture(uint16_t *pixels)
 {
-    if (!pixels || !s_fb_info.fb_mem || !garden_board_presented()) return -1;
+    if (!pixels || !s_direct[0] || !garden_board_presented()) return -1;
     unsigned frame = garden_board_front_frame();
     for (unsigned y = 0; y < GARDEN_HEIGHT; y++)
         memcpy(pixels + y * GARDEN_WIDTH, pixel_row(frame, y), GARDEN_WIDTH * sizeof(*pixels));
@@ -418,21 +383,21 @@ int garden_board_capture(uint16_t *pixels)
 
 int garden_board_read_pixel(uint16_t x,uint16_t y,uint32_t *argb)
 {
-    if(!s_fb_info.fb_mem || !argb)return -1;
-    if(x>=s_fb_info.width || y>=s_fb_info.height || s_read_frame>=s_fb_info.frame_count)return -2;
+    if(!s_direct[0] || !argb)return -1;
+    if(x>=s_geometry.width || y>=s_geometry.height || s_read_frame>=s_geometry.pages)return -2;
     *argb=expand_pixel(pixel_row(s_read_frame,y)[x]);
     return 0;
 }
 
 void garden_board_select_frame(uint32_t frame){s_read_frame=frame;}
-uint32_t garden_board_frame_count(void){return s_fb_info.frame_count;}
+uint32_t garden_board_frame_count(void){return s_geometry.pages;}
 
 /* The shell's one-shot diagnostic keeps its legacy ARGB8888 image format. */
 uint8_t *garden_board_framebuffer(void){return (uint8_t *)s_diag_pixels;}
 
 int garden_board_snapshot_frame(void)
 {
-    if(!s_fb_info.fb_mem || garden_board_busy())return -1;
+    if(!s_direct[0] || garden_board_busy())return -1;
     if(!s_diag_pixels)s_diag_pixels=malloc((size_t)GARDEN_WIDTH*GARDEN_HEIGHT*sizeof(*s_diag_pixels));
     if(!s_diag_pixels)return -1;
     unsigned frame=garden_board_front_frame();
@@ -455,7 +420,7 @@ int garden_board_present(void)
             row[x]=(uint16_t)(((argb>>8)&0xf800U)|((argb>>5)&0x07e0U)|((argb>>3)&31U));
         }
     }
-    error_code_t rc=fb_pan_display(s_fb,frame);
+    error_code_t rc=evb_direct_submit(frame);
     __atomic_store_n(&s_panel_status,(int)rc,__ATOMIC_RELAXED);
     if(rc==IM_OK)__atomic_store_n(&s_panel_slot,frame,__ATOMIC_RELEASE);
     else{

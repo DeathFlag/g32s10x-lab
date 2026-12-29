@@ -155,6 +155,8 @@ const mock_pan_call_t *mock_pan_call(unsigned index)
 
 uint64_t mock_frames(void) { return frame_count; }
 
+int fb_disable(fb_handle_t *handle) { return handle==mock_handle() ? 0 : -1; }
+
 int fb_is_enabled(fb_handle_t *handle, bool *enabled)
 {
     if (handle != mock_handle() || !enabled)

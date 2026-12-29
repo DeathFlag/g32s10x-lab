@@ -187,31 +187,15 @@ make -C apps/space_sandbox/host CC=cc LIBS=-lm
 
 ### 2. 板端固件构建
 
-板端编译需要配套的官方 G32S107 SDK 与 RISC-V 工具链。建议在独立的 SDK 工作副本中按以下路径映射源码（详见 [`sdk/README.md`](sdk/README.md)）：
+[Graphics Middleware 2.0 快速上手和独立示例](examples/README.md)
 
-| 本仓库路径 | SDK 目标路径 |
-| --- | --- |
-| `apps/<项目>/` | `app/<项目>/` |
-| `libs/<组件>/` | `code/middleware/<组件>/` |
-| `benchmarks/<项目>/` | `test/g32s10/module/<项目>/` |
-
-映射完成后，在 **SDK 根目录**运行对应项目的构建命令：
+在 Lab 根目录使用 [只读外部 SDK 接入指南](sdk/README.md)。[版本与补丁](sdk/patches.md)列出两种 SDK 及外部私有资源。配置好路径后可运行以下命令。
 
 ```sh
-# 推币测试项目（自动隔离构建，不修改 SDK .config）
-bash app/coin_push_rpg/tools/build.sh
-
-# 霓虹弹球地牢（自动隔离构建，不修改 SDK .config）
-bash app/neon_pinball_dungeon/tools/build.sh
-
-# 掌上光追（作为 THE HUB 主题构建）
-tools/imde/bin/imde -D SDK_APP_DIR=app/usb_display -D HUB_THEME=handheld_rt configure
-cmake --build build
-
-# Space Sandbox
-tools/imde/bin/imde -D SDK_APP_DIR=app/space_sandbox use-defconfig \
-    app/space_sandbox/g32s107_evb_space_sandbox_defconfig --reconfigure
-tools/imde/bin/imde build
+python3 tools/lab.py list
+python3 tools/lab.py build graphics_showcase --board g32s107_evb --profile production
+python3 tools/lab.py build mountain --board g32s107_evb --profile production
+python3 tools/lab.py test --host
 ```
 
 <details>
@@ -223,7 +207,10 @@ g32s10x-lab/
 ├── libs/          # 共用 2D (AIE / swapchain)、3D 光栅化与图像加速组件
 ├── benchmarks/    # 算子、网络、存储与 MIPI DSI 显示时序基准
 ├── experiments/   # 算子优化变体、启动与缓存底层实验
-├── sdk/           # SDK 集成说明与版本配置记录
+├── cmake/         # 逻辑路径与身份输入
+├── ports/im_sdk/  # IMDE 应用和音频适配
+├── targets/       # 板卡配置、协核和外部资源散列
+├── sdk/           # 外部 SDK 契约、版本及依赖散列
 ├── tests/         # 掌上光追独立主机回归
 ├── tools/         # 主机回归脚本入口
 └── docs/          # 展示图片与性能优化报告

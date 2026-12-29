@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "gfx.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,9 +46,7 @@ typedef struct {
     uint32_t width, height, stride;
 } graphics565_alpha_t;
 
-typedef struct {
-    uint32_t x, y, width, height;
-} graphics565_rect_t;
+typedef gfx_rect_t graphics565_rect_t;
 
 typedef enum {
     GRAPHICS565_ROTATE_0,
@@ -123,6 +122,9 @@ typedef struct {
 int graphics565_submit(graphics565_context_t *ctx, const graphics565_command_t *commands,
                        size_t count, graphics565_engine_t engine,
                        graphics565_scratch_t *scratch, uint32_t *fence);
+
+int graphics565_submit_managed(graphics565_context_t *, const graphics565_command_t *,
+                               size_t, graphics565_engine_t, uint32_t *);
 
 /* In-place RGB565 dimming. Scale is 0 through 32, where 32 keeps full color. */
 int graphics565_dim(const graphics565_surface_t *surface, unsigned scale);

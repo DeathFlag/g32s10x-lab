@@ -10,7 +10,7 @@
 #include "im_time.h"
 #include "im_cache.h"
 #include "os/os.h"
-#include "ll_dpu.h"
+#include "hub_probe.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,7 +44,7 @@ __attribute__((weak)) void fb_dpu_on_scan_end(uint32_t stamp_us)
 void usb_display_bench_video(const fb_layer_config_t *frame, uint32_t sequence, bool rectangle)
 {
     if (!video_trace) return;
-    video_probe_t probe = {.sequence = sequence, .status = ll_dpu_get_status(DPU),
+    video_probe_t probe = {.sequence = sequence, .status = hub_scan_status(),
                            .format = frame->format, .rectangle = rectangle};
     for (unsigned row = 0; row < 3U; row++) {
         unsigned y = frame->height * (row + 1U) / 4U;

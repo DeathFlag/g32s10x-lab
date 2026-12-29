@@ -10,7 +10,6 @@
 enum { W=168,H=120,PITCH=176,PIXELS=PITCH*H,SW=40,SH=40,SP=48,M=SP*SH,LIMIT=96 };
 static uint16_t canvas[PIXELS],gold[PIXELS],sprite[M];
 static uint8_t coverage[M];
-static graphics565_scratch_t scratch;
 static graphics565_context_t context;
 static uint32_t active_fence;
 static const graphics565_surface_t target={canvas,PIXELS,W,H,PITCH};
@@ -67,8 +66,8 @@ static int bench(unsigned samples,graphics565_engine_t engine,struct measurement
         for(unsigned i=0;i<PIXELS;i++)canvas[i]=guard;
         const uint32_t now=(uint32_t)sys_time_get_us();
         uint32_t fence;
-        int rc=graphics565_submit(&context,commands,sizeof(commands)/sizeof(commands[0]),engine,
-            engine==GRAPHICS565_V0?&scratch:NULL,&fence);
+        int rc=graphics565_submit_managed(&context,commands,sizeof(commands)/sizeof(commands[0]),engine,
+            &fence);
         if(rc)return rc;
         active_fence=fence;
         do{

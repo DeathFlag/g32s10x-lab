@@ -9,10 +9,7 @@ extern "C" {
 
 #define GRAPHICS565_DAMAGE_MAX_RECTS 48U
 
-typedef struct {
-    size_t count;
-    graphics565_rect_t rects[GRAPHICS565_DAMAGE_MAX_RECTS];
-} graphics565_damage_t;
+typedef gfx_damage_t graphics565_damage_t;
 
 /*
  * Zero-initialize the list. Use the same surface bounds for each addition.

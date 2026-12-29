@@ -11,11 +11,15 @@
 #define CONFIG_MIDDLEWARE_JPEGD 1
 #define USB_DISPLAY_BUF_COUNT 3U
 #define USB_DISPLAY_FMT_RGB565 1U
+#define USB_DISPLAY_FMT_XRGB8888 2U
 #define USB_DISPLAY_FMT_MJPEG 3U
 #define USB_DISPLAY_FMT_AUTO 4U
 #define IM_OK 0
 #define IM_ERR_INVALID_PARAM -1
 #define HAL_JPEGD_PIX_FMT_NV12 1
+#define HAL_JPEGD_PIX_FMT_YUYV 2
+#define FB_PIXEL_FORMAT_YUV422 3
+#define FB_PIXEL_FORMAT_NV12 4
 #define FB_LAYER_SOURCE_MEMORY 1
 #define IM_LOGW(...) ((void)0)
 typedef int error_code_t;
@@ -24,12 +28,15 @@ typedef struct {
     int source, format; uint16_t width,height; unsigned xpos,ypos;
     plane_t y,uv,rgb;
 } fb_layer_config_t;
+#include "hub_panel.h"
 typedef struct {unsigned out_format;} im_jpegd_job_t;
 typedef struct {
     const void *jpeg_addr; void *dst_y_addr,*dst_uv_addr;
     unsigned jpeg_size,dst_buf_size,width,height,output_size;
 } im_jpegd_frame_t;
 static struct {
+    bool committed,last_jpeg_422;
+    unsigned yuyv_total,yuyv_stride;
     bool backlight_on,media_busy,video_fence_required,latest_rgb_valid;
     unsigned format,req_w,req_h,write_idx,nv12_stride,nv12_uv_offset,nv12_total,stride;
     unsigned latest_rgb_sequence;
@@ -59,6 +66,12 @@ void usb_display_osd_draw(uint8_t *y,uint32_t s,uint32_t w,uint32_t h,const usb_
 {
     (void)y;(void)s;(void)w;(void)h;(void)i;now+=10;
 }
+static bool usb_display_live(void) {return true;}
+static unsigned usb_hub_get_rotation(void) {return 0;}
+void usb_display_osd_draw_yuyv(uint8_t *y,uint32_t s,uint32_t w,uint32_t h,const usb_display_osd_info_t *i)
+{usb_display_osd_draw(y,s,w,h,i);}
+void usb_display_osd_draw_rgb565(uint16_t *y,uint32_t s,uint32_t w,uint32_t h,const usb_display_osd_info_t *i)
+{usb_display_osd_draw((uint8_t *)y,s,w,h,i);}
 static int fb_set_config(void *f,fb_layer_config_t *c) {(void)f;(void)c;return 0;}
 static int fb_enable_config(void *f) {(void)f;return 0;}
 static int fb_pan_display(void *f,unsigned i) {(void)f;(void)i;++pan_calls;now+=200;return submit_result;}
@@ -105,7 +118,7 @@ int main(void)
     assert(p.counters[UP_SUBMITTED]==2&&p.osd.submit_fps_x10==20);
     assert(p.counters[UP_DECODE_ERROR]==1&&p.counters[UP_SUBMIT_ERROR]==2);
     assert(p.timing[UP_DECODE].count==3&&p.timing[UP_SUBMIT].count==3);
-    assert(p.timing[UP_OSD].count==2&&p.timing[UP_MEDIA_QUEUE].count==5);
+    assert(p.timing[UP_OSD].count==3&&p.timing[UP_MEDIA_QUEUE].count==5);
     assert(p.timing[UP_PAN_TO_SUBMIT].count==2&&p.timing[UP_PAN_TO_SUBMIT].max_us>=200);
     hub_hidden=true;s_ud.format=3;
     for(unsigned i=0;i<3;i++){

@@ -222,7 +222,7 @@ static const im_input_event_t gesture[] = {
 static im_input_event_t events[32];
 static unsigned cursor, queued_events;
 static int handle;
-static lcd_panel_t panel;
+static gfx_swapchain_t mock_chain;
 enum { PANEL_STRIDE = CPR_PANEL_W + 3 };
 _Alignas(64) static uint16_t screen[CPR_PANEL_H * PANEL_STRIDE + 1];
 static uint16_t padded[CPR_H * (CPR_W + 1) + 1];
@@ -241,35 +241,33 @@ int im_input_read(im_input_handle_t *h, im_input_event_t *e, unsigned wait)
     return 0;
 }
 bool im_touch_event_is_release(const im_input_event_t *e) { return e->released; }
-void lcd_tft050_v30a05t_set_pins(const lcd_tft050_v30a05t_pin_config_t *p) { (void)p; }
-const lcd_panel_t *lcd_tft050_v30a05t_get_panel(void) { return &panel; }
-int fb_dpu_register(const lcd_panel_t *p) { CHECK(p->timing.refresh_hz == 60); return 0; }
-int fb_dpu_register_buffers(const lcd_panel_t *p, unsigned n) { CHECK(n == 3); return fb_dpu_register(p); }
-int fb_open(const char *name, fb_handle_t **h) { (void)name; *h = &handle; return 0; }
-int fb_enable(fb_handle_t *h) { return !h; }
-int fb_get_info(fb_handle_t *h, fb_info_t *out) { *out = (fb_info_t){480,854}; return !h; }
-int fb_disable(fb_handle_t *h) { return !h; }
-int fb_close(fb_handle_t *h) { return !h; }
-int board_lcd_backlight_set(bool on) { return !on; }
-int graphics565_swapchain_init(fb_handle_t *h, bool triple) { return !h || !triple; }
-int graphics565_swapchain_acquire(graphics565_surface_t *s)
+int evb_chain_start(unsigned width, unsigned height, unsigned hz, bool triple)
 {
-    *s = (graphics565_surface_t){screen, CPR_PANEL_H * PANEL_STRIDE, CPR_PANEL_W, CPR_PANEL_H,
-                                bad_stride ? 479 : PANEL_STRIDE};
+    CHECK(width == 480 && height == 854 && hz == 60 && triple);
     return 0;
 }
-void graphics565_swapchain_discard(void) {}
-int graphics565_swapchain_present(uint32_t us) {
+gfx_swapchain_t *gfx_panel_chain(void) { return &mock_chain; }
+int gfx_swapchain_acquire(gfx_swapchain_t *chain, gfx_surface_t *s)
+{
+    CHECK(chain == &mock_chain);
+    *s = (gfx_surface_t){GFX_FMT_RGB565, CPR_PANEL_W, CPR_PANEL_H,
+                         {{screen, sizeof(screen) - 2U, (bad_stride ? 479U : PANEL_STRIDE) * 2U}}};
+    return 0;
+}
+void gfx_swapchain_discard(gfx_swapchain_t *chain) { CHECK(chain == &mock_chain); }
+int gfx_swapchain_present(gfx_swapchain_t *chain, uint32_t us, const gfx_damage_t *damage) {
+    CHECK(chain == &mock_chain && !damage);
     if (fail_present)
         return -1;
     draw_history[shown++ % CPR_DISPLAY_HISTORY] = us;
     return 0;
 }
-int graphics565_swapchain_wait_idle(void) { return 0; }
-unsigned graphics565_swapchain_measure(graphics565_swapchain_state_t *s, uint32_t first,
+int gfx_swapchain_wait_idle(gfx_swapchain_t *chain) { return chain != &mock_chain; }
+unsigned gfx_swapchain_measure(gfx_swapchain_t *chain, gfx_swapchain_state_t *s, uint32_t first,
                                        uint32_t *draws, uint32_t *pans, unsigned max)
 {
-    *s = (graphics565_swapchain_state_t){.presented=shown, .submitted=shown, .time_us=clock_us,
+    CHECK(chain == &mock_chain);
+    *s = (gfx_swapchain_state_t){.presented=shown, .submitted=shown, .time_us=clock_us,
                                          .buffers=3, .asynchronous=true};
     unsigned n = shown - first < max ? shown - first : max;
     for (unsigned i = 0; i < n; ++i) {

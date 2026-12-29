@@ -50,7 +50,7 @@ static void identity(void)
 {
     im_shell_printf("GLAB identity=1.0.0 hash=%s width=%u height=%u lcd_hz=%u app=mountain clock_profile=%u\n",
                     MOUNTAIN_IDENTITY, (unsigned)MOUNTAIN_WIDTH, (unsigned)MOUNTAIN_HEIGHT,
-                    (unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ, (unsigned)SQUAD_CLOCK_PROFILE);
+                    (unsigned)LAB_PANEL_HZ, (unsigned)SQUAD_CLOCK_PROFILE);
 }
 
 static int draw_frame(void)
@@ -364,7 +364,7 @@ static int panel_cmd(bool check)
     lab_display_measure(&state, 0, NULL, NULL, 0);
     im_shell_printf("GLAB panel hz=%u scans=%u submitted=%u presented=%u errors=%u time_us=%u "
                     "buffers=%u mode=%s\n",
-                    (unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ,
+                    (unsigned)LAB_PANEL_HZ,
                     (unsigned)state.scans, (unsigned)state.submitted, (unsigned)state.presented,
                     (unsigned)(state.errors + errors), (unsigned)state.time_us,
                     state.buffers, state.asynchronous ? "async" : "sync");
@@ -444,6 +444,8 @@ static int shell_handler(int argc, char **argv, void *context)
                         mountain_rays_quality(), rt->submitted, rt->v0, rt->tnpu, rt->applied,
                         rt->failures, rt->cycles, rt->v0_us, rt->filter_us, rt->phase_mask,
                         rt->retries);
+        im_shell_printf("MTN v1 tiles=%u filters=%u trace_us=%u\n",
+                        rt->cpu_tiles,rt->cpu_filters,rt->cpu_us);
         im_shell_printf("MTN paths traced=%u hits=%u reflect_hit=%u reflect_sky=%u filtered=%u\n",
                         rt->rays, rt->hits, rt->refl_hits, rt->refl_sky, rt->filtered_cells);
     } else if (!strcmp(sub, "save")) {

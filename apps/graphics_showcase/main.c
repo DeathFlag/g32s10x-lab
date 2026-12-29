@@ -25,7 +25,12 @@ static int steering;
 static uint32_t pose;
 static showcase_scene_lights_t previous_lights;
 static showcase_fx_stats_t gpu_fx;
-static uint32_t tnpu_frames, cpu_fx_frames;
+static uint32_t cpu_fx_frames;
+#ifdef IMAGE_ACCEL_ENABLE_TNPU
+static uint32_t tnpu_frames;
+#else
+#define tnpu_frames 0U
+#endif
 static bool effect_cpu_only, effect_idle;
 static bool restore_damage = true;
 static uint32_t restored_pixels, restore_us;
@@ -38,7 +43,7 @@ uint32_t showcase_now_us(void)
 static void identity(void)
 {
     im_shell_printf("GLAB identity=1.0.0 hash=%s width=%u height=%u lcd_hz=%u\n",
-        LAB_IDENTITY,LAB_WIDTH,LAB_HEIGHT,(unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ);
+        LAB_IDENTITY,LAB_WIDTH,LAB_HEIGHT,(unsigned)LAB_PANEL_HZ);
 }
 
 static uint32_t checksum(uint32_t hash,const uint16_t *pixels,unsigned width,
@@ -51,11 +56,16 @@ static int draw_current(showcase_fx_backend_t backend,uint32_t *frame_hash)
     showcase_draw_stats_t statistics;
     graphics565_damage_t damage;
     const uint32_t start=lab_now_us();
-    const uint32_t stride=lab_display_stride();
+    /* Keep the same instance for the whole acquired drawing lease. */
+    gfx_swapchain_t *const chain=gfx_panel_chain();
+    const uint32_t stride=(uint32_t)(chain->info.stride/sizeof(*pixels));
     int rc=0;
     if(restore_damage){
         size_t restored=0;
-        rc=graphics565_swapchain_restore_background(showcase_background(),0,&restored);
+        const graphics565_surface_t *bg=showcase_background();
+        const gfx_surface_t surface={GFX_FMT_RGB565,bg->width,bg->height,
+            {{bg->pixels,bg->pixel_count*2,bg->stride*2}}};
+        rc=gfx_swapchain_restore(chain,&surface,0,&restored);
         restored_pixels=(uint32_t)restored;
         restore_us=lab_now_us()-start;
         if(!rc)rc=showcase_draw_damage(pixels,stride,pose,steering,GRAPHICS3D_INCREMENTAL,
@@ -69,16 +79,17 @@ static int draw_current(showcase_fx_backend_t backend,uint32_t *frame_hash)
     const uint32_t elapsed=lab_now_us()-start;
     if(rc){
         __atomic_add_fetch(&draw_errors,1U,__ATOMIC_RELAXED);
-        lab_display_release();
+        gfx_swapchain_discard(chain);
         return rc;
     }
     if(frame_hash)
         *frame_hash=checksum(2166136261u,pixels,LAB_WIDTH,LAB_HEIGHT,stride);
     gpu_fx = statistics.effects;
+#ifdef IMAGE_ACCEL_ENABLE_TNPU
     tnpu_frames += gpu_fx.tnpu_completed != 0;
+#endif
     cpu_fx_frames += gpu_fx.tnpu_completed == 0;
-    return restore_damage?graphics565_swapchain_present_damage(elapsed,&damage):
-                         lab_display_present(elapsed);
+    return gfx_swapchain_present(chain,elapsed,restore_damage?&damage:NULL);
 }
 
 static void update_pose(void)
@@ -353,7 +364,7 @@ static int shell_command(int argc,char **argv,void *context)
         lab_display_measure(&state,0,NULL,NULL,0);
         im_shell_printf("GLAB panel hz=%u scans=%u submitted=%u presented=%u errors=%u "
                          "time_us=%u buffers=%u mode=%s fence=%s site_confirmed=%u site_fallback=%u last_site=%08x\n",
-            (unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ,(unsigned)state.scans,
+            (unsigned)LAB_PANEL_HZ,(unsigned)state.scans,
             (unsigned)state.submitted,(unsigned)state.presented,
             (unsigned)state.errors+(unsigned)__atomic_load_n(&draw_errors,__ATOMIC_RELAXED),
             (unsigned)state.time_us,state.buffers,state.asynchronous?"async":"sync",

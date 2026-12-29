@@ -84,21 +84,18 @@ int main(void)
     chat_detok_init(&k_mm);
     {
         unsigned long i;
-        unsigned long found_a = 0UL, found_b = 0UL;
-        for (i = 0; i + 1 < 6400UL; i++) {
+        unsigned long found_a = 6400UL;
+        for (i = 0; i < 6400UL; i++) {
             const unsigned char *a = chat_tokens_minimind_bytes
                                     + chat_tokens_minimind_off[i];
             unsigned short la = chat_tokens_minimind_len[i];
-            const unsigned char *b = chat_tokens_minimind_bytes
-                                    + chat_tokens_minimind_off[i + 1];
-            (void)b;
-            if (la >= 1U && (a[la - 1U] & 0xC0U) == 0xC0U) {
-                found_a = i;         /* ends with a lead byte: truncated */
-                found_b = i + 1UL;
+            /* Invalid UTF-8 leaders (C0, C1, F5..FF) must not be buffered. */
+            if (la == 1U && a[0] >= 0xC2U && a[0] <= 0xF4U) {
+                found_a = i;
                 break;
             }
         }
-        if (found_a != 0UL) {
+        if (found_a < 6400UL) {
             const char *mid;
             chat_detok_init(&k_mm);
             (void)chat_detok_feed((uint32_t)found_a);
@@ -114,7 +111,8 @@ int main(void)
             }
         } else {
             printf("%-46s %s\n",
-                   "no truncated token found in vocab (skipped)", "SKIP");
+                   "no truncated token found in vocab", "FAIL");
+            g_fail++;
         }
     }
 

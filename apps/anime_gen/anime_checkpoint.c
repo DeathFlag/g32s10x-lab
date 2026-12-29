@@ -78,11 +78,43 @@ void anime_ck_init(AnimeCheckpoint *ck,const AnimeOptions *opt,unsigned model)
         ck->encoding_bytes=anime_ck_checksum(ck->encoding_bytes,&opt->anima_first_pixels,sizeof(opt->anima_first_pixels));
 }
 
+/* A failed resume must not turn an older build's slot into scratch space.
+ * Distinguish ENOENT from media errors on both the host and SDK DFS. */
+static int missing_file(void)
+{
+#ifdef ANIME_TNPU
+    return im_dfs_get_errno()==-IM_ERR_NOT_FOUND;
+#else
+    return errno==ENOENT;
+#endif
+}
+
+static int compatible(const AnimeCheckpoint *ck,const Header *h)
+{
+    return h->magic==MAGIC && h->format==FORMAT && h->model==ck->model &&
+           h->encoding_bytes==ck->encoding_bytes;
+}
+
+/* Keep the existing alternating-slot policy inside a compatible build.
+ * Unknown, truncated and unreadable headers are never taken as empty slots. */
+static int writable_slot(const AnimeCheckpoint *ck,const char *path)
+{
+    Header h;
+    int fd=open(path,O_RDONLY);
+    if(fd<0) {
+        if(missing_file())return 1;
+    } else {
+        int ok=!exact(fd,&h,sizeof(h),0) && compatible(ck,&h);
+        if(!close(fd) && ok)return 1;
+    }
+    printf("ANIME checkpoint incompatible or unreadable, preserved %s\n",path);
+    return 0;
+}
+
 static int matching(const AnimeCheckpoint *ck,const Header *h,unsigned count)
 {
     const AnimeOptions *opt=ck->opt;
-    return h->magic==MAGIC && h->format==FORMAT && h->model==ck->model &&
-           h->encoding_bytes==ck->encoding_bytes && h->size==opt->size &&
+    return compatible(ck,h) && h->size==opt->size &&
            h->steps==opt->steps && h->seed==opt->seed && h->step && h->step<=h->steps &&
            h->count && h->count<=count && h->count==(h->step<=ck->early_steps?ck->early_count:count) &&
            h->prompt_len==strlen(opt->prompt);
@@ -96,8 +128,11 @@ unsigned anime_ck_load(const AnimeCheckpoint *ck,float *latent,unsigned count,ui
     for(unsigned s=0;s<2;s++) {
         char path[192];
         slot_name(ck,s,path);fd[s]=open(path,O_RDONLY);
-        if(fd[s]<0 || exact(fd[s],&h[s],sizeof(Header),0) || !matching(ck,h+s,count) ||
-           (h[s].step&1U)!=s)h[s].step=0;
+        if(fd[s]<0)continue;
+        if(exact(fd[s],&h[s],sizeof(Header),0) || !compatible(ck,h+s)) {
+            printf("ANIME checkpoint incompatible or unreadable, preserved %s\n",path);
+            h[s].step=0;
+        } else if(!matching(ck,h+s,count) || (h[s].step&1U)!=s)h[s].step=0;
     }
     unsigned first=h[1].step>h[0].step,loaded=0;
     for(unsigned i=0;i<2 && !loaded;i++) {
@@ -133,6 +168,7 @@ void anime_ck_save(const AnimeCheckpoint *ck,unsigned step,const float *latent,u
               step,count,rng,(uint32_t)strlen(opt->prompt)};
     char path[192];
     slot_name(ck,step&1U,path);
+    if(!writable_slot(ck,path))return;
     int fd=open(path,O_CREAT|O_TRUNC|O_WRONLY,0600);
     uint32_t sum=anime_ck_checksum(2166136261U,&h,sizeof(h));
     sum=anime_ck_checksum(sum,opt->prompt,h.prompt_len);
@@ -147,7 +183,8 @@ void anime_ck_finish(const AnimeCheckpoint *ck)
 {
     if(!ck->opt)return;
     for(unsigned s=0;s<2;s++) {
-        char path[192];slot_name(ck,s,path);unlink(path);
+        char path[192];slot_name(ck,s,path);
+        if(writable_slot(ck,path))unlink(path);
     }
 }
 
@@ -165,13 +202,7 @@ static int fingerprint_file(const char *path,unsigned char *buf,RefineAsset *ass
 {
     struct stat st;
     if(stat(path,&st)){
-#ifdef ANIME_TNPU
-        /* DFS stores a negative SDK status in task-local OS errno. */
-        int missing=im_dfs_get_errno()==-IM_ERR_NOT_FOUND;
-#else
-        int missing=errno==ENOENT;
-#endif
-        return optional && missing?0:-1;
+        return optional && missing_file()?0:-1;
     }
     if(st.st_size<=0 || (uint64_t)st.st_size>UINT32_MAX)return -1;
     int fd=open(path,O_RDONLY);
@@ -239,6 +270,19 @@ void anime_refine_save(const AnimeCheckpoint *ck,const float *latent,unsigned co
     RefineHeader h;RefineAsset assets[ASSET_SLOTS];char path[192];
     if(ck->model!=ANIME_CK_ANIMA_FAST_SIX || refine_header(ck,count,rows,hash,&h,path))return;
     int failed=1;
+    RefineHeader old;
+    int prev=open(path,O_RDONLY);
+    int safe;
+    if(prev<0)safe=missing_file();
+    else {
+        safe=!exact(prev,&old,sizeof(old),0) && old.magic==h.magic &&
+             !memcmp(old.build,h.build,sizeof(h.build));
+        if(close(prev))safe=0;
+    }
+    if(!safe) {
+        printf("ANIMA refinement incompatible or unreadable, preserved %s\n",path);
+        return;
+    }
     if(refine_assets(ck->opt,assets))goto done;
     int fd=open(path,O_CREAT|O_TRUNC|O_WRONLY,0600);
     if(fd<0)goto done;

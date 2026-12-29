@@ -4,17 +4,17 @@ if(NOT CONFIG_MIDDLEWARE_FB OR NOT CONFIG_DRIVER_DPU OR NOT CONFIG_DRIVER_DSI
     message(FATAL_ERROR "coin_push_rpg requires DPU, DSI, TFT050, GT9xx, SFC NAND, AIE and shell")
 endif()
 
-set(accel "${SDK_ROOT}/code/middleware/image_accel")
-set(graphics "${SDK_ROOT}/code/middleware/graphics")
+set(accel "${LAB_LIBS}/image_accel")
+set(graphics "${LAB_LIBS}/graphics")
 include("${accel}/CMakeLists.txt")
 include("${graphics}/CMakeLists.txt")
 image_accel_link(${SDK_FIRMWARE_TARGET})
 graphics565_link(${SDK_FIRMWARE_TARGET})
-graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
+lab_display_link(${SDK_FIRMWARE_TARGET} CHAIN)
 
 set(CPR_ENGINE_DIR "${CMAKE_CURRENT_LIST_DIR}/src")
 
-set(cpr3d "${SDK_ROOT}/code/middleware/graphics3d")
+set(cpr3d "${LAB_LIBS}/graphics3d")
 include("${cpr3d}/CMakeLists.txt")
 graphics3d_link(${SDK_FIRMWARE_TARGET})
 set(CPR_ENGINE_SOURCES
@@ -37,24 +37,12 @@ set(CPR_BOARD_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/main.c"
 )
 
-# Same LF-normalized app inputs as flash_com18.source_files and the VM tar.
-# SDK middleware is external to the app. Its compiled code is covered by the image SHA.
-file(GLOB identity_files CONFIGURE_DEPENDS LIST_DIRECTORIES false
-     "${CPR_ENGINE_DIR}/*.c" "${CPR_ENGINE_DIR}/*.h"
-     "${CMAKE_CURRENT_LIST_DIR}/*.c" "${CMAKE_CURRENT_LIST_DIR}/*.h")
-list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}"
-     "${CMAKE_CURRENT_LIST_DIR}/g32s107_evb_cpr_defconfig")
-list(SORT identity_files)
-set(identity_material "cpr_board=g32s107_60hz")
-foreach(src IN LISTS identity_files)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
-    file(READ "${src}" contents)
-    string(REPLACE "\r\n" "\n" contents "${contents}")
-    string(SHA256 digest "${contents}")
-    string(APPEND identity_material "\n${digest}")
-endforeach()
-string(SHA256 identity_digest "${identity_material}")
-string(SUBSTRING "${identity_digest}" 0 12 CPR_IDENTITY)
+# Lab computes this from the sources before configure, excluding build products.
+string(LENGTH "${LAB_BUILD_IDENTITY}" identity_length)
+if(NOT identity_length EQUAL 12 OR NOT LAB_BUILD_IDENTITY MATCHES "^[a-f0-9]+$")
+    message(FATAL_ERROR "Missing Lab build identity. Configure through tools/lab.py")
+endif()
+set(CPR_IDENTITY "${LAB_BUILD_IDENTITY}")
 file(WRITE "${CMAKE_BINARY_DIR}/cpr_identity.txt" "${CPR_IDENTITY}\n")
 message(STATUS "coin_push_rpg: identity=${CPR_IDENTITY}")
 

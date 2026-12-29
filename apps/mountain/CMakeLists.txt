@@ -1,8 +1,8 @@
-set(accel "${SDK_ROOT}/code/middleware/image_accel")
-set(graphics "${SDK_ROOT}/code/middleware/graphics")
-set(graphics3d "${SDK_ROOT}/code/middleware/graphics3d")
-set(lab "${CMAKE_CURRENT_LIST_DIR}/../graphics_showcase")
-set(squad "${CMAKE_CURRENT_LIST_DIR}/../graphics_squad")
+set(accel "${LAB_LIBS}/image_accel")
+set(graphics "${LAB_LIBS}/graphics")
+set(graphics3d "${LAB_LIBS}/graphics3d")
+set(lab "${LAB_APPS}/graphics_showcase")
+set(squad "${LAB_APPS}/graphics_squad")
 
 include("${accel}/CMakeLists.txt")
 include("${graphics}/CMakeLists.txt")
@@ -11,6 +11,15 @@ image_accel_link(${SDK_FIRMWARE_TARGET})
 graphics565_link(${SDK_FIRMWARE_TARGET})
 graphics565_swapchain_link(${SDK_FIRMWARE_TARGET})
 graphics3d_link(${SDK_FIRMWARE_TARGET})
+if(CONFIG_G32S10_V1_BOOT_V0 AND CONFIG_G32S10_V0_IPC)
+    target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_COPROC_DIR}/coproc.c")
+    target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_LIBS}/coproc")
+    target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_COPROC=1)
+else()
+    target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/mountain_ray_kernel.c")
+    set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/mountain_ray_kernel.c" PROPERTIES COMPILE_OPTIONS "-O3")
+endif()
+target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_GFX_DEVICE=1)
 
 set_source_files_properties("${graphics3d}/graphics3d.c"
     PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
@@ -29,18 +38,27 @@ file(GLOB identity_files CONFIGURE_DEPENDS
     "${graphics}/*.c")
 list(APPEND identity_files
     "${CMAKE_CURRENT_LIST_FILE}"
-    "${CMAKE_CURRENT_LIST_DIR}/../usb_display/usb_display_audio_boot.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../usb_display/usb_display_audio_pcm.h"
+    "${LAB_APPS}/usb_display/usb_display_audio_boot.h"
+    "${LAB_APPS}/usb_display/usb_display_audio_pcm.h"
     "${lab}/display.c"
     "${lab}/display.h"
     "${squad}/squad_clocks.c"
     "${squad}/squad_clocks.h")
-list(APPEND identity_files "${CONFIG_G32S10_V1_BOOT_V0_BIN_FILE}"
+if(CONFIG_G32S10_V1_BOOT_V0)
+    list(APPEND identity_files "${CONFIG_G32S10_V1_BOOT_V0_BIN_FILE}")
+endif()
+list(APPEND identity_files
     "${CMAKE_CURRENT_LIST_DIR}/rays_v0/worker.c" "${CMAKE_CURRENT_LIST_DIR}/rays_v0/CMakeLists.txt"
     "${accel}/image_accel.c" "${accel}/image_accel_tnpu.c")
-list(SORT identity_files)
+list(APPEND identity_files "${LAB_COPROC_DIR}/coproc.c" "${LAB_LIBS}/coproc/coproc.h")
+target_sources(${SDK_FIRMWARE_TARGET} PRIVATE "${LAB_PANEL_DIR}/panel.c")
+target_compile_definitions(${SDK_FIRMWARE_TARGET} PRIVATE LAB_PANEL_HZ=${CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ})
+file(GLOB gfx_contract CONFIGURE_DEPENDS "${graphics}/include/gfx*.h" "${LAB_PANEL_DIR}/*.c")
+list(APPEND identity_files ${gfx_contract})
+lab_sort_inputs(identity_files)
 
 set(identity "mountain panel=${CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ} profile=${SQUAD_CLOCK_PROFILE}")
+string(APPEND identity " aie=${CONFIG_ENABLE_AIE} tnpu=${CONFIG_MIDDLEWARE_TNPU}")
 foreach(file IN LISTS identity_files)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
     file(SHA256 "${file}" digest)
@@ -62,7 +80,7 @@ target_sources(${SDK_FIRMWARE_TARGET} PRIVATE
     "${lab}/graphics_lab_clocks.c"
     "${squad}/squad_clocks.c")
 
-target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${lab}" "${squad}" "${CMAKE_CURRENT_LIST_DIR}/../usb_display")
+target_include_directories(${SDK_FIRMWARE_TARGET} PRIVATE "${lab}" "${squad}" "${LAB_APPS}/usb_display")
 
 set_source_files_properties(
     "${CMAKE_CURRENT_LIST_DIR}/mountain_render.c"

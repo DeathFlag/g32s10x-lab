@@ -1,3 +1,4 @@
+#include "evb_display.h"
 /**
  * @file main.c
  * @brief Boot the board into the conversation UI.
@@ -44,7 +45,6 @@ void chat_storage_limit(void);
 #include <stdio.h>
 #include <string.h>
 
-#include "board_lcd.h"
 #include "board_pins.h"
 #include "board_touch.h"
 #include "bsp_pinmux.h"
@@ -55,7 +55,6 @@ void chat_storage_limit(void);
 #include "im_log.h"
 #include "im_time.h"
 #include "im_touch.h"
-#include "lcd_tft050_v30a05t.h"
 #include "lv_port_disp.h"
 #include "lv_port_panel.h"
 
@@ -508,7 +507,6 @@ static void review_selftest(void)
 
 static void chat_main_thread(void *arg)
 {
-    const lcd_panel_t *panel = NULL;
     lv_indev_t *indev;
     uint32_t last_tick;
     int pending_action=0; /* 1 clear, 2 switch; wait without blocking LVGL */
@@ -527,40 +525,7 @@ static void chat_main_thread(void *arg)
      * deliberately does not. board_touch.h's "already muxed by board_pinmux.c"
      * refers to that init.c call. */
 
-    /* --- panel ---
-     *
-     * Exactly two steps, and both are required:
-     *
-     *   lcd_tft050_v30a05t_set_pins()   binds reset/power before fb_enable();
-     *                                   ALREADY_EXISTS is fine
-     *   lv_port_disp_init(panel)        registers with the DPU, opens fb0,
-     *                                   enables it, turns the backlight on
-     *
-     * Do NOT call board_lcd_init() here. It also calls fb_dpu_register(), and
-     * that call is NOT idempotent: it returns IM_ERR_ALREADY_REGISTERED (9),
-     * which lv_port_panel_init passes straight through, so display init dies
-     * with "fb_dpu_register failed ret=9". Skipping set_pins instead leaves the
-     * panel uninitialised. Both of those were observed on hardware. */
-    panel = lcd_tft050_v30a05t_get_panel();
-    if (panel == NULL) {
-        IM_LOGE("CHAT|no panel descriptor");
-        goto idle;
-    }
-    {
-        const lcd_tft050_v30a05t_pin_config_t pins = {
-            .rst = BOARD_LCD_RST,
-            .pwr = BOARD_LCD_PWREN,
-        };
-        error_code_t pre = lcd_tft050_v30a05t_set_pins(&pins);
-
-        if ((pre != IM_OK) && (pre != IM_ERR_ALREADY_EXISTS)) {
-            IM_LOGE("CHAT|panel pin bind failed ret=%d", (int)pre);
-            goto idle;
-        }
-    }
-
-    lv_init();
-    if (lv_port_disp_init(panel) != IM_OK) {
+    if (evb_lvgl_start() != IM_OK) {
         IM_LOGE("CHAT|disp init failed");
         goto idle;
     }

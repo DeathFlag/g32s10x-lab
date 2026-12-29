@@ -1,6 +1,7 @@
 """Native execution of production PCM/worker with synthetic USB and DMA only."""
 from pathlib import Path
 import re
+import os
 import subprocess
 import tempfile
 from test_audio_alt import run as test_alt
@@ -61,7 +62,7 @@ error_code_t audio_stream_wait(audio_stream_t*,uint32_t,uint32_t,uint32_t*);
 '''
 
 def run(src):
-    src=Path(src);sdk=src.parents[1]
+    src=Path(src);sdk=Path(os.environ['IM_SDK_ROOT'])
     tests=Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix='g32_audio_tests_') as temp:
         tmp=Path(temp);(tmp/'audio_test_mock.h').write_text(MOCK)
@@ -87,7 +88,7 @@ def run(src):
                                   str(src/'usb_display_audio_pcm.c'),str(src/'usb_display_spectrum.c'),'-lm','-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=45)
     # Verify the delivered composite descriptor, not a separate UAC example.
-    sdk=src.parents[1]
+    sdk=Path(os.environ['IM_SDK_ROOT'])
     desc=(sdk/'code/middleware/usb/gadget/display_uac1_hid/f_uac1.c').read_text()
     out=re.search(r'static struct usb_endpoint_descriptor as_out_ep_desc = \{(.*?)\};',desc,re.S).group(1)
     assert 'USB_ENDPOINT_SYNC_ADAPTIVE' in out and 'USB_ENDPOINT_SYNC_ASYNC' not in out

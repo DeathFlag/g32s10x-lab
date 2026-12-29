@@ -38,7 +38,7 @@ uint32_t squad_now_us(void)
 static void identity(void)
 {
     im_shell_printf("GLAB identity=1.0.0 hash=%s width=%u height=%u lcd_hz=%u app=glassline clock_profile=%u\n",
-        SQUAD_IDENTITY,SQUAD_WIDTH,SQUAD_HEIGHT,(unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ,
+        SQUAD_IDENTITY,SQUAD_WIDTH,SQUAD_HEIGHT,(unsigned)LAB_PANEL_HZ,
         (unsigned)SQUAD_CLOCK_PROFILE);
 }
 
@@ -241,7 +241,7 @@ static int panel(bool check)
     lab_display_measure(&state,0,NULL,NULL,0);
     im_shell_printf("GLAB panel hz=%u scans=%u submitted=%u presented=%u errors=%u time_us=%u "
         "buffers=%u mode=%s fence=%s site_confirmed=%u site_fallback=%u last_site=%08x\n",
-        (unsigned)CONFIG_LCD_TFT050_V30A05T_REFRESH_HZ,(unsigned)state.scans,
+        (unsigned)LAB_PANEL_HZ,(unsigned)state.scans,
         (unsigned)state.submitted,(unsigned)state.presented,(unsigned)(state.errors+errors),
         (unsigned)state.time_us,state.buffers,state.asynchronous?"async":"sync",
         state.site_enabled?"site":"conservative",(unsigned)state.site_confirmed,

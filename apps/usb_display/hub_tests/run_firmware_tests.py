@@ -13,7 +13,10 @@ import argparse
 
 base=Path(__file__).resolve().parent
 src=base.parent
-sdk=base.parents[2]
+import os
+sdk=Path(os.environ['IM_SDK_ROOT'])
+assets=Path(os.environ['LAB_PRIVATE_ASSETS_ROOT'])/'usb_display'
+graphics=src.parents[1]/'libs/graphics/include'
 sys.path.insert(0,str(src/"ui"))
 from theme_manifest import load_theme,sources as theme_sources,write_config
 # Previews are opt-in; normal regression runs leave no generated image folders.
@@ -38,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='g32_hub_tests_') as temp:
     shutil.copy2(sdk/'code/middleware/fb/include/fb.h',tmp/'fb.h')
     # Non-PIE avoids this VM's libasan/ASLR startup crash (also occurs for empty main).
     common=['gcc','-std=c11','-O1','-g','-no-pie','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
-            '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src)]
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(src),'-I'+str(graphics),'-I'+str(assets),'-I'+str(assets/'ui/core'),'-I'+str(assets/'ui/themes/handheld_rt')]
     for theme_id in ((args.theme,) if args.theme else ('endfield','template')):
         theme=load_theme(src,theme_id);write_config(src,theme,tmp/'hub_theme_config.h')
         flags=common+['-I'+str(src/'ui/themes'/theme_id)]

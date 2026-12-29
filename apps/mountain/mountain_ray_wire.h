@@ -40,5 +40,9 @@ typedef struct {
 typedef struct {
     uint32_t abi, address, bytes;
 } mtn_ray_hello_t;
+#if !defined(__cplusplus)
+_Static_assert(sizeof(mtn_ray_hello_t)==12 && sizeof(mtn_ray_job_t)==36 &&
+               sizeof(mtn_ray_tile_t)==5392 && sizeof(mtn_ray_shared_t)==13592,"RT_ABI layout");
+#endif
 void mountain_trace_tile(const mtn_ray_scene_t *, const mtn_ray_job_t *, mtn_ray_tile_t *);
 #endif

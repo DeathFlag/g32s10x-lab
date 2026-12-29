@@ -85,7 +85,7 @@ try {
             Set-Content -LiteralPath "$header.h" -Encoding Ascii -Value '#include "board_mock.h"'
         }
         $libs = (Resolve-Path "$app\..\..\libs").Path
-        $flags += @("-I$temp","-I$PSScriptRoot","-I$libs\graphics\include",
+        $flags += @("-I$temp","-I$PSScriptRoot","-I$libs\graphics\include","-I$libs\..\ports\soc\g32s10\evb",
                     "-I$libs\image_accel\tests\host","-I$libs\image_accel\tests\host\sim_include",
                     '-DCPR_TARGET_LCD_HZ=60U','-DCPR_BOARD_G32S107=1','-O3')
         Invoke-CprTest 'cpr_board' $core

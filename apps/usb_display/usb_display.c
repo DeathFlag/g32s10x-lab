@@ -21,7 +21,7 @@
 #include "im_time.h"
 #include "im_cache.h"
 #include "fb.h"
-#include "hal_dpu.h"
+#include "hub_color.h"
 #include "os/os.h"
 #include "usb/usb.h"
 #include "usb_display_uac_compat.h"
@@ -50,9 +50,9 @@
 #include "im_jpegd.h"
 #endif
 
-#if defined(CONFIG_DEVICE_LCD_TFT050_V30A05T)
-#include "board_lcd.h"
-#endif
+/* External layer descriptors retain the decoder and ring addresses. */
+#include "gfx.h"
+#include "hub_panel.h"
 
 /* EDID / 私有描述符，定义在 usb_display_blobs.c。 */
 extern const struct display_edid g_usb_display_edid;
@@ -237,7 +237,7 @@ static const char *usb_display_format_name(uint32_t format)
 
 static void usb_display_backlight(bool on)
 {
-#if defined(CONFIG_DEVICE_LCD_TFT050_V30A05T)
+#if defined(LAB_PANEL_BACKLIGHT)
     error_code_t ret = board_lcd_backlight_set(on);
     if (ret != IM_OK) {
         IM_LOGW("usb_display: backlight %s failed ret=%d", on ? "on" : "off", (int)ret);
@@ -640,11 +640,11 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
             cfg.rgb.addr         = s_ud.fb_buf[s_ud.write_idx];
             cfg.rgb.stride_bytes = s_ud.yuyv_stride;
         } else {
-            cfg.format          = FB_PIXEL_FORMAT_NV12;
-            cfg.y.addr          = s_ud.fb_buf[s_ud.write_idx];
-            cfg.y.stride_bytes  = s_ud.nv12_stride;
-            cfg.uv.addr         = s_ud.fb_buf[s_ud.write_idx] + s_ud.nv12_uv_offset;
-            cfg.uv.stride_bytes = s_ud.nv12_stride;
+            /* The Y allocation includes the MCU-padded rows. UV starts at
+             * the decoder offset, not at the visible height times width. */
+            hub_bind_nv12(&cfg, s_ud.fb_buf[s_ud.write_idx],
+                          s_ud.nv12_stride, s_ud.nv12_uv_offset,
+                          s_ud.nv12_total);
         }
 
         /* OSD 直接烧在刚解出来的帧缓冲上：不占 USB 带宽，
@@ -685,8 +685,8 @@ static bool usb_display_present_impl(const uint8_t *jpeg, uint32_t jpeg_size, ui
         return false;
 #endif
     } else {
-        cfg.rgb.addr         = s_ud.fb_buf[s_ud.write_idx];
-        cfg.rgb.stride_bytes = s_ud.stride;
+        hub_bind_rgb(&cfg, s_ud.fb_buf[s_ud.write_idx], s_ud.stride,
+                     format == USB_DISPLAY_FMT_XRGB8888 ? GFX_FMT_XRGB8888 : GFX_FMT_RGB565);
         if (s_ud.format == USB_DISPLAY_FMT_AUTO && !patch) {
             s_ud.latest_rgb_valid = false;
             memset(s_ud.rgb_slots, 0, sizeof(s_ud.rgb_slots));
@@ -1420,16 +1420,7 @@ static error_code_t usb_display_fb_open(void)
      * SDK 默认 DPU CSC 系数为 Limited-Range 增益 1.164 且 sub_y=0，会导致高光 Y>=219 裁切、
      * 中间调偏白 +16.4%。此处改配为精确 JFIF Full-Range BT.601，零性能开销还原全动态色彩。 */
     {
-        static const hal_dpu_csc_config_t s_jfif_full_range_csc = {
-            .mult_y  = 0x400U, /* 1.00000 * 1024 */
-            .mult_rv = 0x59CU, /* 1.40200 * 1024 */
-            .mult_gu = 0x160U, /* 0.34414 * 1024 */
-            .mult_gv = 0x2DBU, /* 0.71414 * 1024 */
-            .mult_bu = 0x717U, /* 1.77200 * 1024 */
-            .sub_y   = 0x00U,  /* full-range black = 0 */
-            .sub_uv  = 0x80U,  /* chroma centered on 128 */
-        };
-        error_code_t csc_ret = hal_dpu_config_csc(DPU, &s_jfif_full_range_csc);
+        error_code_t csc_ret = hub_configure_jfif();
         if (csc_ret == IM_OK) {
             IM_LOGI("usb_display: DPU CSC = JFIF Full-Range BT.601");
         } else {
@@ -1517,7 +1508,7 @@ error_code_t usb_display_start(void)
     usb_perf_init(sys_time_get_us(), idle_status.ulRunTimeCounter);
     taskEXIT_CRITICAL();
 
-#if defined(CONFIG_DEVICE_LCD_TFT050_V30A05T)
+#if defined(LAB_PANEL_BACKLIGHT)
     ret = board_lcd_init();
     if (ret != IM_OK) {
         IM_LOGE("usb_display: board_lcd_init failed ret=%d", (int)ret);
